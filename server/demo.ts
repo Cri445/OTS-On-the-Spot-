@@ -253,8 +253,13 @@ export function addSampleGuests(ctx: Ctx, host: UserRow, activityId: number): nu
   });
 }
 
+export interface DemoDataOptions {
+  /** Put sample activities in every demo city, not just around the configured map centre. */
+  allCities?: boolean;
+}
+
 /** On start-up in demo mode: make sure there is a demo login and something on the map. */
-export async function ensureDemoData(ctx: Ctx): Promise<void> {
+export async function ensureDemoData(ctx: Ctx, _opts: DemoDataOptions = {}): Promise<void> {
   if (!ctx.config.demoMode) return;
   if (!ctx.db.get('SELECT 1 FROM users WHERE email = ?', DEMO_EMAIL)) {
     const hash = await hashPassword(DEMO_PASSWORD);
