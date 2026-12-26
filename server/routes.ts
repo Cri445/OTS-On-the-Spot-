@@ -4,7 +4,7 @@ import { CATEGORY_IDS, TAG_IDS, VIBE_IDS } from '../shared/catalog';
 import { createActivity, listActivities, updateActivity, type ActivityFilters } from './activities';
 import { endSession, hashPassword, isAdmin, loadUser, pickAvatarColor, requireUser, sameSecret, sessionKey, startSession, toMe, verifyPassword, type UserRow } from './auth';
 import { cancelTicket, joinSolo, listMyTickets } from './booking';
-import { publicConfig } from './config';
+import { publicConfig, simulatedParts } from './config';
 import { addDemoFriends, addSampleGuests, DEMO_PERSONA_IDS, demoPersonaUser, listDemoPersonas, populateAround, requireDemoMode, settleDemoShares } from './demo';
 import { createGroup, getGroup, joinGroup, leaveGroup, listMyGroups, lockGroup, payShare, releaseGroupHold, removeMember } from './groups';
 import { cancelActivity, checkInByCode, getActivityDetail, getAdminStats, getPublicProfile, getWallet, listAttendees, listHosting, requestPayout, setCheckedIn } from './hosting';
@@ -67,7 +67,7 @@ export function buildRouter(ctx: Ctx): Router {
   const rawImage = express.raw({ type: IMAGE_TYPES, limit: '4mb' });
 
   r.get('/config', (_req, res) => {
-    res.json(publicConfig(ctx.config, ctx.payments.methods(), listDemoPersonas(ctx)));
+    res.json(publicConfig(ctx.config, ctx.payments.methods(), simulatedParts(ctx.payments, ctx.identity), listDemoPersonas(ctx)));
   });
 
   // ---- Accounts ----------------------------------------------------------

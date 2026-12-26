@@ -101,11 +101,27 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 }
 
 /**
+ * Which of the two outside services are the built-in stand-ins. Switching demo
+ * mode off does not replace them, so this is what the "simulated" notices in
+ * the app go by, not demo mode.
+ */
+export function simulatedParts(payments: { name: string }, identity: { name: string }): AppConfig['simulated'] {
+  return { payments: payments.name === 'demo', identity: identity.name === 'demo' };
+}
+
+/**
  * What whoever starts the server should be told, one line each. Nothing here
  * stops the server: these are set-ups that work, but not the way they look.
  */
-export function startupWarnings(c: Config, opts: { production: boolean }): string[] {
+export function startupWarnings(c: Config, opts: { production: boolean; simulated: AppConfig['simulated'] }): string[] {
   const warnings: string[] = [];
+  // In demo mode everybody is told on every screen. Without it, this line and the notes at the checkout and the ID check are all there is.
+  if (!c.demoMode && opts.simulated.payments) {
+    warnings.push('DEMO_MODE is off, but payments are still SIMULATED: no real money moves, whatever the app shows as paid, earned or paid out. Connect a payment provider in server/payments.ts before real members sign up.');
+  }
+  if (!c.demoMode && opts.simulated.identity) {
+    warnings.push('DEMO_MODE is off, but ID checks are still SIMULATED: no document is looked at and any name and date of birth is accepted, so "ID-verified" and age limits are only as good as what people type. Connect an ID service in server/identity.ts before real members sign up.');
+  }
   if (opts.production && !c.trustProxy) {
     warnings.push(
       'TRUST_PROXY is not set. If a reverse proxy or hosting platform sits in front of this server, set TRUST_PROXY=1: ' +
@@ -116,9 +132,10 @@ export function startupWarnings(c: Config, opts: { production: boolean }): strin
 }
 
 /** What the web app is told about the set-up. The demo extras stay empty outside demo mode. */
-export function publicConfig(c: Config, paymentMethods: AppConfig['paymentMethods'], demoPersonas: DemoPersona[] = []): AppConfig {
+export function publicConfig(c: Config, paymentMethods: AppConfig['paymentMethods'], simulated: AppConfig['simulated'], demoPersonas: DemoPersona[] = []): AppConfig {
   return {
     demoMode: c.demoMode,
+    simulated,
     currency: c.currency,
     commissionBps: c.commissionBps,
     listingFeeCents: { standard: c.listingFeeStandardCents, featured: c.listingFeeFeaturedCents },

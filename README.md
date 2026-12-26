@@ -107,9 +107,9 @@ Every movement is written to a ledger (`ledger` table), so host balances and pla
 
 ## Demo mode — what is simulated
 
-The app runs in demo mode (`DEMO_MODE=true`, the default). **No real money moves and no identity documents are checked.**
+The app runs in demo mode (`DEMO_MODE=true`, the default). **No real money moves and no identity documents are checked** — in demo mode, and also with demo mode switched off: payments and the ID check are built-in stand-ins until real providers are written.
 
-| Area | In demo mode | To go live |
+| Area | As it comes | To go live |
 | --- | --- | --- |
 | Payments | Two fake cards: one always approves, one always declines | Implement `PaymentProvider` in `server/payments.ts` (e.g. Stripe PaymentIntents with manual capture) |
 | Host payouts | Recorded in the ledger only | Transfer funds in `requestPayout` (e.g. Stripe Connect) |
@@ -119,7 +119,7 @@ Because the ID check is simulated, **age limits are only as trustworthy as what 
 
 Two-step login and photo uploads are real, not simulated. Photos are shrunk in the browser before upload (which also strips location data from the file), checked by content on the server, and stored in the database.
 
-Before taking real payments you will also want e-mail verification and password reset, terms of service and a privacy policy, a way for members to report an activity or a photo, and legal advice on letting under-18s join and pay — the rules differ by country. Set `DEMO_MODE=false` to switch off the demo guide, the personas and the sample content.
+Before taking real payments you will also want e-mail verification and password reset, terms of service and a privacy policy, a way for members to report an activity or a photo, and legal advice on letting under-18s join and pay — the rules differ by country. Set `DEMO_MODE=false` to switch off the demo guide, the personas and the sample content. That alone does not make anything real: while the stand-ins are in place the app keeps a "simulated" note at the checkout and at the ID check, `/api/config` reports `simulated: { payments, identity }`, and the server prints a warning when it starts.
 
 ## Run it
 

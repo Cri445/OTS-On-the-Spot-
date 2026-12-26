@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { loadConfig, startupWarnings, type Config } from '../config';
 import { ensureDemoData } from '../demo';
+import type { PaymentProvider } from '../payments';
 import { stepAt, totpAt } from '../totp';
 import { startTestApp, type TestApp } from './helpers';
 
@@ -49,7 +50,8 @@ scenario('configuration: with TRUST_PROXY=false a made-up X-Forwarded-For does n
 }, { rateLimit: true, trustProxy: loadConfig({ TRUST_PROXY: 'false' }).trustProxy });
 
 test('configuration: a production start without TRUST_PROXY says what that costs', () => {
-  const warned = (env: NodeJS.ProcessEnv, production: boolean) => startupWarnings(loadConfig(env), { production }).some((w) => w.includes('TRUST_PROXY'));
+  const warned = (env: NodeJS.ProcessEnv, production: boolean) =>
+    startupWarnings(loadConfig(env), { production, simulated: { payments: false, identity: false } }).some((w) => w.includes('TRUST_PROXY'));
   assert.equal(warned({}, true), true);
   assert.equal(warned({ TRUST_PROXY: '1' }, true), false);
   assert.equal(warned({}, false), false, 'development is left in peace');
@@ -142,3 +144,33 @@ scenario('two-step login: its routes have a tight rate limit of their own', asyn
   assert.equal((await ana.get('/me/2fa')).status, 200, 'looking at its state is not');
   assert.equal((await ana.post('/auth/logout')).status, 200, 'and logging in and out has its own budget');
 }, { rateLimit: true });
+
+// ------------------------------------------------------- simulated services
+
+scenario('simulated services: the app is told so whether or not demo mode is on', async (t) => {
+  const config = (await t.anonymous().get('/config')).body;
+  assert.equal(config.demoMode, false);
+  assert.deepEqual(config.simulated, { payments: true, identity: true }, 'switching demo mode off does not make them real');
+
+  // Only a provider that is not the built-in stand-in takes the notice away.
+  const cardworks: PaymentProvider = { name: 'cardworks', methods: () => [], authorize: async () => ({ ok: false, message: 'Not in this test.' }), capture: async () => {}, void: async () => {}, refund: async () => {} };
+  t.ctx.payments = cardworks;
+  assert.deepEqual((await t.anonymous().get('/config')).body.simulated, { payments: false, identity: true });
+}, { demoMode: false });
+
+scenario('simulated services: in demo mode the answer is the same', async (t) => {
+  const config = (await t.anonymous().get('/config')).body;
+  assert.deepEqual([config.demoMode, config.simulated], [true, { payments: true, identity: true }]);
+});
+
+test('simulated services: a start without demo mode warns loudly about each stand-in', () => {
+  const live = loadConfig({ DEMO_MODE: 'false', TRUST_PROXY: '1' });
+  const both = startupWarnings(live, { production: true, simulated: { payments: true, identity: true } });
+  assert.equal(both.length, 2);
+  assert.match(both[0], /payments are still SIMULATED/);
+  assert.match(both[1], /ID checks are still SIMULATED/);
+  assert.deepEqual(startupWarnings(live, { production: true, simulated: { payments: false, identity: false } }), [], 'nothing to say once both are real');
+  assert.equal(startupWarnings(live, { production: true, simulated: { payments: false, identity: true } }).length, 1);
+  // Demo mode announces itself already.
+  assert.deepEqual(startupWarnings(loadConfig({ TRUST_PROXY: '1' }), { production: true, simulated: { payments: true, identity: true } }), []);
+});

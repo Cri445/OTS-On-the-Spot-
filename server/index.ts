@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { createApp } from './app';
-import { loadConfig, startupWarnings } from './config';
+import { loadConfig, simulatedParts, startupWarnings } from './config';
 import { Db } from './db';
 import { photosFromDisk } from './art/photo-files';
 import { ensureDemoData, DEMO_EMAIL, DEMO_PASSWORD } from './demo';
@@ -45,5 +45,6 @@ app.listen(config.port, () => {
   if (config.demoMode) {
     console.log(`Demo mode: payments and ID checks are simulated. Demo login: ${DEMO_EMAIL} / ${DEMO_PASSWORD}`);
   }
-  for (const warning of startupWarnings(config, { production: process.env.NODE_ENV === 'production' })) console.warn(`WARNING: ${warning}`);
+  const warnings = startupWarnings(config, { production: process.env.NODE_ENV === 'production', simulated: simulatedParts(ctx.payments, ctx.identity) });
+  for (const warning of warnings) console.warn(`\nWARNING: ${warning}`);
 });

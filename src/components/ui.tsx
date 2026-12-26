@@ -176,11 +176,15 @@ export function Modal({ title, onClose, children, footer }: { title: string; onC
   );
 }
 
-/** Shown wherever money or ID checks are simulated, so nobody mistakes the demo for the real thing. */
-export function DemoNote({ children }: { children: ReactNode }) {
+/**
+ * Shown wherever money or ID checks are simulated, so nobody mistakes the demo
+ * for the real thing. `label` replaces the opening words where something is
+ * simulated although demo mode is off.
+ */
+export function DemoNote({ children, label = 'Demo mode.' }: { children: ReactNode; label?: string }) {
   return (
     <p className="demo-note">
-      <strong>Demo mode.</strong> {children}
+      <strong>{label}</strong> {children}
     </p>
   );
 }
