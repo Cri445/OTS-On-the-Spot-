@@ -46,12 +46,15 @@ export function assertActivityOpen(ctx: Ctx, a: ActivityRow): void {
 
 /**
  * Is this person under the activity's age limit? Age is taken from the date of
- * birth on their verified ID and counted on the day the activity starts.
+ * birth on their verified ID and counted on the day the activity starts, by
+ * the calendar of the place where it happens.
  */
-export function isTooYoung(a: Pick<ActivityRow, 'min_age' | 'starts_at'>, user: Pick<UserRow, 'birth_date'>): boolean {
+export function isTooYoung(a: Pick<ActivityRow, 'min_age' | 'starts_at' | 'utc_offset_minutes'>, user: Pick<UserRow, 'birth_date'>): boolean {
   if (a.min_age === null) return false;
   if (!user.birth_date) return true;
-  return ageOn(user.birth_date, new Date(a.starts_at)) < a.min_age;
+  // ageOn reads the UTC date, so the start is moved by the place's distance from UTC to get the local date.
+  const localStart = new Date(Date.parse(a.starts_at) + a.utc_offset_minutes * 60_000);
+  return ageOn(user.birth_date, localStart) < a.min_age;
 }
 
 /** What the guest's screen showed when they pressed Pay: the price for one person and the guest rules. */

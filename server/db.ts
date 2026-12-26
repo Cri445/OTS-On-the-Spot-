@@ -163,6 +163,19 @@ const MIGRATIONS: string[] = [
     expires_at TEXT NOT NULL
   );
   `,
+  // 3: the time zone of an activity, and how often a person's held spots went unpaid
+  `
+  -- Minutes east of UTC at the place and start time, so ages are counted on the local day.
+  ALTER TABLE activities ADD COLUMN utc_offset_minutes INTEGER NOT NULL DEFAULT 0;
+
+  -- How many times spots held for this person's group ("everyone pays their own") were let go without the group paying.
+  CREATE TABLE unpaid_holds (
+    activity_id INTEGER NOT NULL REFERENCES activities(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    holds INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (activity_id, user_id)
+  );
+  `,
 ];
 
 export interface RunResult {

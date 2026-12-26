@@ -649,6 +649,7 @@ function plantSamples(ctx: Ctx, lat: number, lng: number, tzOffsetMinutes: numbe
           priceCents: s.price,
           security: s.security ?? 'open',
           minAge: s.minAge ?? null,
+          utcOffsetMinutes: -tzOffsetMinutes,
           // A set, because a page never shows the same picture twice — should two scenes ever look alike.
           photos: [...new Set(s.scenes.map((sceneId) => saveSeedImage(ctx, hostId, 'venue', ctx.photos?.(sceneId) ?? scene(sceneId))))],
         },

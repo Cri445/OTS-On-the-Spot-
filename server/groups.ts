@@ -32,6 +32,13 @@ type MemberRow = UserRow & { payment_id: number | null };
 /** When the leader pays for everyone the hold only needs to outlast one card payment. */
 const LEADER_HOLD_MS = 2 * 60_000;
 
+/**
+ * Holding spots while everyone pays their own share costs nothing, and held spots are closed to
+ * everybody else. So each person gets this many such holds per activity that end without the group
+ * paying. After that the group can still get in by one person paying for all, which charges at once.
+ */
+const UNPAID_HOLDS_ALLOWED = 2;
+
 function loadGroup(ctx: Ctx, code: string): GroupRow {
   const g = ctx.db.get<GroupRow>('SELECT * FROM groups WHERE code = ?', code.toUpperCase());
   if (!g) throw new HttpError(404, 'That group link is not valid.', 'not_found');
@@ -77,6 +84,14 @@ async function releaseHold(ctx: Ctx, groupId: number): Promise<void> {
     const g = ctx.db.get<GroupRow>('SELECT * FROM groups WHERE id = ?', groupId);
     if (!g || g.status !== 'holding') return [];
     const pays = ctx.db.all<{ provider_ref: string }>(`SELECT provider_ref FROM payments WHERE group_id = ? AND status = 'authorized'`, groupId);
+    if (g.pay_mode === 'split') {
+      // Noted for each person, not for the group: a new group of the same people must not start from zero.
+      ctx.db.run(
+        `INSERT INTO unpaid_holds (activity_id, user_id, holds) SELECT ?, user_id, 1 FROM group_members WHERE group_id = ?
+         ON CONFLICT (activity_id, user_id) DO UPDATE SET holds = holds + 1`,
+        g.activity_id, groupId,
+      );
+    }
     ctx.db.run(`UPDATE payments SET status = 'voided' WHERE group_id = ? AND status = 'authorized'`, groupId);
     ctx.db.run('UPDATE group_members SET payment_id = NULL WHERE group_id = ?', groupId);
     ctx.db.run(`UPDATE groups SET status = 'open', pay_mode = NULL, hold_expires_at = NULL WHERE id = ?`, groupId);
@@ -230,6 +245,16 @@ export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode
       return { done: true as const };
     }
     if (payMode !== 'split' && payMode !== 'leader') throw new HttpError(400, 'Choose how the group pays.', 'validation');
+    if (payMode === 'split') {
+      const most = ctx.db.get<{ n: number }>(
+        `SELECT COALESCE(MAX(h.holds), 0) AS n FROM unpaid_holds h JOIN group_members gm ON gm.user_id = h.user_id
+         WHERE h.activity_id = ? AND gm.group_id = ?`,
+        a.id, g.id,
+      )!.n;
+      if (most >= UNPAID_HOLDS_ALLOWED) {
+        throw new HttpError(409, 'Spots were held for your group before and not paid for. One of you can pay for everyone, or each of you can join on your own.', 'hold_limit');
+      }
+    }
     const holdMs = payMode === 'leader' ? LEADER_HOLD_MS : ctx.config.groupHoldMinutes * 60_000;
     ctx.db.run(`UPDATE groups SET status = 'holding', pay_mode = ?, hold_expires_at = ? WHERE id = ?`, payMode, iso(new Date(ctx.now().getTime() + holdMs)), g.id);
     return { done: false as const, g, a, members };

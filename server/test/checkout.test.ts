@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { DemoPaymentProvider } from '../payments';
-import { hostActivity, startTestApp, type Client, type TestApp } from './helpers';
+import { MINUTE, hostActivity, startTestApp, type Client, type TestApp } from './helpers';
 
 const PAY = { paymentMethod: 'demo_card_ok' };
 
@@ -27,6 +27,7 @@ async function formGroup(t: TestApp, id: number, names: string[], opts: { verifi
 }
 
 const ticketOf = async (c: Client) => (await c.get('/tickets')).body.tickets[0];
+const spotsLeft = async (t: TestApp, id: number) => (await t.anonymous().get(`/activities/${id}`)).body.activity.spotsLeft;
 
 /** Keep the server's error log out of the test output, and let the test see what was written to it. */
 async function quietly<T>(fn: (errors: () => number) => Promise<T>): Promise<T> {
@@ -185,4 +186,121 @@ scenario('checkout: a group is not locked in on terms that changed since the lob
   assert.equal((await friends[0].post(`/groups/${code}/pay`, { ...PAY, expected: current })).body.group.status, 'holding');
   assert.equal((await leader.post(`/groups/${code}/pay`, { ...PAY, expected: current })).body.group.status, 'confirmed');
   assert.equal((await ticketOf(leader)).priceCents, 50000);
+});
+
+// --------------------------------------------------------- holding spots
+
+scenario('groups: spots cannot be held again and again without anyone paying', async (t) => {
+  const { host, id } = await hostActivity(t, { capacity: 4 });
+  const { leader: lia, friends: [max, noa], code } = await formGroup(t, id, ['Lia', 'Max', 'Noa']);
+  const guest = await t.person('Gus');
+  const hold = (c: Client, group: string) => c.post(`/groups/${group}/lock`, { payMode: 'split' });
+
+  // The first hold is given back by the leader, the second is left to run out. Nobody pays.
+  assert.equal((await hold(lia, code)).body.group.status, 'holding');
+  assert.equal(await spotsLeft(t, id), 1);
+  await lia.post(`/groups/${code}/release`);
+  assert.equal((await hold(lia, code)).body.group.status, 'holding');
+  t.advance(11 * MINUTE);
+
+  const third = await hold(lia, code);
+  assert.equal(third.status, 409);
+  assert.equal(third.body.error.code, 'hold_limit');
+  assert.equal(await spotsLeft(t, id), 4, 'nothing is held');
+
+  // It counts per person, so a new group of the same people does not start from zero...
+  await lia.post(`/groups/${code}/leave`);
+  const again: string = (await max.post(`/activities/${id}/groups`)).body.code;
+  await lia.post(`/groups/${again}/join`);
+  assert.equal((await hold(max, again)).body.error.code, 'hold_limit');
+  // ...and neither does stepping out of the group and back in.
+  await lia.post(`/groups/${again}/leave`);
+  await lia.post(`/groups/${again}/join`);
+  assert.equal((await hold(max, again)).body.error.code, 'hold_limit');
+
+  // Everyone else can book, each of them can still join alone, and one of them can pay for the group.
+  assert.equal((await guest.post(`/activities/${id}/join`, PAY)).status, 201);
+  assert.equal((await noa.post(`/activities/${id}/join`, PAY)).status, 201);
+  assert.equal((await max.post(`/groups/${again}/lock`, { payMode: 'leader', ...PAY })).body.group.status, 'confirmed');
+  assert.equal(await spotsLeft(t, id), 0);
+
+  // The count is kept per activity: the same friends can hold spots somewhere else.
+  const other = (await host.post('/activities', t.activity({ title: 'Another party' }))).body.id;
+  const elsewhere: string = (await lia.post(`/activities/${other}/groups`)).body.code;
+  await max.post(`/groups/${elsewhere}/join`);
+  assert.equal((await hold(lia, elsewhere)).body.group.status, 'holding');
+});
+
+scenario('groups: a hold that ends with everyone paid, or a declined card for the leader, does not count against the group', async (t) => {
+  const { id } = await hostActivity(t, { capacity: 6 });
+  const { leader, friends, code } = await formGroup(t, id, ['Lia', 'Max']);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    assert.equal((await leader.post(`/groups/${code}/lock`, { payMode: 'leader', paymentMethod: 'demo_card_declined' })).status, 402);
+  }
+  assert.equal((await leader.post(`/groups/${code}/lock`, { payMode: 'split' })).body.group.status, 'holding');
+  await leader.post(`/groups/${code}/pay`, PAY);
+  assert.equal((await friends[0].post(`/groups/${code}/pay`, PAY)).body.group.status, 'confirmed');
+  assert.equal(t.ctx.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM unpaid_holds')!.n, 0);
+});
+
+// -------------------------------------------------------------- age limits
+
+scenario('age limits: the age is counted on the calendar day of the activity where it takes place', async (t) => {
+  const host = await t.person('Hana', { verified: true });
+  const born = async (name: string, birthDate: string) => {
+    const c = await t.person(name);
+    assert.equal((await c.post('/me/verify-id', { legalName: `${name} Example`, birthDate })).status, 200);
+    return c;
+  };
+  const evening = { security: 'verified', startsAt: '2026-06-11T01:00:00.000Z', endsAt: '2026-06-11T04:00:00.000Z' };
+  const night = { security: 'verified', startsAt: '2026-06-10T22:30:00.000Z', endsAt: '2026-06-11T01:00:00.000Z' };
+  const make = async (over: Record<string, unknown>) => {
+    const res = await host.post('/activities', t.activity(over));
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    return res.body.id as number;
+  };
+  const join = async (c: Client, id: number) => {
+    const res = await c.post(`/activities/${id}/join`, PAY);
+    return res.status === 201 ? 'in' : res.body.error.code;
+  };
+
+  // New York, Wednesday 10 June, 9 pm: for the clock in London it is already the 11th.
+  const newYork = await make({ ...evening, minAge: 21, utcOffsetMinutes: -240 });
+  assert.equal(await join(await born('Dee', '2005-06-11'), newYork), 'too_young', 'still 20 that evening');
+  assert.equal(await join(await born('Eve', '2005-06-10'), newYork), 'in', 'turning 21 on the day counts');
+
+  // Zürich, half past midnight on 11 June: for the clock in London it is still the 10th.
+  const zurich = await make({ ...night, minAge: 18, utcOffsetMinutes: 120 });
+  assert.equal(await join(await born('Finn', '2008-06-11'), zurich), 'in', '18 since midnight');
+  assert.equal(await join(await born('Gil', '2008-06-12'), zurich), 'too_young');
+
+  // The lobby of a group uses the same day.
+  const code = (await (await born('Hal', '2000-01-01')).post(`/activities/${newYork}/groups`)).body.code;
+  const ida = await born('Ida', '2005-06-11');
+  const lobby = (await ida.post(`/groups/${code}/join`)).body.group;
+  assert.deepEqual(lobby.members.map((m: any) => m.issues), [[], ['Under 21']]);
+
+  // Without a time zone the day is the UTC one, as for activities listed before time zones were kept.
+  const plain = await make({ ...evening, minAge: 21 });
+  assert.equal(await join(await born('Jo', '2005-06-11'), plain), 'in');
+
+  assert.equal((await host.post('/activities', t.activity({ utcOffsetMinutes: 900 }))).status, 400);
+  assert.equal((await host.post('/activities', t.activity({ utcOffsetMinutes: 90.5 }))).status, 400);
+});
+
+scenario('age limits: the time zone follows the host until someone has a spot, then it stays', async (t) => {
+  const { host, id } = await hostActivity(t, { utcOffsetMinutes: 120 });
+  const offset = () => t.ctx.db.get<{ n: number }>('SELECT utc_offset_minutes AS n FROM activities WHERE id = ?', id)!.n;
+  assert.equal(offset(), 120);
+  assert.equal((await host.patch(`/activities/${id}`, { title: 'Renamed' })).status, 200);
+  assert.equal(offset(), 120, 'an edit that does not mention it leaves it alone');
+  assert.equal((await host.patch(`/activities/${id}`, { utcOffsetMinutes: -300 })).status, 200);
+  assert.equal(offset(), -300);
+
+  await (await t.person('Gus')).post(`/activities/${id}/join`, PAY);
+  // The form sends the time zone of the host's browser with every edit; that must not get in the way of a new title.
+  const edit = await host.patch(`/activities/${id}`, { title: 'Renamed again', utcOffsetMinutes: 60 });
+  assert.equal(edit.status, 200);
+  assert.equal(edit.body.activity.title, 'Renamed again');
+  assert.equal(offset(), -300, 'the day ages are counted on is part of what the guest agreed to');
 });

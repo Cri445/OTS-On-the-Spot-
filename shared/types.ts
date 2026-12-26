@@ -235,6 +235,8 @@ export interface ActivityInput {
   priceCents: number;
   security: Security;
   minAge: number | null;
+  /** Minutes east of UTC at the place and start time, so ages are counted on the local day. */
+  utcOffsetMinutes?: number;
   /** Ids of venue photos; the first is the cover. */
   photos: string[];
 }
