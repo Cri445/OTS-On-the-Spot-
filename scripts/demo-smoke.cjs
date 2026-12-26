@@ -14,8 +14,8 @@
  * scripts/serve-static.cjs does). A third address is optional too: the demo
  * packed into one file (npm run build:file).
  *
- * `npm run smoke` does all of this in one go: it serves the built folders and
- * runs this script against them.
+ * `npm run smoke` does all of this in one go: it builds the three, serves
+ * them and runs this script against them (see scripts/smoke.cjs).
  *
  * Needs Playwright (npm install --no-save playwright). Screenshots of a
  * failure go to SMOKE_SHOTS, or the system's temp folder. To run only some of
@@ -344,7 +344,21 @@ async function fullVisit(browser) {
   await step('two-step login: authenticator code to switch on, recovery code to log in', page, async () => {
     await page.locator('.topbar__me').click();
     await page.getByRole('button', { name: 'Turn on' }).click();
-    const key = await page.locator('code.secret').innerText();
+    // The set-up may ask for the account's password before it shows the key.
+    const secret = page.locator('code.secret');
+    const password = page.getByRole('dialog').locator('input[type=password]');
+    await secret.or(password).first().waitFor();
+    if (!(await secret.isVisible())) {
+      await password.fill(PASSWORD);
+      await password.press('Enter');
+      // Enter sends a form. Should the dialog not be one, its main button does the same.
+      const shown = await secret.waitFor({ timeout: 5000 }).then(
+        () => true,
+        () => false,
+      );
+      if (!shown) await page.getByRole('dialog').locator('button.btn--primary').click();
+    }
+    const key = await secret.innerText();
     // The code comes from Node's own crypto, so this also checks the browser's stand-in against the real thing.
     await page.getByLabel('The 6-digit code the app shows').fill(authenticatorCode(key));
     await page.getByRole('button', { name: 'Turn on' }).last().click();
