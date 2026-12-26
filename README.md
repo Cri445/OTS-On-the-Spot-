@@ -141,12 +141,13 @@ Open <http://localhost:5173>. The map starts with sample activities in four citi
 | `npm run build:demo` | The browser-only demo, as a folder of static files in `dist-demo/` |
 | `npm run build:file` | The same demo as one self-contained file, `dist-file/OTS.html` |
 | `npm run build:embed` | A variant of that file for hosts that show a page inside a sandboxed frame |
+| `npm run smoke` | Builds the demo all three ways and drives it in a real browser, the way the publishing workflow does. Needs Playwright once: `npm install --no-save playwright`, then `npx playwright install chromium` |
 
 ## Publishing
 
 There are three ways to put OTS in front of people.
 
-**1. The browser-only demo on GitHub Pages.** `npm run build:demo` writes plain static files that run the whole app — server logic included — inside the visitor's browser, with their data kept in that browser. The workflow in `.github/workflows/demo.yml` rebuilds it on every push to `main` and publishes it to the `gh-pages` branch. If the live demo link shows "404", switch Pages on once: repository **Settings → Pages → Build and deployment → Deploy from a branch → `gh-pages` / root**.
+**1. The browser-only demo on GitHub Pages.** `npm run build:demo` writes plain static files that run the whole app — server logic included — inside the visitor's browser, with their data kept in that browser. The workflow in `.github/workflows/ci.yml` publishes it to the `gh-pages` branch on every push to `main`, but only once that same commit has passed the type-check, the tests and the browser checks (`npm run smoke`); a commit that fails any of them leaves the live demo as it was. **Run workflow** on the Actions page does the same by hand. If the live demo link shows "404", switch Pages on once: repository **Settings → Pages → Build and deployment → Deploy from a branch → `gh-pages` / root**.
 
 **2. One file, anywhere.** `npm run build:file` writes `dist-file/OTS.html`. Upload it to any web host, attach it to an e-mail, or open it from disk.
 
@@ -192,6 +193,7 @@ src/       React web app (Vite)
   components/     map, cards, checkout sheet, ID verification, demo guide, logo and opening animation
   lib/            formatting, the sketch map, small helpers
 demo/      The browser-only demo: runs server/ inside the page on an in-browser database
-scripts/   demo-smoke.cjs (drives the demo in a real browser), screenshots.cjs, single-file.cjs
+scripts/   demo-smoke.cjs (drives the demo in a real browser), smoke.cjs (serves the built demo and runs the browser checks),
+           serve-static.cjs, screenshots.cjs, single-file.cjs
 docs/      README pictures
 ```
