@@ -1,4 +1,4 @@
-import express, { Router, type Request } from 'express';
+import express, { Router, type Request, type RequestHandler } from 'express';
 import { z } from 'zod';
 import { CATEGORY_IDS, TAG_IDS, VIBE_IDS } from '../shared/catalog';
 import { createActivity, listActivities, updateActivity, type ActivityFilters } from './activities';
@@ -8,7 +8,7 @@ import { publicConfig, simulatedParts } from './config';
 import { addDemoFriends, addSampleGuests, DEMO_PERSONA_IDS, demoPersonaUser, listDemoPersonas, populateAround, requireDemoMode, settleDemoShares } from './demo';
 import { createGroup, getGroup, joinGroup, leaveGroup, listMyGroups, lockGroup, payShare, releaseGroupHold, removeMember } from './groups';
 import { cancelActivity, checkInByCode, getActivityDetail, getAdminStats, getPublicProfile, getWallet, listAttendees, listHosting, requestPayout, setCheckedIn } from './hosting';
-import { deleteImage, IMAGE_TYPES, imageUrl, loadImage, saveImage } from './images';
+import { IMAGE_TYPES, imageUrl, loadImage, saveImage, setAvatar } from './images';
 import { beginSetup, completeChallenge, disable, finishSetup, recoveryCodesLeft, startChallenge } from './twofactor';
 import { HttpError, intParam, nowIso, parse, type Ctx } from './util';
 
@@ -63,8 +63,13 @@ export function buildRouter(ctx: Ctx): Router {
     adminSetupCode: z.string().max(200).optional(),
   });
 
-  // Uploads arrive as the raw bytes of the image.
-  const rawImage = express.raw({ type: IMAGE_TYPES, limit: '4mb' });
+  // Uploads arrive as the raw bytes of the image. The reader stops a little above the largest picture that is accepted.
+  const rawImage = express.raw({ type: IMAGE_TYPES, limit: '2mb' });
+  // Goes in front of the reader, so the server never takes in an upload from someone who is not logged in.
+  const loggedIn: RequestHandler = (req, _res, next) => {
+    requireUser(req);
+    next();
+  };
 
   r.get('/config', (_req, res) => {
     res.json(publicConfig(ctx.config, ctx.payments.methods(), simulatedParts(ctx.payments, ctx.identity), listDemoPersonas(ctx)));
@@ -131,18 +136,15 @@ export function buildRouter(ctx: Ctx): Router {
     res.json({ user: toMe(ctx, loadUser(ctx, user.id)) });
   });
 
-  r.post('/me/avatar', rawImage, (req, res) => {
+  r.post('/me/avatar', loggedIn, rawImage, (req, res) => {
     const user = requireUser(req);
-    const id = saveImage(ctx, user.id, 'avatar', req.body);
-    db.run('UPDATE users SET avatar_image = ? WHERE id = ?', id, user.id);
-    deleteImage(ctx, user.avatar_image);
+    setAvatar(ctx, user.id, saveImage(ctx, user.id, 'avatar', req.body));
     res.status(201).json({ user: toMe(ctx, loadUser(ctx, user.id)) });
   });
 
   r.delete('/me/avatar', (req, res) => {
     const user = requireUser(req);
-    db.run('UPDATE users SET avatar_image = NULL WHERE id = ?', user.id);
-    deleteImage(ctx, user.avatar_image);
+    setAvatar(ctx, user.id, null);
     res.json({ user: toMe(ctx, loadUser(ctx, user.id)) });
   });
 
@@ -175,7 +177,7 @@ export function buildRouter(ctx: Ctx): Router {
 
   // ---- Pictures ----------------------------------------------------------
 
-  r.post('/images', rawImage, (req, res) => {
+  r.post('/images', loggedIn, rawImage, (req, res) => {
     const id = saveImage(ctx, requireUser(req).id, 'venue', req.body);
     res.status(201).json({ id, url: imageUrl(id) });
   });

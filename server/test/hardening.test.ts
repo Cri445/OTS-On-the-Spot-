@@ -8,6 +8,7 @@ import { insertActivity, LIST_SQL } from '../activities';
 import { loadConfig, startupWarnings, type Config } from '../config';
 import { Db } from '../db';
 import { ensureDemoData } from '../demo';
+import { sweepOrphanImages } from '../images';
 import type { PaymentProvider } from '../payments';
 import { stepAt, totpAt } from '../totp';
 import { HOUR, startTestApp, type Client, type TestApp } from './helpers';
@@ -273,3 +274,106 @@ scenario('populate: the map takes only so many sample activities', async (t) => 
   t.advance(5 * 24 * HOUR);
   assert.equal((await me.post('/demo/populate', { lat: 10, lng: 10, tzOffsetMinutes: 0 })).status, 201);
 });
+
+// ----------------------------------------------------------------- uploads
+
+/** Something that passes for a JPEG and is as large as asked. */
+const jpeg = (bytes = 300): Buffer => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(bytes - 4, 7)]);
+
+async function addPhoto(c: Client, bytes?: number): Promise<string> {
+  const res = await c.upload('/images', jpeg(bytes), 'image/jpeg');
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  return res.body.id;
+}
+
+scenario('uploads: only so many photos may wait for an activity, and a full set of eight still works', async (t) => {
+  const host = await t.person('Hana', { verified: true });
+  const waiting: string[] = [];
+  for (let i = 0; i < 16; i++) waiting.push(await addPhoto(host));
+  const refused = await host.upload('/images', jpeg(), 'image/jpeg');
+  assert.deepEqual([refused.status, refused.body.error.code], [409, 'too_many']);
+  assert.equal(count(t, 'images WHERE owner_id = ?', host.id!), 16, 'the refused one is not kept');
+
+  // Eight of them go on an activity: that is what the host form allows, and it makes room for eight more.
+  const made = await host.post('/activities', t.activity({ photos: waiting.slice(0, 8) }));
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const shown = async () => (await host.get(`/activities/${made.body.id}`)).body.activity.photos;
+  assert.equal((await shown()).length, 8);
+  for (let i = 0; i < 8; i++) await addPhoto(host);
+  assert.equal((await host.upload('/images', jpeg(), 'image/jpeg')).status, 409);
+
+  // Somebody else is not held up by it, and neither is a profile picture.
+  await addPhoto(await t.person('Otto'));
+  assert.equal((await host.upload('/me/avatar', jpeg(), 'image/jpeg')).status, 201);
+
+  // Photos nobody used are cleared out after a day, which is the other way to get room back.
+  t.advance(25 * HOUR);
+  sweepOrphanImages(t.ctx);
+  await addPhoto(host);
+  assert.equal((await shown()).length, 8, 'the ones on the activity stay');
+}, { demoMode: false });
+
+scenario('uploads: the photos of one account have a size budget, and what is on an activity stays put', async (t) => {
+  const host = await t.person('Hana', { verified: true });
+  const big = 1_490_000;
+  const stored = () => t.ctx.db.get<{ n: number }>(`SELECT COALESCE(SUM(LENGTH(bytes)), 0) AS n FROM images WHERE owner_id = ?`, host.id!)!.n;
+  const activities: number[] = [];
+  // Four activities with eight large photos each come to just under 48 MB.
+  for (let round = 0; round < 4; round++) {
+    const photos: string[] = [];
+    for (let i = 0; i < 8; i++) photos.push(await addPhoto(host, big));
+    const made = await host.post('/activities', t.activity({ title: `Round ${round}`, photos }));
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    activities.push(made.body.id);
+  }
+  await addPhoto(host, big);
+  const before = stored();
+  const refused = await host.upload('/images', jpeg(big), 'image/jpeg');
+  assert.deepEqual([refused.status, refused.body.error.code], [409, 'too_many']);
+  assert.equal(stored(), before);
+  assert.ok(before <= 50_000_000, `${before} bytes stored`);
+
+  // A photo that still fits is taken, and nothing that was already there is touched.
+  await addPhoto(host, 2_000);
+  const shown = (await host.get(`/activities/${activities[0]}`)).body.activity.photos;
+  assert.equal(shown.length, 8);
+  assert.equal((await host.download(shown[7].url)).bytes.length, big);
+  // The budget is per account.
+  await addPhoto(await t.person('Otto'), big);
+}, { demoMode: false });
+
+scenario('uploads: a photo is at most 1.5 MB, a profile picture 1 MB', async (t) => {
+  const ana = await t.person('Ana');
+  assert.equal((await ana.upload('/images', jpeg(1_500_000), 'image/jpeg')).status, 201);
+  assert.equal((await ana.upload('/images', jpeg(1_500_001), 'image/jpeg')).status, 413);
+  assert.equal((await ana.upload('/me/avatar', jpeg(1_000_000), 'image/jpeg')).status, 201);
+  assert.equal((await ana.upload('/me/avatar', jpeg(1_000_001), 'image/jpeg')).status, 413);
+}, { demoMode: false });
+
+scenario('uploads: without a login the picture is not even read', async (t) => {
+  // Larger than the reader accepts: had the server read it first, the answer would be "too large".
+  for (const path of ['/images', '/me/avatar']) {
+    const res = await t.anonymous().upload(path, jpeg(4_500_000), 'image/jpeg');
+    assert.deepEqual([res.status, res.body.error.code], [401, 'auth_required'], path);
+  }
+  const ana = await t.person('Ana');
+  assert.equal((await ana.upload('/images', jpeg(3_000_000), 'image/jpeg')).status, 413, 'with a login it is read, and found too large');
+  assert.equal(count(t, 'images'), 0);
+}, { demoMode: false });
+
+scenario('uploads: sending pictures has a tighter rate limit than the rest', async (t) => {
+  const ana = await t.person('Ana');
+  const mine = await addPhoto(ana);
+  // 60 uploads in five minutes, for photos and profile pictures together, whether they are accepted or not.
+  for (let i = 0; i < 39; i++) assert.equal((await ana.upload('/me/avatar', jpeg(), 'image/jpeg')).status, 201);
+  for (let i = 0; i < 20; i++) assert.equal((await t.anonymous().upload('/images', jpeg(), 'image/jpeg')).status, 401);
+  for (const path of ['/images', '/me/avatar']) {
+    const res = await ana.upload(path, jpeg(), 'image/jpeg');
+    assert.deepEqual([res.status, res.body.error.code], [429, 'rate_limited'], path);
+  }
+  // Looking at pictures, taking one off and everything else go on as before.
+  assert.equal((await ana.download(`/api/images/${mine}`)).status, 200);
+  assert.equal((await ana.delete('/me/avatar')).status, 200);
+  assert.equal((await ana.get('/activities')).status, 200);
+  assert.equal(count(t, `images WHERE kind = 'avatar'`), 0, 'each new profile picture replaced the one before');
+}, { demoMode: false, rateLimit: true });
