@@ -2,7 +2,7 @@ import { DatabaseSync, type StatementSync, type SQLInputValue } from 'node:sqlit
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-const SCHEMA = `
+export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY,
   email TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -127,8 +127,11 @@ CREATE INDEX IF NOT EXISTS ledger_user ON ledger(user_id, id);
  * Changes to the schema above go here, one entry per release, and are applied
  * in order to databases created by an earlier version. Never edit an entry
  * that has shipped — add a new one.
+ *
+ * The schema and this list are exported for the tests, which build a database
+ * the way an earlier release left it.
  */
-const MIGRATIONS: string[] = [
+export const MIGRATIONS: string[] = [
   // 2: profile pictures, venue photos, age limits, two-step login
   `
   ALTER TABLE users ADD COLUMN avatar_image TEXT;

@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { insertActivity, LIST_SQL } from '../activities';
 import type { UserRow } from '../auth';
 import { loadConfig, startupWarnings, type Config } from '../config';
-import { Db } from '../db';
+import { Db, MIGRATIONS, SCHEMA } from '../db';
 import { ensureDemoData } from '../demo';
 import { ageOn } from '../identity';
 import { sweepOrphanImages } from '../images';
@@ -41,17 +41,25 @@ function scenario(name: string, fn: (t: TestApp) => Promise<void>, config: Parti
 }
 
 /**
- * Hand `fn` a database file as the release before this one left it: schema
- * version 2, without anything a later version adds. `fill` puts in what that
- * release could have stored.
+ * Hand `fn` a database file as the release before this one left it. `fill`
+ * puts in what that release could have stored.
+ *
+ * The file is built from the first schema and only the changes that came
+ * before the one these tests are about, which is found by the index it adds.
+ * So it does not matter where in the list that change sits, or what is added
+ * after it: opening the file with Db applies it and everything later, each for
+ * the first time.
  */
 function fromPreviousRelease(fill: (previous: DatabaseSync) => void, fn: (path: string) => void): void {
+  const ours = MIGRATIONS.findIndex((change) => change.includes('tickets_activity'));
+  const earlier = MIGRATIONS.slice(0, ours < 0 ? MIGRATIONS.length : ours);
   const dir = mkdtempSync(join(tmpdir(), 'ots-'));
   const path = join(dir, 'previous.db');
   try {
-    new Db(path).close();
     const previous = new DatabaseSync(path);
-    previous.exec('DROP INDEX IF EXISTS tickets_activity; PRAGMA user_version = 2;');
+    previous.exec(SCHEMA);
+    for (const change of earlier) previous.exec(change);
+    previous.exec(`PRAGMA user_version = ${earlier.length + 1}`);
     fill(previous);
     previous.close();
     fn(path);
