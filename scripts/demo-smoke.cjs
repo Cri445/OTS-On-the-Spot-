@@ -484,12 +484,113 @@ function slowStorage(delay) {
   };
 }
 
-/** Who the demo guide says the visitor is right now. */
-async function personaInGuide(page) {
+/**
+ * Who the demo guide says the visitor is. With `become` ("first" or "last"),
+ * the visitor first becomes that one of the people they are not yet.
+ */
+async function personaInGuide(page, become) {
   await page.getByRole('button', { name: 'Demo guide' }).click();
   const guide = page.getByRole('dialog', { name: 'Demo guide' });
-  const name = await guide.locator('.persona[aria-pressed=true] strong').innerText();
-  return { guide, name };
+  if (become) {
+    await guide.locator('.persona[aria-pressed=false]')[become]().click();
+    await page.getByText(/^You're now /).waitFor();
+  }
+  // The name, without the "You" tag beside it.
+  const name = (await guide.locator('.persona[aria-pressed=true] strong').innerText()).split('\n')[0];
+  await guide.getByRole('button', { name: 'Close' }).click();
+  return name;
+}
+
+/**
+ * Two tabs of the demo share one saved database (the lobby's own invite link
+ * is a natural way to end up with two). What is done in one must show in the
+ * other, and neither may write its older copy over the other's work.
+ */
+async function twoTabsVisit(browser) {
+  console.log('Two tabs side by side');
+  const { context, page: first } = await openWindow(browser);
+  const second = watch(await context.newPage());
+  const bio = (page) => page.locator('form textarea.input');
+  let persona = '';
+
+  await step('two tabs: friends added in one tab show up in the other', first, async () => {
+    await first.goto(baseUrl);
+    await waitForMap(first);
+    await first.locator('.topbar__me').waitFor();
+    await first.locator('.acard').filter({ hasNotText: /ID only/ }).first().click();
+    await first.getByRole('button', { name: /Party up with friends/ }).click();
+    const invite = await first.getByLabel('Invite link').inputValue();
+    await first.waitForTimeout(1200);
+    await second.goto(invite);
+    await second.getByRole('button', { name: 'Add sample friends' }).click();
+    await second.locator('.members li').nth(2).waitFor();
+    // Nobody reloads the first tab: it has to catch up by itself.
+    await first.locator('.members li').nth(2).waitFor();
+  });
+
+  await step('two tabs: a change in the first tab keeps what the second one did', first, async () => {
+    await go(first, '/profile');
+    await bio(first).fill('Written in the first tab');
+    await first.getByRole('button', { name: 'Save', exact: true }).click();
+    await first.getByRole('button', { name: 'Save', exact: true }).and(first.locator(':disabled')).waitFor();
+    await first.waitForTimeout(1200);
+    await second.reload();
+    await second.locator('.members li').nth(2).waitFor();
+    await go(second, '/profile');
+    await second.waitForFunction(() => document.querySelector('form textarea.input')?.value === 'Written in the first tab');
+  });
+
+  await step('two tabs: becoming someone else in one tab leaves both logged in', second, async () => {
+    persona = await personaInGuide(second, 'first');
+    await second.waitForTimeout(1200);
+    for (const page of [first, second]) {
+      await page.reload();
+      await page.locator('.topbar__me').waitFor({ timeout: 30_000 });
+      const name = await personaInGuide(page);
+      check(name === persona, `after the switch to ${persona} this tab says the visitor is ${name}`);
+    }
+  });
+
+  await step('two tabs: left alone, neither makes the other reload', first, async () => {
+    let reloads = 0;
+    const count = () => reloads++;
+    for (const page of [first, second]) page.on('load', count);
+    // Long enough for the saves that follow a start, and for the lobby in the second tab to ask for news a few times.
+    await sleep(6000);
+    for (const page of [first, second]) page.off('load', count);
+    check(reloads === 0, `the tabs reloaded ${reloads} times with nobody touching them`);
+  });
+
+  const alone = watch(await context.newPage());
+  await step('two tabs: a tab the browser gives no storage keeps to itself', alone, async () => {
+    await alone.addInitScript(() => {
+      IDBFactory.prototype.open = () => {
+        throw new DOMException('No storage in this tab', 'SecurityError');
+      };
+    });
+    await alone.goto(baseUrl);
+    await waitForMap(alone);
+    await alone.locator('.topbar__me').waitFor();
+    const reloaded = new Set();
+    for (const page of [first, second, alone]) page.on('load', () => reloaded.add(page));
+    // Something happens in the tab without storage, then in one that has it.
+    await personaInGuide(alone, 'last');
+    await sleep(1200);
+    check(!reloaded.has(first) && !reloaded.has(second), 'a tab without storage made the others reload');
+    await go(first, '/profile');
+    await bio(first).fill('Written while a third tab was open');
+    await first.getByRole('button', { name: 'Save', exact: true }).click();
+    await second.waitForEvent('load');
+    await sleep(1200);
+    check(!reloaded.has(alone), 'the tab without storage was reloaded, which costs it the demo it holds');
+    // Its login was its own business too.
+    await first.reload();
+    await first.locator('.topbar__me').waitFor({ timeout: 30_000 });
+    const name = await personaInGuide(first);
+    check(name === persona, `the visitor was ${persona} here and is now ${name}`);
+  });
+
+  await context.close();
 }
 
 /**
@@ -506,7 +607,7 @@ async function slowStorageVisit(browser) {
     await page.goto(baseUrl);
     await waitForMap(page);
     await page.locator('.topbar__me').waitFor();
-    visitor = (await personaInGuide(page)).name;
+    visitor = await personaInGuide(page);
     await page.evaluate(() => window.otsDemo.skipTime(5));
     await page.waitForTimeout(1200);
     await page.close();
@@ -523,9 +624,7 @@ async function slowStorageVisit(browser) {
     check((await slow.evaluate(() => window.otsDemo.skippedHours())) === 0, 'this visit should have started afresh');
     // By now storage has answered after all. What the visitor does from here on is exactly what must not land on the saved demo.
     await sleep(Math.max(0, opened + wait + 1000 - Date.now()));
-    const { guide } = await personaInGuide(slow);
-    await guide.locator('.persona[aria-pressed=false]').first().click();
-    await slow.getByText(/^You're now /).waitFor();
+    await personaInGuide(slow, 'first');
     await slow.evaluate(() => window.otsDemo.skipTime(7));
     await slow.waitForTimeout(1200);
     await slow.close();
@@ -538,7 +637,7 @@ async function slowStorageVisit(browser) {
     const hours = await back.evaluate(() => window.otsDemo.skippedHours());
     check(hours === 5, `the saved demo had skipped 5 hours; this one says ${hours}`);
     await back.locator('.topbar__me').waitFor();
-    const { name } = await personaInGuide(back);
+    const name = await personaInGuide(back);
     check(name === visitor, `the visitor was ${visitor} in the saved demo and is now ${name}`);
   });
 
@@ -661,6 +760,7 @@ async function memoryVisit(browser, frameUrl) {
 const VISITS = {
   full: fullVisit,
   sketch: sketchMapVisit,
+  'two-tabs': twoTabsVisit,
   'slow-storage': slowStorageVisit,
   'cannot-start': async (browser) => {
     await cannotStartVisit(browser, baseUrl, 'folder');

@@ -28,15 +28,26 @@ const SAVE_FORMAT = 1;
  * (worked out in vite.demo.config.ts). A save made by a build with a different
  * one may not match the current tables or samples, so it is thrown away.
  */
-const BUILD: string = import.meta.env.VITE_DEMO_DATA_VERSION ?? 'dev';
+export const BUILD: string = import.meta.env.VITE_DEMO_DATA_VERSION ?? 'dev';
 
 const DATABASE = `ots-demo:${STORAGE_SCOPE}`;
 const STORE = 'saves';
 const KEY = 'latest';
+/*
+ * Next to the save sits a stamp: a short text that changes whenever a tab
+ * saves something new (backend.ts says what counts as new). Several tabs can
+ * show the same demo, each on its own copy of the database, and the stamp is
+ * how a tab notices that the save is no longer the one it started from. It is
+ * kept apart from the save so that looking at it does not mean reading
+ * megabytes.
+ */
+const STAMP_KEY = 'stamp';
 const PATIENCE_MS = 2000;
 
 let connecting: Promise<IDBDatabase> | undefined;
 let connection: IDBDatabase | undefined;
+/** The stamp of the save this page's database continues from: the one it loaded, or the last one it wrote. */
+let stamp: string | undefined;
 /*
  * Set when storage failed to hand over the save as the page started. From then
  * on this page writes nothing: storage may only have been slow, and its answer
@@ -55,14 +66,17 @@ function connect(): Promise<IDBDatabase> {
   return connecting;
 }
 
-/** Run one step against the store and wait until it is safely written. */
-function inStore<T>(db: IDBDatabase, mode: IDBTransactionMode, step: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+/**
+ * Run some steps against the store as one piece of work that happens entirely
+ * or not at all, and wait until it is safely done. `steps` hands back a
+ * function that is asked for the outcome at the end.
+ */
+function inStore<T>(db: IDBDatabase, mode: IDBTransactionMode, steps: (store: IDBObjectStore, done: () => void) => () => T): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const tx = db.transaction(STORE, mode);
-    const request = step(tx.objectStore(STORE));
-    // Don't wait for the result before committing: a write made as the page closes would be dropped otherwise.
-    if (mode === 'readwrite') tx.commit?.();
-    tx.oncomplete = () => resolve(request.result);
+    // `done` says that no more steps will follow. Without it a write made as the page closes would be dropped.
+    const outcome = steps(tx.objectStore(STORE), () => tx.commit?.());
+    tx.oncomplete = () => resolve(outcome());
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error ?? new Error('Storage gave up'));
   });
@@ -94,10 +108,19 @@ function isCurrentSave(value: unknown): value is StoredSave {
  */
 export async function loadSave(): Promise<SavedDemo | 'none' | 'unreachable'> {
   try {
-    const stored: unknown = await patiently(connect().then((db) => inStore(db, 'readonly', (store) => store.get(KEY))));
-    if (isCurrentSave(stored)) return { database: stored.database, skippedHours: stored.skippedHours };
+    const found = await patiently(
+      connect().then((db) =>
+        inStore(db, 'readonly', (store) => {
+          const save: IDBRequest<unknown> = store.get(KEY);
+          const mark: IDBRequest<unknown> = store.get(STAMP_KEY);
+          return () => ({ stored: save.result, mark: mark.result });
+        }),
+      ),
+    );
+    stamp = typeof found.mark === 'string' ? found.mark : undefined;
+    if (isCurrentSave(found.stored)) return { database: found.stored.database, skippedHours: found.stored.skippedHours };
     // Left behind by an older build: clear it out rather than keep megabytes nobody will read.
-    if (stored !== undefined) await clearSave();
+    if (found.stored !== undefined) await clearSave();
     return 'none';
   } catch {
     // No storage here, or none that answered in time.
@@ -106,25 +129,88 @@ export async function loadSave(): Promise<SavedDemo | 'none' | 'unreachable'> {
   }
 }
 
+/** Whether this page has storage it can save to. */
+export const storageWorks = (): boolean => Boolean(connection) && !givenUp;
+
+/** The stamp of the save this page's database continues from, if there is one yet. */
+export const savedStamp = (): string | undefined => stamp;
+
+const newStamp = (): string => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+/**
+ * What became of a save. 'behind': not stored, because another tab has saved
+ * since this page last read or wrote the save, and this page's copy is the
+ * older one. 'unsaved': not stored, because storage is not there for this page.
+ */
+export type SaveOutcome = 'saved' | 'behind' | 'unsaved';
+
+interface SaveOptions {
+  /** Give the save a new stamp, which tells other tabs it holds something new. Without it the stamp stays as it is. */
+  restamp: boolean;
+  /**
+   * Store it without first looking whether another tab has saved in between.
+   * For a save made as the page closes: looking takes a moment the page no
+   * longer has.
+   */
+  unchecked?: boolean;
+}
+
 let warned = false;
 
-export async function writeSave(save: SavedDemo): Promise<void> {
+export async function writeSave(save: SavedDemo, { restamp, unchecked = false }: SaveOptions): Promise<SaveOutcome> {
   // No storage here (loadSave found that out when the page started): nothing to do, nothing to report.
-  if (!connection || givenUp) return;
+  if (!connection || givenUp) return 'unsaved';
+  const before = stamp;
+  let handedOver: string | undefined;
   try {
     const stored: StoredSave = { ...save, format: SAVE_FORMAT, build: BUILD };
-    // Handed to storage before this function first pauses, so a save made as the page closes still gets through.
-    await inStore(connection, 'readwrite', (store) => store.put(stored, KEY));
+    const saved = await inStore(connection, 'readwrite', (store, done) => {
+      let put = false;
+      const putIt = (): void => {
+        store.put(stored, KEY);
+        // The very first save needs a stamp in any case.
+        if (restamp || stamp === undefined) {
+          handedOver = stamp = newStamp();
+          store.put(stamp, STAMP_KEY);
+        }
+        put = true;
+        done();
+      };
+      if (unchecked) {
+        // Handed to storage before this function first pauses, so a save made as the page closes still gets through.
+        putIt();
+      } else {
+        const mark: IDBRequest<unknown> = store.get(STAMP_KEY);
+        mark.onsuccess = () => {
+          if (mark.result === stamp) putIt();
+        };
+      }
+      return () => put;
+    });
+    return saved ? 'saved' : 'behind';
   } catch (err) {
-    if (warned) return;
-    warned = true;
-    console.warn('The demo could not be saved in this browser. It keeps working, but will start afresh next time.', err);
+    // Nothing was stored, so the stamp in storage is still the one from before.
+    if (handedOver !== undefined && stamp === handedOver) stamp = before;
+    if (!warned) {
+      warned = true;
+      console.warn('The demo could not be saved in this browser. It keeps working, but will start afresh next time.', err);
+    }
+    return 'unsaved';
   }
 }
 
 export async function clearSave(): Promise<void> {
   try {
-    await patiently(connect().then((db) => inStore(db, 'readwrite', (store) => store.delete(KEY))));
+    await patiently(
+      connect().then((db) =>
+        inStore(db, 'readwrite', (store, done) => {
+          store.clear();
+          done();
+          return () => undefined;
+        }),
+      ),
+    );
+    stamp = undefined;
   } catch {
     /* nothing was stored, or storage is unavailable */
   }

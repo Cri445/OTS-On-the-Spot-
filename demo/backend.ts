@@ -11,8 +11,9 @@ import { iso, type Ctx } from '../server/util';
 import { forgetDemoWelcome, welcomeThisVisitOnly } from '../src/lib/demo-welcome';
 import { createAdapter, type Handle } from './adapter';
 import { clearAllCookies, setStoredCookiesAside } from './cookies';
+import { hearOtherTabs, tellOtherTabs } from './other-tabs';
 import { createPictureLinker, type LinkPictures } from './pictures';
-import { clearSave, loadSave, writeSave, type SavedDemo } from './save';
+import { clearSave, loadSave, savedStamp, storageWorks, writeSave, type SavedDemo } from './save';
 import { exportDatabase, loadSqlite, onDatabaseWrite, restoreOnNextOpen } from './shims/sqlite';
 import { ageStoredTimes } from './time-skip';
 
@@ -39,13 +40,69 @@ let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let skippedHours = 0;
 let savingStopped = false;
 
-function saveNow(): void {
+/*
+ * Several tabs can show this same demo. Each runs it on its own copy of the
+ * database, but they share one save, and the rules below keep an older copy
+ * from ever being written over a newer one:
+ *
+ * - A save that holds something the app asked for (a request that changes
+ *   things, such as joining or logging in) gets a new stamp. A tab whose copy
+ *   is from before that stamp does not save any more (see save.ts); it reloads
+ *   and carries on from the newer save.
+ * - Once the visitor has done something in this tab, such a save is also
+ *   announced, so the other tabs reload at once rather than when they next
+ *   try to save. A tab nobody has touched since it loaded announces nothing:
+ *   it may have just reloaded for this very reason, and two tabs must never
+ *   keep each other reloading.
+ * - What a tab changes by itself (sample activities topped up at the start,
+ *   housekeeping) is saved without a new stamp. Every tab makes those changes
+ *   anyway, so nothing is lost when a save from another tab replaces them.
+ */
+let unsavedNews = false;
+let changesBeingMade = 0;
+let touched = false;
+let startedOnNewDatabase = false;
+let started = false;
+let heardWhileStarting: string | undefined;
+
+for (const kind of ['pointerdown', 'keydown', 'click']) {
+  addEventListener(kind, (event) => event.isTrusted && (touched = true), { capture: true, passive: true });
+}
+
+/** Another tab's save is newer than this tab's copy: carry on from that save. */
+function follow(): void {
+  if (savingStopped) return;
+  savingStopped = true;
+  clearTimeout(saveTimer);
+  // The demo this page began by itself is not the one that was kept, so neither is the greeting it gave.
+  if (startedOnNewDatabase) forgetDemoWelcome();
+  location.reload();
+}
+
+/** A tab with no storage has nothing to follow: a reload would only cost it the demo it holds in memory. */
+const isBehind = (stamp: string): boolean => storageWorks() && stamp !== savedStamp();
+
+hearOtherTabs((stamp) => {
+  if (!started) heardWhileStarting = stamp;
+  else if (isBehind(stamp)) follow();
+});
+
+function saveNow(pageClosing = false): void {
   clearTimeout(saveTimer);
   saveTimer = undefined;
   if (savingStopped) return;
   try {
     const database = exportDatabase();
-    if (database) void writeSave({ database, skippedHours });
+    if (!database) return;
+    const news = unsavedNews;
+    unsavedNews = false;
+    void writeSave({ database, skippedHours }, { restamp: news, unchecked: pageClosing }).then((outcome) => {
+      if (outcome === 'behind') return follow();
+      // Not stored, so still news for the save that does get through.
+      if (outcome === 'unsaved') unsavedNews ||= news;
+      const stamp = savedStamp();
+      if (outcome === 'saved' && news && touched && stamp) tellOtherTabs(stamp);
+    });
   } catch (err) {
     // Saving is a convenience; the demo carries on without it. The next change tries again.
     console.warn('The demo could not be saved just now.', err);
@@ -60,7 +117,12 @@ function saveSoon(): void {
 }
 
 function saveIfWaiting(): void {
-  if (saveTimer !== undefined) saveNow();
+  if (saveTimer !== undefined) saveNow(true);
+}
+
+function onWrite(): void {
+  if (changesBeingMade > 0) unsavedNews = true;
+  saveSoon();
 }
 
 /** Stop saving and throw away what this browser has stored of the demo's database. */
@@ -97,8 +159,18 @@ async function startOn(save: SavedDemo | null): Promise<Backend> {
   await seedMap();
   skippedHours = save?.skippedHours ?? 0;
 
+  const handle = createAdapter(ctx);
   return {
-    handle: createAdapter(ctx),
+    async handle(method, pathAndQuery, body) {
+      // Reading can change things too (a hold that ran out is settled when its group is looked at), but only as housekeeping.
+      const changing = method.toUpperCase() !== 'GET';
+      if (changing) changesBeingMade++;
+      try {
+        return await handle(method, pathAndQuery, body);
+      } finally {
+        if (changing) changesBeingMade--;
+      }
+    },
     linkPictures: createPictureLinker(ctx),
     tidyUp: () => tidyUp(ctx),
     skippedHours: () => skippedHours,
@@ -109,6 +181,7 @@ async function startOn(save: SavedDemo | null): Promise<Backend> {
       tidyUp(ctx);
       // The map should not stay empty just because everything on it has ended.
       seedMap().catch((err) => console.error('Could not refill the map', err));
+      unsavedNews = true;
       saveNow();
     },
   };
@@ -139,9 +212,12 @@ export async function startBackend(): Promise<Backend> {
       forgetDemoWelcome();
     }
     backend = await startOn(null);
+    startedOnNewDatabase = true;
   }
 
-  onDatabaseWrite(saveSoon);
+  started = true;
+  if (heardWhileStarting !== undefined && isBehind(heardWhileStarting)) follow();
+  onDatabaseWrite(onWrite);
   saveSoon();
   // Leaving the page is the last chance to write down a change that is still waiting.
   addEventListener('pagehide', saveIfWaiting);
