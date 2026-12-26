@@ -42,6 +42,11 @@ const KEY = 'latest';
  * megabytes.
  */
 const STAMP_KEY = 'stamp';
+/*
+ * The stamp is also noted in localStorage. Unlike the store, that can be read
+ * on the spot, which is all a page has time for as it closes (see writeSave).
+ */
+const STAMP_NOTE = `ots:demo-stamp:${STORAGE_SCOPE}`;
 const PATIENCE_MS = 2000;
 
 let connecting: Promise<IDBDatabase> | undefined;
@@ -97,8 +102,28 @@ function isCurrentSave(value: unknown): value is StoredSave {
     save.format === SAVE_FORMAT &&
     save.build === BUILD &&
     save.database instanceof Uint8Array &&
+    // Nothing at all opens as a new, empty database, which would pass for the saved demo with everyone gone from it.
+    save.database.length > 0 &&
     typeof save.skippedHours === 'number'
   );
+}
+
+function noteStamp(value: string | undefined): void {
+  try {
+    if (value === undefined) localStorage.removeItem(STAMP_NOTE);
+    else localStorage.setItem(STAMP_NOTE, value);
+  } catch {
+    /* no such storage here: a closing page then saves without looking */
+  }
+}
+
+/** Whether the note names the stamp this page continues from. Where there is no telling, it counts as yes. */
+function noteAgrees(): boolean {
+  try {
+    return (localStorage.getItem(STAMP_NOTE) ?? undefined) === stamp;
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -118,8 +143,10 @@ export async function loadSave(): Promise<SavedDemo | 'none' | 'unreachable'> {
       ),
     );
     stamp = typeof found.mark === 'string' ? found.mark : undefined;
+    // The note can fall out of step, when a page is closed halfway through a save for one. The store is what counts.
+    if (!noteAgrees()) noteStamp(stamp);
     if (isCurrentSave(found.stored)) return { database: found.stored.database, skippedHours: found.stored.skippedHours };
-    // Left behind by an older build: clear it out rather than keep megabytes nobody will read.
+    // Left behind by an older build, or damaged: clear it out rather than keep megabytes nobody will read.
     if (found.stored !== undefined) await clearSave();
     return 'none';
   } catch {
@@ -148,18 +175,19 @@ interface SaveOptions {
   /** Give the save a new stamp, which tells other tabs it holds something new. Without it the stamp stays as it is. */
   restamp: boolean;
   /**
-   * Store it without first looking whether another tab has saved in between.
-   * For a save made as the page closes: looking takes a moment the page no
-   * longer has.
+   * For a save made as the page closes. Looking in the store whether another
+   * tab has saved in between takes a moment the page no longer has, so it
+   * goes by the note of the stamp instead, which it can read at once.
    */
-  unchecked?: boolean;
+  closing?: boolean;
 }
 
 let warned = false;
 
-export async function writeSave(save: SavedDemo, { restamp, unchecked = false }: SaveOptions): Promise<SaveOutcome> {
+export async function writeSave(save: SavedDemo, { restamp, closing = false }: SaveOptions): Promise<SaveOutcome> {
   // No storage here (loadSave found that out when the page started): nothing to do, nothing to report.
   if (!connection || givenUp) return 'unsaved';
+  if (closing && !noteAgrees()) return 'behind';
   const before = stamp;
   let handedOver: string | undefined;
   try {
@@ -173,10 +201,11 @@ export async function writeSave(save: SavedDemo, { restamp, unchecked = false }:
           handedOver = stamp = newStamp();
           store.put(stamp, STAMP_KEY);
         }
+        if (!noteAgrees()) noteStamp(stamp);
         put = true;
         done();
       };
-      if (unchecked) {
+      if (closing) {
         // Handed to storage before this function first pauses, so a save made as the page closes still gets through.
         putIt();
       } else {
@@ -190,7 +219,11 @@ export async function writeSave(save: SavedDemo, { restamp, unchecked = false }:
     return saved ? 'saved' : 'behind';
   } catch (err) {
     // Nothing was stored, so the stamp in storage is still the one from before.
-    if (handedOver !== undefined && stamp === handedOver) stamp = before;
+    if (handedOver !== undefined && stamp === handedOver) {
+      const noted = noteAgrees();
+      stamp = before;
+      if (noted) noteStamp(stamp);
+    }
     if (!warned) {
       warned = true;
       console.warn('The demo could not be saved in this browser. It keeps working, but will start afresh next time.', err);
@@ -211,6 +244,7 @@ export async function clearSave(): Promise<void> {
       ),
     );
     stamp = undefined;
+    noteStamp(stamp);
   } catch {
     /* nothing was stored, or storage is unavailable */
   }

@@ -96,10 +96,12 @@ function saveNow(pageClosing = false): void {
     if (!database) return;
     const news = unsavedNews;
     unsavedNews = false;
-    void writeSave({ database, skippedHours }, { restamp: news, unchecked: pageClosing }).then((outcome) => {
-      if (outcome === 'behind') return follow();
+    void writeSave({ database, skippedHours }, { restamp: news, closing: pageClosing }).then((outcome) => {
+      if (outcome === 'behind' && !pageClosing) return follow();
       // Not stored, so still news for the save that does get through.
-      if (outcome === 'unsaved') unsavedNews ||= news;
+      if (outcome !== 'saved') unsavedNews ||= news;
+      // A page that was put aside rather than closed asks the store itself in a moment, and follows then.
+      if (outcome === 'behind') return saveSoon();
       const stamp = savedStamp();
       if (outcome === 'saved' && news && touched && stamp) tellOtherTabs(stamp);
     });

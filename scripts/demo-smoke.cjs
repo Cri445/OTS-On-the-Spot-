@@ -151,10 +151,14 @@ async function logOut(page) {
 
 const pictureLoaded = (image) => image.evaluate((img) => img.complete && img.naturalWidth > 0);
 
-/** Change the build a stored save says it comes from. Answers whether there was a save to change. */
-function relabelSave(page, build) {
+/**
+ * Rewrite the stored save the way something outside the demo's control would
+ * have left it: `build` names another build as its maker, `empty` leaves it
+ * with no database in it. Answers whether there was a save to change.
+ */
+function alterSave(page, { build, empty = false }) {
   return page.evaluate(
-    (label) =>
+    ({ label, hollow }) =>
       new Promise((resolve, reject) => {
         // The names demo/save.ts stores the demo under.
         const opening = indexedDB.open(`ots-demo:${location.pathname.replace(/[^/]*$/, '')}`);
@@ -163,7 +167,10 @@ function relabelSave(page, build) {
           const tx = opening.result.transaction('saves', 'readwrite');
           const store = tx.objectStore('saves');
           const reading = store.get('latest');
-          reading.onsuccess = () => reading.result && store.put({ ...reading.result, build: label }, 'latest');
+          reading.onsuccess = () => {
+            const save = reading.result;
+            if (save) store.put({ ...save, build: label ?? save.build, database: hollow ? new Uint8Array(0) : save.database }, 'latest');
+          };
           tx.oncomplete = () => {
             opening.result.close();
             resolve(Boolean(reading.result));
@@ -171,7 +178,7 @@ function relabelSave(page, build) {
           tx.onerror = () => reject(tx.error);
         };
       }),
-    build,
+    { label: build, hollow: empty },
   );
 }
 
@@ -180,14 +187,36 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** The longest the page may go without answering before it counts as frozen. */
 const FROZEN_MS = 2000;
 
-/** Keep asking the page for a sign of life while something plays out in it. Every answer has to come quickly. */
-async function staysResponsive(page, after, watchFor = 1500) {
+/**
+ * Do something in the page and keep asking it for a sign of life while that
+ * plays out. The page may be busy inside the action itself or afterwards, so
+ * both the action and every answer have to come quickly.
+ */
+async function staysResponsive(page, what, act, watchFor = 1500) {
+  const started = Date.now();
+  await act();
+  check(Date.now() - started < FROZEN_MS, `the page was busy for ${Date.now() - started} ms while ${what}`);
   const until = Date.now() + watchFor;
   do {
     const answer = page.evaluate(() => true).catch(() => false);
-    check(await Promise.race([answer, sleep(FROZEN_MS).then(() => false)]), `the page stopped answering for over ${FROZEN_MS} ms after ${after}`);
+    check(await Promise.race([answer, sleep(FROZEN_MS).then(() => false)]), `the page stopped answering for over ${FROZEN_MS} ms after ${what}`);
     await sleep(100);
   } while (Date.now() < until);
+}
+
+/**
+ * Do something that changes the demo, and leave the page the moment the app
+ * confirms it. Changes are saved a moment after they happen, so this one is
+ * still waiting when the page closes and gets written down in a hurry.
+ */
+async function leavingAtOnce(page, act) {
+  await page.evaluate(() => {
+    const isNote = (node) => node.nodeType === 1 && (node.matches('.toast') || node.querySelector('.toast'));
+    new MutationObserver((changes) => {
+      if (changes.some((change) => [...change.addedNodes].some(isNote))) location.replace('about:blank');
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  await Promise.all([page.waitForURL('about:blank'), act()]);
 }
 
 /** The code an authenticator app would show for a key right now (RFC 6238). */
@@ -411,8 +440,18 @@ async function fullVisit(browser) {
     await page.evaluate(() => window.otsDemo.skipTime(5));
     await page.waitForTimeout(1200);
     // What a visitor finds after the demo has been published anew: their save carries the mark of the build before.
-    check(await relabelSave(page, 'an-earlier-build'), 'expected a saved demo in the browser by now');
+    check(await alterSave(page, { build: 'an-earlier-build' }), 'expected a saved demo in the browser by now');
     await page.reload();
+    await page.locator('.topbar__me').waitFor({ timeout: 30_000 });
+    check((await page.evaluate(() => window.otsDemo.skippedHours())) === 0, 'the demo should have started afresh');
+  });
+
+  await step('so is a save with no database in it', page, async () => {
+    await page.evaluate(() => window.otsDemo.skipTime(3));
+    await page.waitForTimeout(1200);
+    check(await alterSave(page, { empty: true }), 'expected a saved demo in the browser by now');
+    await page.reload();
+    // Taken for the saved demo, it would come up with nobody in it to be logged in as.
     await page.locator('.topbar__me').waitFor({ timeout: 30_000 });
     check((await page.evaluate(() => window.otsDemo.skippedHours())) === 0, 'the demo should have started afresh');
   });
@@ -440,8 +479,7 @@ async function sketchMapVisit(browser) {
     check(cities.length >= 2, 'expected several demo cities to jump between');
     // Round the world and back home, so every leg is flown, the long ones included.
     for (const city of [...cities, cities[0]]) {
-      await jump.selectOption(city);
-      await staysResponsive(page, `jumping to ${city}`, 2500);
+      await staysResponsive(page, `jumping to ${city}`, () => jump.selectOption(city), 2500);
     }
   });
 
@@ -450,8 +488,7 @@ async function sketchMapVisit(browser) {
     let clicks = 0;
     while (!(await zoomOut.evaluate((button) => button.classList.contains('leaflet-disabled')))) {
       check(++clicks <= 25, 'the zoom-out button never ran out');
-      await zoomOut.click();
-      await staysResponsive(page, `zooming out ${clicks} times`, 700);
+      await staysResponsive(page, `zooming out ${clicks} times`, () => zoomOut.click(), 700);
     }
     check(clicks >= 8, `expected to zoom out at least 8 times from the opening view, managed ${clicks}`);
   });
@@ -467,8 +504,7 @@ async function sketchMapVisit(browser) {
       await page.mouse.up();
       await sleep(500);
     }
-    await takeMeThere.click();
-    await staysResponsive(page, 'pressing "Take me there"', 2500);
+    await staysResponsive(page, 'pressing "Take me there"', () => takeMeThere.click(), 2500);
     await page.locator('.acard').first().waitFor();
   });
 
@@ -608,6 +644,34 @@ async function twoTabsVisit(browser) {
     check(name === persona, `the visitor was ${persona} here and is now ${name}`);
   });
 
+  // A tab can miss what another one saved: an older browser has no way for tabs to talk. It then finds out when it saves.
+  const untold = watch(await context.newPage());
+  const save = (page) => page.getByRole('button', { name: 'Save', exact: true });
+  const bioReads = (page, text) => page.waitForFunction((wanted) => document.querySelector('form textarea.input')?.value === wanted, text);
+  await step('two tabs: a tab that was not told catches up instead of saving its older copy', untold, async () => {
+    await untold.addInitScript(() => delete window.BroadcastChannel);
+    await untold.goto(baseUrl);
+    await waitForMap(untold);
+    await untold.locator('.topbar__me').waitFor();
+    await go(first, '/profile');
+    await bio(first).fill('Written while one tab was not listening');
+    await followedBy(second, () => save(first).click());
+    await go(untold, '/profile');
+    await bio(untold).fill('Written on an older copy');
+    await followedBy(untold, () => save(untold).click());
+    await bioReads(untold, 'Written while one tab was not listening');
+  });
+
+  await step('two tabs: nor does it save that copy in a hurry as its page closes', untold, async () => {
+    await bio(first).fill('Written while one tab was still not listening');
+    await followedBy(second, () => save(first).click());
+    await bio(untold).fill('Written on an older copy, a moment before leaving');
+    await leavingAtOnce(untold, () => save(untold).click());
+    await first.reload();
+    await first.locator('.topbar__me').waitFor({ timeout: 30_000 });
+    await bioReads(first, 'Written while one tab was still not listening');
+  });
+
   await context.close();
 }
 
@@ -641,9 +705,15 @@ async function slowStorageVisit(browser) {
     check((await slow.evaluate(() => window.otsDemo.skippedHours())) === 0, 'this visit should have started afresh');
     // Then storage answers after all. What the visitor does from here on is exactly what must not land on the saved demo.
     await slow.waitForFunction(() => window.storageAnswered);
+    let loads = 0;
+    slow.on('load', () => loads++);
     await personaInGuide(slow, 'first');
     await slow.evaluate(() => window.otsDemo.skipTime(7));
     await slow.waitForTimeout(1200);
+    check(loads === 0, 'the page reloaded itself, which costs this visit the demo it holds');
+    // The same goes for a change made a moment before leaving, which is written down in a hurry.
+    await slow.getByRole('button', { name: 'Demo guide' }).click();
+    await leavingAtOnce(slow, () => slow.getByRole('dialog', { name: 'Demo guide' }).locator('.persona[aria-pressed=false]').last().click());
     await slow.close();
   });
 
