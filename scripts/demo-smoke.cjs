@@ -10,11 +10,18 @@
  *
  * A second address is optional: a build made with VITE_DEMO_ROUTER=memory. It
  * is opened once on its own and once inside a sandboxed frame (the frame check
- * needs a server that sends Access-Control-Allow-Origin, as GitHub Pages does).
+ * needs a server that sends Access-Control-Allow-Origin, as GitHub Pages does;
+ * scripts/serve-static.cjs does). A third address is optional too: the demo
+ * packed into one file (npm run build:file).
+ *
+ * `npm run smoke` does all of this in one go: it serves the built folders and
+ * runs this script against them.
  *
  * Needs Playwright (npm install --no-save playwright). Screenshots of a
- * failure go to SMOKE_SHOTS, or the system's temp folder. Exits with 1 when
- * anything fails or the browser console shows an error.
+ * failure go to SMOKE_SHOTS, or the system's temp folder. To run only some of
+ * the visits, name them in SMOKE_ONLY (see the list at the end of this file),
+ * for example SMOKE_ONLY=sketch,memory. Exits with 1 when anything fails or
+ * the browser console shows an error.
  */
 
 const crypto = require('node:crypto');
@@ -23,16 +30,16 @@ const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
 
-const [baseUrl, memoryUrl] = process.argv.slice(2);
+const [baseUrl, memoryUrl, singleFileUrl] = process.argv.slice(2);
 if (!baseUrl) {
-  console.error('Usage: node scripts/demo-smoke.cjs <baseUrl> [memoryRouterBuildUrl]');
+  console.error('Usage: node scripts/demo-smoke.cjs <baseUrl> [memoryRouterBuildUrl] [singleFileUrl]');
   process.exit(1);
 }
 
 const SHOTS = process.env.SMOKE_SHOTS || path.join(os.tmpdir(), 'ots-demo-smoke');
 const PASSWORD = 'correct horse battery';
 const OUTSIDE_WORLD = /^(tile|nominatim)\.openstreetmap\.org$/;
-const demoOrigins = new Set([baseUrl, memoryUrl].filter(Boolean).map((url) => new URL(url).origin));
+const demoOrigins = new Set([baseUrl, memoryUrl, singleFileUrl].filter(Boolean).map((url) => new URL(url).origin));
 const BLANK_TILE = '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#eef0e6"/></svg>';
 
 let failed = false;
@@ -418,6 +425,57 @@ async function sketchMapVisit(browser) {
   await context.close();
 }
 
+/**
+ * A browser that cannot run the app's script must not be left with an empty
+ * page. `url` is the demo as a folder or as one file.
+ */
+async function cannotStartVisit(browser, url, what) {
+  console.log(`When the script cannot run (${what})`);
+  visitBroken = false;
+
+  const scriptsOff = await browser.newContext({ javaScriptEnabled: false });
+  const plain = await scriptsOff.newPage();
+  await step(`${what}: with scripts switched off the page asks for JavaScript`, plain, async () => {
+    await plain.goto(url);
+    await plain.getByText(/needs JavaScript/).waitFor();
+    check(!(await plain.getByText('Loading the demo').isVisible()), 'a page that will never load should not say it is loading');
+  });
+  await scriptsOff.close();
+
+  // The script arrives damaged, which is what a browser too old for its syntax makes of it. Errors are expected here, so nothing is watching for them.
+  const damaged = await browser.newContext();
+  const page = await damaged.newPage();
+  await damaged.route(
+    (address) => address.href === url || address.pathname.endsWith('.js'),
+    async (route) => {
+      const response = await route.fetch();
+      const body = await response.text();
+      const inOneFile = route.request().url() === url;
+      await route.fulfill({ response, body: inOneFile ? body.replace('<script type="module">', '<script type="module">}{') : `}{${body}` });
+    },
+  );
+  await step(`${what}: a script the browser cannot read is reported on the page`, page, async () => {
+    await page.goto(url);
+    await page.getByText("The demo couldn't start in this browser.").waitFor();
+  });
+  await damaged.close();
+}
+
+/** The demo packed into one file has to start like the folder does. */
+async function singleFileVisit(browser) {
+  console.log(`One-file demo at ${singleFileUrl}`);
+  const { context, page } = await openWindow(browser);
+
+  await step('one file: the map shows pins and the visitor arrives as Demo', page, async () => {
+    await page.goto(singleFileUrl);
+    await waitForMap(page);
+    await page.locator('.topbar__me').waitFor();
+    check(await pictureLoaded(page.locator('.acard__thumb img').first()), 'the sample pictures should be inside the file');
+  });
+
+  await context.close();
+}
+
 /** The build that keeps the current screen in memory: moving around must leave the address alone. */
 async function memoryVisit(browser, frameUrl) {
   const framed = Boolean(frameUrl);
@@ -452,17 +510,35 @@ async function memoryVisit(browser, frameUrl) {
   await context.close();
 }
 
+/** Every visit, by the name SMOKE_ONLY knows it under. Each starts with a browser window of its own. */
+const VISITS = {
+  full: fullVisit,
+  sketch: sketchMapVisit,
+  'cannot-start': async (browser) => {
+    await cannotStartVisit(browser, baseUrl, 'folder');
+    if (singleFileUrl) await cannotStartVisit(browser, singleFileUrl, 'one file');
+  },
+  memory: async (browser) => {
+    if (!memoryUrl) return;
+    await memoryVisit(browser);
+    const cors = await fetch(memoryUrl).then((res) => res.headers.get('access-control-allow-origin'), () => null);
+    if (cors === '*') await memoryVisit(browser, memoryUrl);
+    else console.log('  skip  sandboxed frame (this server does not send Access-Control-Allow-Origin)');
+  },
+  'one-file': async (browser) => {
+    if (singleFileUrl) await singleFileVisit(browser);
+  },
+};
+
 (async () => {
+  const only = (process.env.SMOKE_ONLY || '').split(',').filter(Boolean);
+  const unknown = only.filter((name) => !(name in VISITS));
+  if (unknown.length) throw new Error(`SMOKE_ONLY names no such visit: ${unknown.join(', ')}. There are: ${Object.keys(VISITS).join(', ')}`);
   fs.mkdirSync(SHOTS, { recursive: true });
   const browser = await chromium.launch();
   try {
-    await fullVisit(browser);
-    await sketchMapVisit(browser);
-    if (memoryUrl) {
-      await memoryVisit(browser);
-      const cors = await fetch(memoryUrl).then((res) => res.headers.get('access-control-allow-origin'), () => null);
-      if (cors === '*') await memoryVisit(browser, memoryUrl);
-      else console.log('  skip  sandboxed frame (this server does not send Access-Control-Allow-Origin)');
+    for (const [name, visit] of Object.entries(VISITS)) {
+      if (!only.length || only.includes(name)) await visit(browser);
     }
   } finally {
     await browser.close();
