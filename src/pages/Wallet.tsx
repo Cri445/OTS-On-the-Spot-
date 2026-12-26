@@ -6,6 +6,7 @@ import { api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
 import { DemoNote, Empty, LoadState, Spinner, Stat, cx } from '../components/ui';
 import { formatDateTime } from '../lib/format';
+import { getDemoRuntime } from '../lib/demo-runtime';
 import { useLoad } from '../lib/use-load';
 
 const KIND_LABEL: Record<string, string> = {
@@ -46,7 +47,8 @@ export function EntryList({ entries }: { entries: LedgerEntry[] }) {
 
 /** What hosting has earned, what can be paid out, and every charge and refund on the account. */
 export function Wallet() {
-  const { money, config, toast } = useApp();
+  const { money, config, toast, refreshAll } = useApp();
+  const runtime = getDemoRuntime();
   const [busy, setBusy] = useState(false);
   const { data: wallet, error, loading, reload, setData } = useLoad(() => api<{ wallet: WalletDTO }>('/wallet').then((r) => r.wallet), []);
 
@@ -92,7 +94,26 @@ export function Wallet() {
           {busy ? <Spinner /> : <Banknote size={18} aria-hidden />} Pay out {wallet.availableCents > 0 ? money(wallet.availableCents) : ''}
         </button>
       </div>
-      {config.demoMode && <DemoNote>Payouts are recorded but no money is transferred. A live version would send them through a payment processor.</DemoNote>}
+      {config.demoMode && (
+        <DemoNote>
+          Payouts are recorded but no money is transferred. A live version would send them through a payment processor.
+          {runtime && wallet.pendingCents > 0 && (
+            <>
+              {' '}
+              Don't want to wait for the activity to end?{' '}
+              <button
+                className="link"
+                onClick={() => {
+                  runtime.skipTime(30);
+                  refreshAll();
+                }}
+              >
+                Skip ahead a day
+              </button>
+            </>
+          )}
+        </DemoNote>
+      )}
 
       <section>
         <h2>Activity</h2>

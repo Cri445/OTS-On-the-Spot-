@@ -41,6 +41,25 @@ export interface PaymentMethodOption {
   hint: string;
 }
 
+/** A place the demo map can jump to; sample activities are waiting there. */
+export interface DemoCity {
+  id: string;
+  name: string;
+  lat: number;
+  lng: number;
+}
+
+export type DemoPersonaId = 'you' | 'host' | 'friend' | 'friend2' | 'teen';
+
+/** A ready-made person a visitor of the demo can become with one tap, to see the app from their side. */
+export interface DemoPersona {
+  id: DemoPersonaId;
+  name: string;
+  /** One short line: what this person is good for trying out. */
+  blurb: string;
+  avatarUrl: string | null;
+}
+
 export interface AppConfig {
   demoMode: boolean;
   currency: string;
@@ -57,6 +76,10 @@ export interface AppConfig {
   tileAttribution: string;
   geocoderUrl: string;
   paymentMethods: PaymentMethodOption[];
+  /** Cities with sample activities. Empty outside demo mode. */
+  demoCities: DemoCity[];
+  /** People a visitor can log in as through POST /api/demo/login-as. Empty outside demo mode. */
+  demoPersonas: DemoPersona[];
 }
 
 export interface ActivitySummary {
@@ -212,6 +235,6 @@ export interface ActivityInput {
   priceCents: number;
   security: Security;
   minAge: number | null;
-  /** Ids of uploaded venue photos; the first is the cover. */
+  /** Ids of venue photos; the first is the cover. */
   photos: string[];
 }

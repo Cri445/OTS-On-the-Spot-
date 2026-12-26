@@ -10,6 +10,7 @@ import { PaymentSheet } from '../components/PaymentSheet';
 import { Lightbox } from '../components/Photos';
 import { VerifyIdModal } from '../components/VerifyIdModal';
 import { Avatar, CategoryIcon, LoadState, Modal, SpotsBar, Spinner, UserAvatar, VerifiedBadge, VibeChip, cx } from '../components/ui';
+import { appUrl } from '../lib/app-url';
 import { formatDateTime, formatWhen, phaseOf, plural, prettyCode, timingLabel } from '../lib/format';
 import { useLoad, useNow } from '../lib/use-load';
 
@@ -50,7 +51,7 @@ export function ActivityPage() {
         <Link to="/" className="backlink">
           <ArrowLeft size={18} aria-hidden /> Map
         </Link>
-        <button className="btn btn--ghost btn--sm" onClick={() => shareLink(window.location.href, a.title, toast)}>
+        <button className="btn btn--ghost btn--sm" onClick={() => shareLink(appUrl(`/a/${a.id}`), a.title, toast)}>
           <Share2 size={16} aria-hidden /> Share
         </button>
       </div>

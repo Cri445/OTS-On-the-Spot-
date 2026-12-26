@@ -11,13 +11,19 @@
     "dev": "concurrently -k -n api,web -c yellow,cyan \"npm:dev:api\" \"npm:dev:web\"",
     "dev:api": "tsx watch --disable-warning=ExperimentalWarning server/index.ts",
     "dev:web": "vite",
+    "dev:demo": "vite --config vite.demo.config.ts",
     "build": "vite build && esbuild server/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/index.js",
+    "build:demo": "vite build --config vite.demo.config.ts",
+    "build:file": "npm run build:demo && node scripts/single-file.cjs dist-demo dist-file/OTS.html",
+    "build:embed": "VITE_DEMO_ROUTER=memory vite build --config vite.demo.config.ts --outDir ../dist-embed --emptyOutDir && node scripts/single-file.cjs dist-embed dist-file/embed/index.html --embed",
     "start": "node --disable-warning=ExperimentalWarning dist-server/index.js",
-    "typecheck": "tsc -p tsconfig.app.json && tsc -p tsconfig.server.json",
+    "typecheck": "tsc -p tsconfig.app.json && tsc -p tsconfig.server.json && tsc -p tsconfig.demo.json",
     "test": "tsx --disable-warning=ExperimentalWarning --test --test-concurrency=1 server/test/*.test.ts"
   },
   "dependencies": {
     "@fontsource-variable/bricolage-grotesque": "^5.3.0",
+    "@noble/hashes": "^2.5.0",
+    "buffer": "^6.0.3",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.4",
     "helmet": "^8.3.0",
@@ -27,6 +33,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router": "^8.5.1",
+    "sql.js": "^1.17.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -36,6 +43,7 @@
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@types/sql.js": "^1.16.1",
     "@vitejs/plugin-react": "^6.3.0",
     "concurrently": "^10.0.7",
     "esbuild": "^0.28.2",

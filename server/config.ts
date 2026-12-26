@@ -1,4 +1,4 @@
-import type { AppConfig } from '../shared/types';
+import type { AppConfig, DemoCity, DemoPersona } from '../shared/types';
 
 function num(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
   const raw = env[name];
@@ -7,6 +7,18 @@ function num(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
   if (!Number.isFinite(n)) throw new Error(`Environment variable ${name} must be a number, got "${raw}"`);
   return n;
 }
+
+/**
+ * Where demo mode has sample activities to show. Each centre sits where the
+ * pins scattered around it stay on dry land: clear of Zürich's lake and of
+ * the Thames.
+ */
+const DEMO_CITIES: DemoCity[] = [
+  { id: 'new-york', name: 'New York', lat: 40.7359, lng: -73.9911 },
+  { id: 'zurich', name: 'Zürich', lat: 47.385, lng: 8.522 },
+  { id: 'berlin', name: 'Berlin', lat: 52.52, lng: 13.405 },
+  { id: 'london', name: 'London', lat: 51.53, lng: -0.123 },
+];
 
 export interface Config {
   port: number;
@@ -27,6 +39,8 @@ export interface Config {
   /** Youngest age allowed to hold an account. Activities can ask for more. */
   minAccountAge: number;
   mapCenter: { lat: number; lng: number; zoom: number };
+  /** Cities that get sample activities in demo mode. The first is where the map opens by default. */
+  demoCities: DemoCity[];
   tileUrl: string;
   tileAttribution: string;
   geocoderUrl: string;
@@ -53,10 +67,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     maxPriceCents: num(env, 'MAX_PRICE_CENTS', 50_000),
     minAccountAge: num(env, 'MIN_ACCOUNT_AGE', 16),
     mapCenter: {
-      lat: num(env, 'MAP_CENTER_LAT', 40.7359),
-      lng: num(env, 'MAP_CENTER_LNG', -73.9911),
+      lat: num(env, 'MAP_CENTER_LAT', DEMO_CITIES[0].lat),
+      lng: num(env, 'MAP_CENTER_LNG', DEMO_CITIES[0].lng),
       zoom: num(env, 'MAP_ZOOM', 14),
     },
+    demoCities: DEMO_CITIES,
     tileUrl: env.TILE_URL ?? 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     tileAttribution:
       env.TILE_ATTRIBUTION ??
@@ -71,7 +86,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   };
 }
 
-export function publicConfig(c: Config, paymentMethods: AppConfig['paymentMethods']): AppConfig {
+/** What the web app is told about the set-up. The demo extras stay empty outside demo mode. */
+export function publicConfig(c: Config, paymentMethods: AppConfig['paymentMethods'], demoPersonas: DemoPersona[] = []): AppConfig {
   return {
     demoMode: c.demoMode,
     currency: c.currency,
@@ -88,5 +104,7 @@ export function publicConfig(c: Config, paymentMethods: AppConfig['paymentMethod
     tileAttribution: c.tileAttribution,
     geocoderUrl: c.geocoderUrl,
     paymentMethods,
+    demoCities: c.demoMode ? c.demoCities : [],
+    demoPersonas: c.demoMode ? demoPersonas : [],
   };
 }

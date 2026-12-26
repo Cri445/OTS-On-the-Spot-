@@ -7,7 +7,8 @@ import { useApp } from '../app-context';
 import { whenLine } from '../components/ActivityCard';
 import { PaymentSheet } from '../components/PaymentSheet';
 import { VerifyIdModal } from '../components/VerifyIdModal';
-import { CategoryIcon, Empty, LoadState, Spinner, UserAvatar, VerifiedBadge, cx } from '../components/ui';
+import { CategoryIcon, DemoNote, Empty, LoadState, Spinner, UserAvatar, VerifiedBadge, cx } from '../components/ui';
+import { appUrl } from '../lib/app-url';
 import { plural } from '../lib/format';
 import { useNow } from '../lib/use-load';
 import { shareLink } from './ActivityPage';
@@ -71,7 +72,7 @@ export function GroupLobby() {
 
   const { activity: a, members, viewer } = group;
   const free = a.priceCents === 0;
-  const inviteUrl = `${window.location.origin}/g/${group.code}`;
+  const inviteUrl = appUrl(`/g/${group.code}`);
   const leader = members.find((m) => m.isLeader)?.user;
   const me = members.find((m) => m.user.id === user?.id);
   const unpaid = members.filter((m) => !m.paid).length;
@@ -87,6 +88,19 @@ export function GroupLobby() {
     } catch (err) {
       toast(errorMessage(err), 'error');
       return false;
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** Demo helpers for a visitor on their own: sample friends join the group, or pay their shares. */
+  async function demoHelp(action: 'friends' | 'settle') {
+    setBusy(action);
+    try {
+      const res = await post<{ group: GroupDTO }>(`/demo/groups/${group!.code}/${action}`);
+      setGroup(res.group);
+    } catch (err) {
+      toast(errorMessage(err), 'error');
     } finally {
       setBusy(null);
     }
@@ -313,6 +327,23 @@ export function GroupLobby() {
             ))}
           </ul>
         </section>
+
+        {config.demoMode && viewer.isMember && group.status === 'open' && members.length < 3 && (
+          <DemoNote>
+            On your own? Sample friends can join so you can see how a group gets in together.{' '}
+            <button className="link" onClick={() => demoHelp('friends')} disabled={busy !== null}>
+              Add sample friends
+            </button>
+          </DemoNote>
+        )}
+        {config.demoMode && viewer.isMember && group.status === 'holding' && group.payMode === 'split' && members.some((m) => !m.paid && m.user.id !== user?.id) && (
+          <DemoNote>
+            Waiting on sample friends?{' '}
+            <button className="link" onClick={() => demoHelp('settle')} disabled={busy !== null}>
+              Have them pay their share
+            </button>
+          </DemoNote>
+        )}
 
         {action}
 

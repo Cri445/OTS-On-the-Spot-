@@ -5,7 +5,7 @@ import { createActivity, listActivities, updateActivity, type ActivityFilters } 
 import { endSession, hashPassword, isAdmin, loadUser, pickAvatarColor, requireUser, startSession, toMe, verifyPassword, type UserRow } from './auth';
 import { cancelTicket, joinSolo, listMyTickets } from './booking';
 import { publicConfig } from './config';
-import { addSampleGuests, populateAround } from './demo';
+import { addDemoFriends, addSampleGuests, DEMO_PERSONA_IDS, demoPersonaUser, listDemoPersonas, populateAround, requireDemoMode, settleDemoShares } from './demo';
 import { createGroup, getGroup, joinGroup, leaveGroup, listMyGroups, lockGroup, payShare, releaseGroupHold, removeMember } from './groups';
 import { cancelActivity, checkInByCode, getActivityDetail, getAdminStats, getPublicProfile, getWallet, listAttendees, listHosting, requestPayout, setCheckedIn } from './hosting';
 import { deleteImage, IMAGE_TYPES, imageUrl, loadImage, saveImage } from './images';
@@ -66,7 +66,7 @@ export function buildRouter(ctx: Ctx): Router {
   const rawImage = express.raw({ type: IMAGE_TYPES, limit: '4mb' });
 
   r.get('/config', (_req, res) => {
-    res.json(publicConfig(ctx.config, ctx.payments.methods()));
+    res.json(publicConfig(ctx.config, ctx.payments.methods(), listDemoPersonas(ctx)));
   });
 
   // ---- Accounts ----------------------------------------------------------
@@ -174,8 +174,15 @@ export function buildRouter(ctx: Ctx): Router {
   r.get('/images/:id', (req, res) => {
     const image = loadImage(ctx, req.params.id);
     if (!image) throw new HttpError(404, 'Not found', 'not_found');
-    // Ids are random and an image never changes, so browsers may keep it for good.
-    res.set('Cache-Control', 'public, max-age=31536000, immutable').type(image.mime).send(Buffer.from(image.bytes));
+    res
+      // Ids are random and an image never changes, so browsers may keep it for good.
+      .set('Cache-Control', 'public, max-age=31536000, immutable')
+      // The drawings of the sample content are SVG, which can carry script. Opened on its own,
+      // an image gets a locked box: nothing in it runs, loads or is taken for another kind of file.
+      .set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+      .set('X-Content-Type-Options', 'nosniff')
+      .type(image.mime)
+      .send(Buffer.from(image.bytes));
   });
 
   r.get('/users/:id', (req, res) => {
@@ -325,7 +332,17 @@ export function buildRouter(ctx: Ctx): Router {
 
   // ---- Demo helpers (only when DEMO_MODE is on) --------------------------
 
+  // Become one of the ready-made demo people. The one demo helper that needs no login — it is one.
+  r.post('/demo/login-as', (req, res) => {
+    requireDemoMode(ctx);
+    const body = parse(z.object({ persona: z.enum(DEMO_PERSONA_IDS, 'Pick one of the demo personas.') }), req.body);
+    const user = demoPersonaUser(ctx, body.persona);
+    startSession(ctx, req, res, user.id);
+    res.json({ user: toMe(ctx, user) });
+  });
+
   r.post('/demo/populate', (req, res) => {
+    requireDemoMode(ctx);
     requireUser(req);
     const body = parse(
       z.object({ lat: z.number().min(-85).max(85), lng: z.number().min(-180).max(180), tzOffsetMinutes: z.number().int().min(-900).max(900).default(0) }),
@@ -335,7 +352,22 @@ export function buildRouter(ctx: Ctx): Router {
   });
 
   r.post('/demo/activities/:id/guests', (req, res) => {
+    requireDemoMode(ctx);
     res.status(201).json({ added: addSampleGuests(ctx, requireUser(req), intParam(req.params.id)) });
+  });
+
+  r.post('/demo/groups/:code/friends', async (req, res) => {
+    requireDemoMode(ctx);
+    const user = requireUser(req);
+    await addDemoFriends(ctx, user, req.params.code);
+    res.json({ group: await getGroup(ctx, user, req.params.code) });
+  });
+
+  r.post('/demo/groups/:code/settle', async (req, res) => {
+    requireDemoMode(ctx);
+    const user = requireUser(req);
+    await settleDemoShares(ctx, user, req.params.code);
+    res.json({ group: await getGroup(ctx, user, req.params.code) });
   });
 
   return r;

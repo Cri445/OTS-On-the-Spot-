@@ -35,9 +35,9 @@ export class Client {
   }
 
   /** Fetch something that isn't JSON. Accepts the "/api/..." URLs the API hands out. */
-  async download(url: string): Promise<{ status: number; type: string | null; bytes: Buffer }> {
+  async download(url: string): Promise<{ status: number; type: string | null; headers: Headers; bytes: Buffer }> {
     const res = await fetch(this.base + url.replace(/^\/api/, ''));
-    return { status: res.status, type: res.headers.get('content-type'), bytes: Buffer.from(await res.arrayBuffer()) };
+    return { status: res.status, type: res.headers.get('content-type'), headers: res.headers, bytes: Buffer.from(await res.arrayBuffer()) };
   }
 
   get = (path: string) => this.req('GET', path);

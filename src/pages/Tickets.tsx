@@ -6,6 +6,7 @@ import type { GroupListItem, TicketDTO } from '../../shared/types';
 import { api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
 import { CategoryIcon, Empty, LoadState, Modal, Spinner, cx } from '../components/ui';
+import { appUrl } from '../lib/app-url';
 import { formatDateTime, formatWhen, phaseOf, plural, prettyCode, timingLabel } from '../lib/format';
 import { useLoad, useNow } from '../lib/use-load';
 
@@ -14,7 +15,7 @@ function TicketQr({ code }: { code: string }) {
   const [src, setSrc] = useState<string>();
   useEffect(() => {
     let live = true;
-    QRCode.toDataURL(`${window.location.origin}/checkin/${code}`, { margin: 1, width: 240, color: { dark: '#12131a', light: '#ffffff' } })
+    QRCode.toDataURL(appUrl(`/checkin/${code}`), { margin: 1, width: 240, color: { dark: '#12131a', light: '#ffffff' } })
       .then((url) => live && setSrc(url))
       .catch(() => {});
     return () => {

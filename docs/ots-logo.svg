@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 380" role="img" aria-label="OTS — On the Spot">
+  <title>OTS — On the Spot</title>
+  <style>
+    .o path { fill: #ffd400; transform-origin: 50px 50px; animation: fly 10s cubic-bezier(.75,0,.15,1) infinite both; }
+    .rest { animation: rest 10s ease-out infinite both; }
+    .tag { font: 600 30px ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #b9bccb; letter-spacing: .02em; animation: rest 10s ease-out infinite both; }
+    @keyframes fly {
+      0% { opacity: 0; transform: translate(var(--x), var(--y)) rotate(var(--r)) scale(.5); }
+      5%, 9% { opacity: 1; transform: translate(var(--x), var(--y)) rotate(var(--r)) scale(1.1); }
+      20%, 94% { opacity: 1; transform: none; }
+      100% { opacity: 0; transform: none; }
+    }
+    @keyframes rest {
+      0%, 19% { opacity: 0; transform: translateX(14px); }
+      25%, 94% { opacity: 1; transform: none; }
+      100% { opacity: 0; transform: none; }
+    }
+    @media (prefers-reduced-motion: reduce) { .o path, .rest, .tag { animation: none; } }
+  </style>
+  <rect width="1200" height="380" rx="56" fill="#12131a"/>
+  <g transform="translate(346 86) scale(1.85)">
+    <g class="o">
+      <path d="M32.90 96.98A50 50 0 0 1 0.43 56.53L22.24 53.65A28 28 0 0 0 40.42 76.31Z" style="--x:-150px;--y:-70px;--r:-160deg;animation-delay:0s"/>
+      <path d="M0.49 56.96A50 50 0 0 1 23.88 7.37L35.37 26.13A28 28 0 0 0 22.27 53.90Z" style="--x:120px;--y:-95px;--r:200deg;animation-delay:0.07s"/>
+      <path d="M23.50 7.60A50 50 0 0 1 73.09 5.65L62.93 25.16A28 28 0 0 0 35.16 26.25Z" style="--x:210px;--y:40px;--r:-230deg;animation-delay:0.14s"/>
+      <path d="M72.70 5.45A50 50 0 0 1 99.77 54.79L77.87 52.68A28 28 0 0 0 62.71 25.05Z" style="--x:-60px;--y:120px;--r:150deg;animation-delay:0.21000000000000002s"/>
+      <path d="M99.81 54.36A50 50 0 0 1 67.10 96.98L59.58 76.31A28 28 0 0 0 77.89 52.44Z" style="--x:-230px;--y:60px;--r:260deg;animation-delay:0.28s"/>
+    </g>
+    <g class="rest">
+      <path fill="#fff" d="M112 0H192V22H163V100L141 72V22H112Z"/>
+      <path fill="#ffd400" d="M134 79L156 107H134Z"/>
+      <path fill="none" stroke="#fff" stroke-width="22" d="M241.95 13.44A19.5 19.5 0 1 0 232.5 50A19.5 19.5 0 1 1 216.53 80.68"/>
+      <path fill="#ffd400" d="M247.29 3.82A30.5 30.5 0 0 1 257.48 13.01L239.46 25.62A8.5 8.5 0 0 0 236.62 23.07Z" transform="translate(6 -4)"/>
+    </g>
+  </g>
+  <text class="tag" x="600" y="334" text-anchor="middle">On the Spot — plans, right now, near you</text>
+</svg>

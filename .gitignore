@@ -1,5 +1,8 @@
 node_modules/
 dist/
+dist-demo/
+dist-file/
+dist-embed/
 dist-server/
 data/
 .env

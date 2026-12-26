@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { hashToken, loadUser, verifyPassword, type UserRow } from './auth';
-import { DEMO_EMAIL } from './demo';
+import { isSharedDemoLogin } from './demo';
 import { generateSecret, otpauthUri, verifyTotp } from './totp';
 import { HttpError, iso, nowIso, randomCode, type Ctx } from './util';
 
@@ -23,8 +23,9 @@ const normalise = (code: string): string => code.replace(/[^a-z0-9]/gi, '').toUp
 /** Step 1 of turning it on: make a secret for the authenticator app to scan. Nothing is active yet. */
 export function beginSetup(ctx: Ctx, user: UserRow): { secret: string; uri: string } {
   if (user.totp_enabled_at) throw new HttpError(409, 'Two-step login is already on.', 'already_enabled');
-  if (ctx.config.demoMode && user.email.toLowerCase() === DEMO_EMAIL) {
-    throw new HttpError(403, "The shared demo account can't use two-step login — create your own account to try it.", 'demo_account');
+  // The Demo account and the demo personas belong to every visitor at once: nobody may lock the others out.
+  if (ctx.config.demoMode && isSharedDemoLogin(user)) {
+    throw new HttpError(403, "The shared demo accounts can't use two-step login — create your own account to try it.", 'demo_account');
   }
   const secret = generateSecret();
   ctx.db.run('UPDATE users SET totp_pending = ? WHERE id = ?', secret, user.id);

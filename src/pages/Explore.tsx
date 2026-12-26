@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { List, LocateFixed, Map as MapIcon, Minus, Plus, Search, SlidersHorizontal, X } from 'lucide-react';
+import { Globe, List, LocateFixed, Map as MapIcon, Minus, Plus, Search, SlidersHorizontal, X } from 'lucide-react';
 import { Link, useNavigate } from 'react-router';
 import { CATEGORIES, TAGS, VIBES, type CategoryId, type TagId, type VibeId } from '../../shared/catalog';
 import type { ActivitySummary } from '../../shared/types';
@@ -9,6 +9,8 @@ import { ActivityCard } from '../components/ActivityCard';
 import { ExploreMap, type Bounds, type ExploreMapHandle, type MapView } from '../components/maps';
 import { Empty, Modal, Spinner, cx } from '../components/ui';
 import { distanceKm, plural, type LatLng } from '../lib/format';
+import { sandboxed } from '../lib/app-url';
+import { onFlyTo, takeFlyTo } from '../lib/map-jump';
 import { useNow } from '../lib/use-load';
 
 type When = 'any' | 'today' | 'tomorrow' | 'week';
@@ -58,10 +60,21 @@ function toQuery(f: Filters): string {
 const sheetCount = (f: Filters) => f.tags.length + Number(f.when !== 'any') + Number(f.price !== 'any') + Number(f.verifiedOnly) + Number(f.groupSize > 1);
 
 export function Explore() {
-  const { config, user, toast } = useApp();
+  const { config, user, toast, setDemoGuideOpen } = useApp();
   const navigate = useNavigate();
   const now = useNow();
   const map = useRef<ExploreMapHandle>(null);
+
+  // Another screen may have asked the map to go somewhere (the demo guide's cities).
+  const [arriveAt] = useState(takeFlyTo);
+  useEffect(
+    () =>
+      onFlyTo(() => {
+        const place = takeFlyTo();
+        if (place) map.current?.flyTo(place, 14);
+      }),
+    [],
+  );
 
   const [filters, setFilterState] = useState(memory.filters);
   const [activities, setActivities] = useState<ActivitySummary[] | null>(null);
@@ -254,6 +267,11 @@ export function Explore() {
                 <Link to="/login" className="btn btn--ghost btn--sm btn--onink">
                   Log in
                 </Link>
+                {config.demoMode && (
+                  <button className="btn btn--ghost btn--sm btn--onink" onClick={() => setDemoGuideOpen(true)}>
+                    Take the demo tour
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -275,7 +293,7 @@ export function Explore() {
           activities={activities ?? []}
           selectedId={selectedId}
           hoverId={hoverId}
-          initialView={memory.view ?? { ...config.mapCenter, zoom: config.mapCenter.zoom - (window.innerWidth < 700 ? 1 : 0) }}
+          initialView={arriveAt ? { ...arriveAt, zoom: 14 } : (memory.view ?? config.mapCenter)}
           userPos={userPos}
           now={now}
           onSelect={select}
@@ -284,9 +302,33 @@ export function Explore() {
             setBounds(b);
           }}
         />
-        <button className="mapbtn" onClick={locate} aria-label="Go to my location" title="Go to my location">
-          {locating ? <Spinner /> : <LocateFixed size={20} />}
-        </button>
+        {config.demoCities.length > 0 && (
+          <label className="citypick">
+            <Globe size={16} aria-hidden />
+            <select
+              aria-label="Jump to a demo city"
+              value=""
+              onChange={(e) => {
+                const city = config.demoCities.find((c) => c.id === e.target.value);
+                if (city) map.current?.flyTo(city, 14);
+              }}
+            >
+              <option value="" disabled>
+                Jump to a city
+              </option>
+              {config.demoCities.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {!sandboxed && (
+          <button className="mapbtn" onClick={locate} aria-label="Go to my location" title="Go to my location">
+            {locating ? <Spinner /> : <LocateFixed size={20} />}
+          </button>
+        )}
         {selected && (
           <div className="preview">
             <ActivityCard a={selected} now={now} distanceKm={userPos ? distanceKm(userPos, selected) : undefined} />

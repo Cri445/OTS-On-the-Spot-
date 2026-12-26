@@ -4,6 +4,7 @@ import QRCode from 'qrcode';
 import type { Me } from '../../shared/types';
 import { errorMessage, post } from '../api';
 import { useApp } from '../app-context';
+import { sandboxed } from '../lib/app-url';
 import { prettyCode } from '../lib/format';
 import { Modal, Spinner } from './ui';
 
@@ -72,9 +73,11 @@ export function TwoFactorSetup({ onClose }: { onClose: () => void }) {
           >
             <Copy size={16} aria-hidden /> Copy
           </button>
-          <button className="btn btn--ghost" onClick={save}>
-            <Download size={16} aria-hidden /> Download
-          </button>
+          {!sandboxed && (
+            <button className="btn btn--ghost" onClick={save}>
+              <Download size={16} aria-hidden /> Download
+            </button>
+          )}
         </div>
         <button className="btn btn--primary btn--block" onClick={onClose}>
           I've saved them

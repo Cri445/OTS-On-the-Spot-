@@ -11,6 +11,7 @@ import { PaymentSheet } from '../components/PaymentSheet';
 import { MAX_PHOTOS, PhotoPicker } from '../components/Photos';
 import { LoadState, Spinner, VibeChip, cx } from '../components/ui';
 import { dayLabel, formatTime, plural, type LatLng } from '../lib/format';
+import { sandboxed } from '../lib/app-url';
 import { reverseGeocode, searchAddress, type Place } from '../lib/geocode';
 
 interface Draft {
@@ -354,9 +355,11 @@ export function HostForm() {
                     <button type="button" className="btn btn--ghost" onClick={runSearch} disabled={searching}>
                       {searching ? <Spinner /> : 'Search'}
                     </button>
-                    <button type="button" className="btn btn--ghost" onClick={useMyLocation} title="Use my current location" aria-label="Use my current location">
-                      <LocateFixed size={18} />
-                    </button>
+                    {!sandboxed && (
+                      <button type="button" className="btn btn--ghost" onClick={useMyLocation} title="Use my current location" aria-label="Use my current location">
+                        <LocateFixed size={18} />
+                      </button>
+                    )}
                   </div>
                   {places && (
                     <ul className="places">
