@@ -1666,6 +1666,8 @@ textarea.input {
 .map-canvas--picker {
   height: 340px;
   cursor: crosshair;
+  /* Reached with Tab, the whole map stays clear of the bars fixed to the top and the bottom of the screen. */
+  scroll-margin: calc(var(--top-h) + 12px) 0 calc(var(--tab-h) + 12px);
 }
 
 .leaflet-container {

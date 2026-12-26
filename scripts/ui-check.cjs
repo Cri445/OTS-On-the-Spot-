@@ -19,7 +19,8 @@
  *
  * Needs Playwright (npm install --no-save playwright). Screenshots of a
  * failure go to UI_CHECK_SHOTS, or the system's temp folder. Exits with 1 when
- * anything fails.
+ * anything fails, a script of the page throws, or the static demo writes an
+ * error to the browser console.
  */
 
 const crypto = require('node:crypto');
@@ -73,7 +74,7 @@ async function step(name, page, run) {
 }
 
 /** A browser window of one size, with the outside world stubbed: map tiles and the address service. */
-async function openWindow(browser, size, label, more = {}) {
+async function openWindow(browser, size, label, { realServer = false, ...more } = {}) {
   const context = await browser.newContext({ viewport: size.viewport, geolocation: NOWHERE, permissions: ['geolocation'], ...more });
   context.setDefaultTimeout(15_000);
   // The opening animation plays once per session; skip it here.
@@ -90,6 +91,8 @@ async function openWindow(browser, size, label, more = {}) {
   );
   const page = await context.newPage();
   page.on('pageerror', (err) => problems.push(`${label}: page error: ${err.message}`));
+  // With a real server the browser itself logs every refused request, and some checks provoke those on purpose.
+  if (!realServer) page.on('console', (message) => message.type() === 'error' && problems.push(`${label}: console error: ${message.text()}`));
   return { context, page };
 }
 
@@ -628,7 +631,7 @@ async function serverVisit(browser) {
   console.log(`Real server at ${serverUrl}`);
   const size = SIZES[0];
   // A clock five and a half hours ahead of UTC all year, so a wrong sign or a forgotten offset shows.
-  const { context, page } = await openWindow(browser, size, 'server', { timezoneId: 'Asia/Kolkata' });
+  const { context, page } = await openWindow(browser, size, 'server', { realServer: true, timezoneId: 'Asia/Kolkata' });
   const v = visitor(page, size, serverUrl, false);
   const api = (suffix) => (url) => url.pathname.startsWith('/api') && suffix.test(url.pathname);
   const stamp = Date.now().toString(36);
