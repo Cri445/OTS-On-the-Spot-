@@ -163,9 +163,13 @@ export async function refundTicket(ctx: Ctx, t: TicketRow, a: ActivityRow): Prom
   });
 }
 
-/** Paid tickets can be handed back for a full refund until the cut-off; free ones until the activity ends. */
-export function isRefundable(ctx: Ctx, t: Pick<TicketRow, 'status' | 'price_cents'>, a: Pick<ActivityRow, 'status' | 'starts_at' | 'ends_at'>): boolean {
+/**
+ * Paid tickets can be handed back for a full refund until the cut-off; free ones until the activity ends.
+ * A ticket the host has checked in at the door counts as used and stays.
+ */
+export function isRefundable(ctx: Ctx, t: Pick<TicketRow, 'status' | 'price_cents' | 'checked_in_at'>, a: Pick<ActivityRow, 'status' | 'starts_at' | 'ends_at'>): boolean {
   if (t.status !== 'active' || a.status !== 'active') return false;
+  if (t.checked_in_at !== null) return false;
   const now = ctx.now().getTime();
   if (Date.parse(a.ends_at) <= now) return false;
   return t.price_cents === 0 || now < Date.parse(a.starts_at) - ctx.config.refundCutoffMinutes * 60_000;
@@ -176,6 +180,7 @@ export async function cancelTicket(ctx: Ctx, user: UserRow, ticketId: number): P
   if (!t) throw new HttpError(404, 'That ticket does not exist.', 'not_found');
   if (t.status !== 'active') throw new HttpError(409, 'This ticket is no longer active.', 'not_active');
   const a = getActivityView(ctx, t.activity_id, user.id);
+  if (t.checked_in_at !== null) throw new HttpError(409, 'This ticket was checked in at the door, so it can no longer be cancelled.', 'checked_in');
   if (!isRefundable(ctx, t, a)) {
     const hours = ctx.config.refundCutoffMinutes / 60;
     throw new HttpError(409, `Refunds close ${hours} hours before the start, so this ticket can no longer be cancelled.`, 'refund_closed');

@@ -60,7 +60,9 @@ export class DemoPaymentProvider implements PaymentProvider {
   }
 
   async capture(ref: string): Promise<void> {
+    const known = this.charges.has(ref);
     const c = this.mustGet(ref);
+    if (!known) return; // a hold from before a restart: it is noted as taken, so it can still be refunded
     if (c.status !== 'authorized') throw new Error(`Cannot capture a ${c.status} payment`);
     c.status = 'captured';
   }

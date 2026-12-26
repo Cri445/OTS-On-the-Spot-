@@ -61,7 +61,8 @@ function blockersFor(ctx: Ctx, a: ActivityView, members: MemberRow[]): string[] 
   if (a.ends_at <= nowIso(ctx)) return ['This activity is already over.'];
   if (members.length < 2) out.push('Invite at least one friend to party up.');
   for (const m of members) {
-    for (const issue of memberIssues(ctx, a, m)) out.push(`${m.display_name}: ${issue.toLowerCase()}.`);
+    // Only the first letter goes small, so "ID" keeps its capitals.
+    for (const issue of memberIssues(ctx, a, m)) out.push(`${m.display_name}: ${issue[0].toLowerCase()}${issue.slice(1)}.`);
   }
   const left = a.capacity - a.taken;
   if (left < members.length) {
@@ -105,6 +106,9 @@ export async function getGroup(ctx: Ctx, viewer: UserRow, code: string): Promise
   const a = getActivityView(ctx, g.activity_id, viewer.id);
   const members = membersOf(ctx, g.id);
   const me = members.find((m) => m.id === viewer.id);
+  // What holds a member up says something about their ID and age, so it stays inside the group:
+  // someone who only has the invite link sees who is in, not why they can't get in yet.
+  const showsReasons = g.status === 'open' && Boolean(me);
   return {
     code: g.code,
     status: g.status,
@@ -115,9 +119,9 @@ export async function getGroup(ctx: Ctx, viewer: UserRow, code: string): Promise
       user: toPublicUser(m),
       isLeader: m.id === g.leader_id,
       paid: m.payment_id !== null || g.status === 'confirmed',
-      issues: g.status === 'open' ? memberIssues(ctx, a, m) : [],
+      issues: showsReasons ? memberIssues(ctx, a, m) : [],
     })),
-    blockers: g.status === 'open' ? blockersFor(ctx, a, members) : [],
+    blockers: showsReasons ? blockersFor(ctx, a, members) : [],
     shareCents: a.price_cents,
     totalCents: a.price_cents * members.length,
     viewer: { isMember: Boolean(me), isLeader: g.leader_id === viewer.id, paid: Boolean(me?.payment_id) || (Boolean(me) && g.status === 'confirmed') },
