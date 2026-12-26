@@ -182,10 +182,11 @@ scenario('personas: a database from before they existed is brought up to date, p
   assert.equal(count(t, "users WHERE display_name = 'Maya'"), 1, 'only the persona is called Maya now');
   assert.equal((await (await as(t, 'host')).get('/hosting')).body.activities.length, 3);
 
-  // Only that once: if the Demo account's picture is taken off, the next start leaves it off.
-  await (await as(t, 'you')).delete('/me/avatar');
+  // A persona is put back the way it is defined at every start: take the Demo account's picture off, and the next start brings it back.
+  const demo = await as(t, 'you');
+  assert.equal((await demo.delete('/me/avatar')).body.user.avatarUrl, null);
   await ensureDemoData(t.ctx);
-  assert.equal((await you()).avatarUrl, null);
+  assert.equal((await demo.get('/me')).body.user.avatarUrl, (await you()).avatarUrl);
 }, { adminSetupCode: 'first-run' }, false);
 
 // -------------------------------------------------------------------- host

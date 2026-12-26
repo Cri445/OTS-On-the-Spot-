@@ -6,7 +6,8 @@ import { getActivityView, insertActivity, recordListingFee } from './activities'
 import { hasLiveTicket, insertTicket, issueTicket, joinSolo } from './booking';
 import { getGroup, joinGroup, payShare } from './groups';
 import { setCheckedIn } from './hosting';
-import { imageUrl, saveSeedImage } from './images';
+import { ageOn } from './identity';
+import { DRAWING_TYPE, imageUrl, saveSeedImage } from './images';
 import { HttpError, iso, nowIso, type Ctx } from './util';
 
 /*
@@ -111,21 +112,73 @@ function personaAccount(ctx: Ctx, id: DemoPersonaId): UserRow | undefined {
   return user && isSharedDemoLogin(user) ? user : undefined;
 }
 
-/** The personas a visitor can become, for the public config. Names and pictures are read live: they are ordinary profiles. */
+/**
+ * The personas a visitor can become, for the public config. Every visitor is
+ * shown this list, so it gives each persona's own name and drawn picture, not
+ * whatever the last visitor put on the profile.
+ */
 export function listDemoPersonas(ctx: Ctx): DemoPersona[] {
   if (!ctx.config.demoMode) return [];
   return PERSONAS.flatMap((p) => {
     const user = personaAccount(ctx, p.id);
-    return user ? [{ id: p.id, name: user.display_name, blurb: p.blurb(ctx), avatarUrl: imageUrl(user.avatar_image) }] : [];
+    if (!user) return [];
+    const drawing = ctx.db.get<{ id: string }>(`SELECT id FROM images WHERE owner_id = ? AND kind = 'avatar' AND mime = ?`, user.id, DRAWING_TYPE);
+    return [{ id: p.id, name: p.name, blurb: p.blurb(ctx), avatarUrl: imageUrl(drawing?.id) }];
   });
 }
 
-/** The account to log a visitor into when they pick a persona. */
+/**
+ * Put a persona back the way it is defined: its name, bio and drawn picture,
+ * and what its ID says, down to Lia having none and Tim being 16 today. While
+ * a visitor is a persona they can change all of that, like on any profile, and
+ * on a server that visitors share the next one would find Lia verified or Tim
+ * grown up. So this runs whenever somebody becomes the persona and every time
+ * the app starts. It writes nothing when the persona is as it should be.
+ */
+function restorePersona(ctx: Ctx, p: Persona, user: UserRow): void {
+  const now = ctx.now();
+  const defined = p.identity ? { legalName: p.identity.legalName, birthDate: p.identity.birthDate(ctx) } : null;
+  // Tim's date of birth moves along with the calendar. The one he has stays for as long as it makes him the age he should be.
+  const sameAge = defined !== null && user.birth_date !== null && ageOn(user.birth_date, now) === ageOn(defined.birthDate, now);
+  const legalName = defined?.legalName ?? null;
+  const birthDate = sameAge ? user.birth_date : (defined?.birthDate ?? null);
+  const verifiedAt = defined ? (user.id_verified_at ?? iso(now)) : null;
+  ctx.db.tx(() => {
+    const picture = saveSeedImage(ctx, user.id, 'avatar', avatarSvg(p.avatarSeed));
+    const asDefined =
+      user.display_name === p.name && user.bio === p.bio && user.avatar_image === picture &&
+      user.legal_name === legalName && user.birth_date === birthDate && user.id_verified_at === verifiedAt &&
+      !user.totp_secret && !user.totp_pending && !user.totp_enabled_at;
+    if (asDefined) return;
+    // A shared login is never behind two-step login, whatever happened to the account while demo mode was off.
+    ctx.db.run(
+      `UPDATE users SET display_name = ?, bio = ?, avatar_image = ?, legal_name = ?, birth_date = ?, id_verified_at = ?,
+              totp_secret = NULL, totp_pending = NULL, totp_enabled_at = NULL WHERE id = ?`,
+      p.name, p.bio, picture, legalName, birthDate, verifiedAt, user.id,
+    );
+    ctx.db.run(`DELETE FROM images WHERE owner_id = ? AND kind = 'avatar' AND id <> ?`, user.id, picture);
+  });
+}
+
+/** The account to log a visitor into when they pick a persona, put back the way the persona is defined. */
 export function demoPersonaUser(ctx: Ctx, id: DemoPersonaId): UserRow {
   requireDemoMode(ctx);
   const user = personaAccount(ctx, id);
   if (!user) throw new HttpError(404, 'That demo persona is not set up here.', 'not_found');
-  return user;
+  restorePersona(ctx, personaById(id), user);
+  return loadUser(ctx, user.id);
+}
+
+/**
+ * The Demo account can also be logged into the ordinary way, with its
+ * well-known password. That is becoming a persona too, so it gets the same
+ * fresh start. Any other account comes back as it is.
+ */
+export function afterPasswordLogin(ctx: Ctx, user: UserRow): UserRow {
+  const persona = ctx.config.demoMode && isSharedDemoLogin(user) ? PERSONAS.find((p) => p.email === user.email.toLowerCase()) : undefined;
+  if (!persona) return user;
+  restorePersona(ctx, persona, user);
+  return loadUser(ctx, user.id);
 }
 
 interface NewDemoUser {
@@ -156,19 +209,13 @@ function giveDrawnPicture(ctx: Ctx, userId: number, seed: number): void {
   ctx.db.run('UPDATE users SET avatar_image = ? WHERE id = ?', saveSeedImage(ctx, userId, 'avatar', avatarSvg(seed)), userId);
 }
 
-/**
- * Tidy a database from before there were personas, as they arrive. Only then,
- * so that whatever a visitor changes afterwards sticks.
- */
+/** Tidy a database from before there were personas, as they arrive. Once is enough: sample people are never renamed back. */
 function welcomePersonas(ctx: Ctx): void {
-  // The Demo account had no picture; now it would be the only persona without one.
-  const demo = ctx.db.get<{ id: number; avatar_image: string | null }>('SELECT id, avatar_image FROM users WHERE email = ?', DEMO_EMAIL);
-  if (demo && !demo.avatar_image) giveDrawnPicture(ctx, demo.id, personaById('you').avatarSeed);
   // Sample people used to include a Maya and a Sam. They make way, so nobody is on screen twice.
   for (const p of PERSONAS) ctx.db.run(`UPDATE users SET display_name = display_name || ' K.' WHERE is_demo = 1 AND display_name = ?`, p.name);
 }
 
-/** Create the persona accounts that are not there yet. Existing ones are left the way their visitors made them. */
+/** Create the persona accounts that are not there yet, and put the ones that are back the way they are defined. */
 async function ensurePersonas(ctx: Ctx): Promise<void> {
   const taken = (email: string) => Boolean(ctx.db.get('SELECT 1 FROM users WHERE email = ?', email));
   const missing = PERSONAS.filter((p) => !taken(p.email));
@@ -176,6 +223,10 @@ async function ensurePersonas(ctx: Ctx): Promise<void> {
   const demoHash = missing.some((p) => p.email === DEMO_EMAIL) ? await hashPassword(DEMO_PASSWORD) : NO_PASSWORD;
   ctx.db.tx(() => {
     if (missing.length > 0) welcomePersonas(ctx);
+    for (const p of PERSONAS) {
+      const account = personaAccount(ctx, p.id);
+      if (account) restorePersona(ctx, p, account);
+    }
     for (const p of missing) {
       if (taken(p.email)) continue;
       insertDemoUser(ctx, {

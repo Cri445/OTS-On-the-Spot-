@@ -8,6 +8,7 @@ import { insertActivity, LIST_SQL } from '../activities';
 import { loadConfig, startupWarnings, type Config } from '../config';
 import { Db } from '../db';
 import { ensureDemoData } from '../demo';
+import { ageOn } from '../identity';
 import { sweepOrphanImages } from '../images';
 import type { PaymentProvider } from '../payments';
 import { stepAt, totpAt } from '../totp';
@@ -377,3 +378,84 @@ scenario('uploads: sending pictures has a tighter rate limit than the rest', asy
   assert.equal((await ana.get('/activities')).status, 200);
   assert.equal(count(t, `images WHERE kind = 'avatar'`), 0, 'each new profile picture replaced the one before');
 }, { demoMode: false, rateLimit: true });
+
+// ---------------------------------------------------------------- personas
+
+const PAY = { paymentMethod: 'demo_card_ok' };
+const personaRow = (t: TestApp, email: string) =>
+  t.ctx.db.get<{ id: number; display_name: string; bio: string; birth_date: string | null; id_verified_at: string | null; avatar_image: string | null }>('SELECT * FROM users WHERE email = ?', email)!;
+
+scenario('personas: what one visitor changes is put back for the next one', async (t) => {
+  await ensureDemoData(t.ctx);
+  const guide = async (id: string) => (await t.anonymous().get('/config')).body.demoPersonas.find((p: any) => p.id === id);
+  const drawn = (await guide('friend2')).avatarUrl;
+
+  // A visitor becomes Lia and does what the app offers her: verifies her ID. Then a new name, bio and picture on top.
+  const visitor = await as(t, 'friend2');
+  const verified = await visitor.post('/me/verify-id', { legalName: 'Lia Nobody', birthDate: '1990-01-01' });
+  assert.deepEqual([verified.status, verified.body.user.verified], [200, true], 'trying the ID check is not forbidden');
+  assert.equal((await visitor.patch('/me', { displayName: 'Cheap watches', bio: 'Click here' })).status, 200);
+  const uploaded = (await visitor.upload('/me/avatar', jpeg(), 'image/jpeg')).body.user.avatarUrl;
+  assert.notEqual(uploaded, drawn);
+
+  // The list of personas, which everybody sees, never showed any of it.
+  assert.deepEqual(await guide('friend2'), { id: 'friend2', name: 'Lia', blurb: (await guide('friend2')).blurb, avatarUrl: drawn });
+
+  // The next visitor who becomes Lia finds her as she is meant to be, and the walkthrough she is there for works.
+  const next = await t.anonymous().post('/demo/login-as', { persona: 'friend2' });
+  assert.deepEqual(
+    { name: next.body.user.displayName, bio: next.body.user.bio, verified: next.body.user.verified, legalName: next.body.user.legalName, picture: next.body.user.avatarUrl },
+    { name: 'Lia', bio: 'New here. Still finding my way around.', verified: false, legalName: null, picture: drawn },
+  );
+  assert.equal((await t.anonymous().download(uploaded)).status, 404, 'the uploaded picture is gone');
+  const lia = await as(t, 'friend2');
+  const idOnly = (await lia.get('/activities')).body.activities.find((a: any) => a.security === 'verified' && a.minAge === null);
+  assert.equal((await lia.post(`/activities/${idOnly.id}/join`, PAY)).body.error.code, 'id_required');
+
+  // Tim given an adult's date of birth is 16 again for the next visitor.
+  await (await as(t, 'teen')).post('/me/verify-id', { legalName: 'Tim Berger', birthDate: '1990-01-01' });
+  const tim = await as(t, 'teen');
+  const adultsOnly = (await tim.get('/activities')).body.activities.find((a: any) => a.minAge === 18);
+  assert.equal((await tim.post(`/activities/${adultsOnly.id}/join`, PAY)).body.error.code, 'too_young');
+
+  // Logging in as Demo with its password is becoming a persona too.
+  await (await as(t, 'you')).patch('/me', { displayName: 'Somebody else' });
+  assert.equal((await t.anonymous().post('/auth/login', { email: 'demo@ots.app', password: 'demo1234' })).body.user.displayName, 'Demo');
+
+  // And every start of the app does the same, here for Maya. Someone who was already logged in sees it too.
+  const maya = await as(t, 'host');
+  const since = personaRow(t, 'maya@ots.app').id_verified_at;
+  await maya.patch('/me', { displayName: 'Not Maya' });
+  await maya.delete('/me/avatar');
+  await ensureDemoData(t.ctx);
+  const restored = (await maya.get('/me')).body.user;
+  assert.deepEqual([restored.displayName, restored.avatarUrl], ['Maya', (await guide('host')).avatarUrl]);
+  assert.equal(personaRow(t, 'maya@ots.app').id_verified_at, since, 'what was right is left alone');
+  assert.equal((await maya.get('/hosting')).body.activities.length, 3, 'and her activities are still hers');
+});
+
+scenario('personas: Tim stays 16 however old the database gets', async (t) => {
+  await ensureDemoData(t.ctx);
+  const age = () => ageOn(personaRow(t, 'tim@ots.app').birth_date!, t.ctx.now());
+  assert.equal(age(), 16);
+
+  // A server that has been running for two years: he is put right when somebody becomes him.
+  t.advance(740 * 24 * HOUR);
+  assert.equal(age(), 18, 'two years on, the date of birth he was created with makes him an adult');
+  await as(t, 'teen');
+  assert.equal(age(), 16);
+
+  // A saved demo opened again two years later: he is put right as the app starts.
+  t.advance(740 * 24 * HOUR);
+  await ensureDemoData(t.ctx);
+  assert.equal(age(), 16);
+  const born = personaRow(t, 'tim@ots.app').birth_date;
+
+  const tim = await as(t, 'teen');
+  assert.equal(personaRow(t, 'tim@ots.app').birth_date, born, 'no new birthday while the one he has still makes him 16');
+  const list: any[] = (await tim.get('/activities')).body.activities;
+  const refused = await tim.post(`/activities/${list.find((a) => a.minAge === 18).id}/join`, PAY);
+  assert.deepEqual([refused.status, refused.body.error.code], [403, 'too_young']);
+  const joined = await tim.post(`/activities/${list.find((a) => a.minAge === 16).id}/join`, PAY);
+  assert.equal(joined.status, 201, JSON.stringify(joined.body));
+});

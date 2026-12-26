@@ -5,7 +5,7 @@ import { createActivity, listActivities, updateActivity, type ActivityFilters } 
 import { endSession, hashPassword, isAdmin, loadUser, pickAvatarColor, requireUser, sameSecret, sessionKey, startSession, toMe, verifyPassword, type UserRow } from './auth';
 import { cancelTicket, joinSolo, listMyTickets } from './booking';
 import { publicConfig, simulatedParts } from './config';
-import { addDemoFriends, addSampleGuests, DEMO_PERSONA_IDS, demoPersonaUser, listDemoPersonas, populateAround, requireDemoMode, settleDemoShares } from './demo';
+import { addDemoFriends, addSampleGuests, afterPasswordLogin, DEMO_PERSONA_IDS, demoPersonaUser, listDemoPersonas, populateAround, requireDemoMode, settleDemoShares } from './demo';
 import { createGroup, getGroup, joinGroup, leaveGroup, listMyGroups, lockGroup, payShare, releaseGroupHold, removeMember } from './groups';
 import { cancelActivity, checkInByCode, getActivityDetail, getAdminStats, getPublicProfile, getWallet, listAttendees, listHosting, requestPayout, setCheckedIn } from './hosting';
 import { IMAGE_TYPES, imageUrl, loadImage, saveImage, setAvatar } from './images';
@@ -100,10 +100,11 @@ export function buildRouter(ctx: Ctx): Router {
 
   r.post('/auth/login', async (req, res) => {
     const input = parse(loginSchema, req.body);
-    const user = db.get<UserRow>('SELECT * FROM users WHERE email = ?', input.email.trim());
+    const found = db.get<UserRow>('SELECT * FROM users WHERE email = ?', input.email.trim());
     // Hash even when the account doesn't exist so the response time doesn't reveal which e-mails are registered.
-    const ok = await verifyPassword(input.password, user?.password_hash ?? 'scrypt$AAAAAAAAAAAAAAAAAAAAAA==$AA==');
-    if (!user || !ok) throw new HttpError(401, 'Wrong e-mail or password.', 'bad_credentials');
+    const ok = await verifyPassword(input.password, found?.password_hash ?? 'scrypt$AAAAAAAAAAAAAAAAAAAAAA==$AA==');
+    if (!found || !ok) throw new HttpError(401, 'Wrong e-mail or password.', 'bad_credentials');
+    const user = afterPasswordLogin(ctx, found);
     if (user.totp_enabled_at) {
       // Password is right, but this account also wants a code. No session yet.
       res.json({ twoFactor: { ticket: startChallenge(ctx, user.id) } });

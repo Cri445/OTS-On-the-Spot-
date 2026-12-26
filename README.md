@@ -163,6 +163,7 @@ One Node process serves both the API and the built web app on `PORT`. Data lives
 
 Copy `.env.example` to `.env`. Everything is optional; the file lists the defaults. The most useful ones:
 
+- `DEMO_MODE` — on by default. A server in demo mode is for showing the app around, not for facing the public: anyone can become one of the demo people without a password, and the Demo login can open the revenue page. The demo people are put back the way they are defined each time someone becomes one and each time the server starts, so one visitor cannot change them for the next. What a visitor does as one of them (tickets, activities, photos) stays. Set it to `false` before real members sign up.
 - `MAP_CENTER_LAT`, `MAP_CENTER_LNG`, `MAP_ZOOM` — where the map opens.
 - `CURRENCY` — ISO code used for all prices.
 - `ADMIN_EMAILS` — who can open `/admin`. Signing up does not prove who owns an address, so a listed address cannot be signed up with from the app. Sign up first and list your address afterwards, or set `ADMIN_SETUP_CODE` and send it along as `adminSetupCode` when creating that one account (`.env.example` shows the command).
