@@ -721,10 +721,25 @@ export function seedAround(ctx: Ctx, lat: number, lng: number, tzOffsetMinutes: 
   return plantSamples(ctx, lat, lng, tzOffsetMinutes).created;
 }
 
+/**
+ * How many sample activities may be on the map at once. The four cities start
+ * with 84 between them, which leaves room for a good dozen more places.
+ * Without a ceiling the button below would let any visitor of a demo server
+ * fill its database, twenty-one activities and their guests at a time.
+ */
+const MAX_UPCOMING_SAMPLES = 400;
+
 /** "Drop demo activities here" on the map. */
 export function populateAround(ctx: Ctx, lat: number, lng: number, tzOffsetMinutes: number): number {
   requireDemoMode(ctx);
   if (upcomingSamplesNear(ctx, lat, lng) >= 8) throw new HttpError(409, 'There are already sample activities around here.', 'already_populated');
+  const everywhere = ctx.db.get<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM activities a JOIN users u ON u.id = a.host_id WHERE u.is_demo = 1 AND a.status = 'active' AND a.ends_at > ?`,
+    nowIso(ctx),
+  )!.n;
+  if (everywhere + SAMPLES.length > MAX_UPCOMING_SAMPLES) {
+    throw new HttpError(409, 'The map has all the sample activities it can hold for now. There is room again once some of them are over.', 'demo_full');
+  }
   return seedAround(ctx, lat, lng, tzOffsetMinutes);
 }
 

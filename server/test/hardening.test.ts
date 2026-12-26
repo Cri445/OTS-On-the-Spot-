@@ -1,10 +1,27 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { insertActivity, LIST_SQL } from '../activities';
 import { loadConfig, startupWarnings, type Config } from '../config';
+import { Db } from '../db';
 import { ensureDemoData } from '../demo';
 import type { PaymentProvider } from '../payments';
 import { stepAt, totpAt } from '../totp';
-import { startTestApp, type TestApp } from './helpers';
+import { HOUR, startTestApp, type Client, type TestApp } from './helpers';
+
+/** A browser that has stepped into one of the demo personas. */
+async function as(t: TestApp, persona: string): Promise<Client> {
+  const c = t.anonymous();
+  const res = await c.post('/demo/login-as', { persona });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  c.id = res.body.user.id;
+  return c;
+}
+
+const count = (t: TestApp, sql: string, ...params: (string | number)[]): number => t.ctx.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${sql}`, ...params)!.n;
 
 /** Run a test against a fresh server and database. */
 function scenario(name: string, fn: (t: TestApp) => Promise<void>, config: Partial<Config> = {}) {
@@ -61,7 +78,7 @@ test('configuration: a production start without TRUST_PROXY says what that costs
 
 const signUp = (t: TestApp, email: string, adminSetupCode?: string) =>
   t.anonymous().post('/auth/register', { email, password: 'correct horse', displayName: 'Someone', ageConfirmed: true, adminSetupCode });
-const accounts = (t: TestApp): number => t.ctx.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM users')!.n;
+const accounts = (t: TestApp): number => count(t, 'users');
 
 scenario('admin addresses: signing up with one takes the set-up code', async (t) => {
   for (const attempt of [undefined, '', 'guess', 'first-run ', 'FIRST-RUN']) {
@@ -173,4 +190,86 @@ test('simulated services: a start without demo mode warns loudly about each stan
   assert.equal(startupWarnings(live, { production: true, simulated: { payments: false, identity: true } }).length, 1);
   // Demo mode announces itself already.
   assert.deepEqual(startupWarnings(loadConfig({ TRUST_PROXY: '1' }), { production: true, simulated: { payments: true, identity: true } }), []);
+});
+
+// ------------------------------------------------------------- the listing
+
+const ticketScans = (db: Db): string[] =>
+  db.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${LIST_SQL}`).map((row) => row.detail).filter((line) => /^SCAN (t|tickets)\b/.test(line));
+
+scenario('listing: counting the tickets of an activity never reads the whole tickets table', async (t) => {
+  assert.deepEqual(ticketScans(t.ctx.db), []);
+});
+
+test('listing: a database from the release before gets the tickets index when it is opened', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ots-'));
+  const path = join(dir, 'previous.db');
+  try {
+    new Db(path).close();
+    // As the previous release left it: schema version 2, no index on the tickets of an activity.
+    const previous = new DatabaseSync(path);
+    previous.exec('DROP INDEX tickets_activity; PRAGMA user_version = 2;');
+    previous.close();
+
+    const db = new Db(path);
+    assert.ok(db.all<{ name: string }>(`PRAGMA index_list('tickets')`).some((index) => index.name === 'tickets_activity'));
+    assert.deepEqual(ticketScans(db), []);
+    db.close();
+    new Db(path).close(); // opening it again changes nothing
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+scenario('listing: every filter is applied before the answer is cut off at 500', async (t) => {
+  const host = await t.person('Hana', { verified: true });
+  const at = (hours: number) => new Date(t.ctx.now().getTime() + hours * HOUR).toISOString();
+  const add = (n: number, startsIn: number, over: Record<string, unknown>) =>
+    t.ctx.db.tx(() => {
+      for (let i = 0; i < n; i++) {
+        const input = { ...t.activity({ startsAt: at(startsIn), endsAt: at(startsIn + 2), ...over }), minAge: null, photos: [] };
+        insertActivity(t.ctx, host.id, input as unknown as Parameters<typeof insertActivity>[2], false);
+      }
+    });
+  // 500 parties come first in the list. Everything else on the map starts later, so none of it fits under the cut-off.
+  add(500, 2, { title: 'Party', category: 'party', vibe: 'lively', tags: ['indoor'], capacity: 2 });
+  add(101, 30, { title: 'Match', category: 'sports', vibe: 'active', tags: ['outdoor', 'competitive'], capacity: 12 });
+  add(1, 60, { title: 'Fado night in Lisbon', category: 'music', vibe: 'calm', tags: ['indoor', 'live-music'], capacity: 2, lat: 38.71, lng: -9.14 });
+
+  const list = async (query: string): Promise<any[]> => (await t.anonymous().get(`/activities?${query}`)).body.activities;
+  const everything = await list('');
+  assert.equal(everything.length, 500);
+  assert.ok(everything.every((a) => a.title === 'Party'), 'the unfiltered answer is the first 500');
+
+  assert.equal((await list('category=sports')).length, 101);
+  assert.equal((await list('vibe=active')).length, 101);
+  assert.equal((await list('tags=outdoor,competitive')).length, 101);
+  assert.equal((await list('minSpots=5')).length, 101);
+  assert.deepEqual((await list('vibe=calm,active&category=music&tags=live-music&minSpots=2')).map((a) => a.title), ['Fado night in Lisbon']);
+  // What the map asks for: only the stretch it shows, as south,west,north,east.
+  assert.deepEqual((await list('bbox=38.6,-9.3,38.8,-9.0')).map((a) => a.title), ['Fado night in Lisbon']);
+  assert.equal((await list('bbox=38.6,-9.3,38.8,-9.0&category=sports')).length, 0);
+}, { demoMode: false });
+
+// ------------------------------------------------------------- sample data
+
+scenario('populate: the map takes only so many sample activities', async (t) => {
+  await ensureDemoData(t.ctx, { allCities: true });
+  const me = await as(t, 'you');
+  const upcomingSamples = () => count(t, `activities a JOIN users u ON u.id = a.host_id WHERE u.is_demo = 1 AND a.status = 'active' AND a.ends_at > ?`, t.ctx.now().toISOString());
+
+  let refusal: { status: number; body: any } | undefined;
+  for (let i = 0; i < 40 && !refusal; i++) {
+    // A fresh place every time, well away from the last one.
+    const res = await me.post('/demo/populate', { lat: -40 + i, lng: 100 + i, tzOffsetMinutes: 0 });
+    if (res.status !== 201) refusal = res;
+  }
+  assert.ok(refusal, 'forty more places were all accepted');
+  assert.deepEqual([refusal.status, refusal.body.error.code], [409, 'demo_full']);
+  assert.ok(upcomingSamples() <= 400, `${upcomingSamples()} sample activities`);
+  assert.ok(upcomingSamples() > 300, 'a good dozen places fit before that');
+
+  // Once enough of them are over there is room again.
+  t.advance(5 * 24 * HOUR);
+  assert.equal((await me.post('/demo/populate', { lat: 10, lng: 10, tzOffsetMinutes: 0 })).status, 201);
 });

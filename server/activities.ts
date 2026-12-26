@@ -110,7 +110,13 @@ export interface ActivityFilters {
   bbox?: [number, number, number, number];
 }
 
-const LIST_SQL = `${VIEW_SQL}
+/*
+ * Every filter is part of the query, ahead of the cut-off at 500. Applied to
+ * the 500 rows afterwards, a filter could come back empty while activities
+ * that match it exist. The lists of categories, vibes and tags are handed over
+ * as JSON text, so the statement stays the same whatever is being asked for.
+ */
+export const LIST_SQL = `SELECT * FROM (${VIEW_SQL}
 WHERE a.status = 'active' AND a.ends_at > ?
   AND (? IS NULL OR a.price_cents <= ?)
   AND (? IS NULL OR a.security = ?)
@@ -118,7 +124,12 @@ WHERE a.status = 'active' AND a.ends_at > ?
   AND (? IS NULL OR a.starts_at < ?)
   AND (? IS NULL OR a.title LIKE ? ESCAPE '\\' OR a.description LIKE ? ESCAPE '\\')
   AND (? IS NULL OR (a.public_lat BETWEEN ? AND ? AND a.public_lng BETWEEN ? AND ?))
-ORDER BY a.featured DESC, a.starts_at ASC
+  AND (? IS NULL OR a.category IN (SELECT value FROM json_each(?)))
+  AND (? IS NULL OR a.vibe IN (SELECT value FROM json_each(?)))
+  AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM json_each(?) wanted WHERE wanted.value NOT IN (SELECT value FROM json_each(a.tags))))
+)
+WHERE (? IS NULL OR capacity - taken >= ?)
+ORDER BY featured DESC, starts_at ASC
 LIMIT 500`;
 
 /** Upcoming and in-progress activities, featured ones first, then soonest. */
@@ -127,6 +138,10 @@ export function listActivities(ctx: Ctx, viewerId: number | undefined, f: Activi
   const security = f.verifiedOnly ? 'verified' : null;
   const like = f.q ? `%${f.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
   const [minLat, minLng, maxLat, maxLng] = f.bbox ?? [null, null, null, null];
+  // An empty list asks for nothing in particular.
+  const anyOf = (list: string[] | undefined) => (list?.length ? JSON.stringify(list) : null);
+  const [categories, vibes, tags] = [anyOf(f.categories), anyOf(f.vibes), anyOf(f.tags)];
+  const minSpots = f.minSpots && f.minSpots > 0 ? f.minSpots : null;
   const rows = ctx.db.all<ActivityView>(
     LIST_SQL,
     ...viewParams(ctx, viewerId),
@@ -137,13 +152,12 @@ export function listActivities(ctx: Ctx, viewerId: number | undefined, f: Activi
     f.to ?? null, f.to ?? null,
     like, like, like,
     minLat, minLat, maxLat, minLng, maxLng,
+    categories, categories,
+    vibes, vibes,
+    tags, tags,
+    minSpots, minSpots,
   );
-  return rows
-    .map((r) => toSummary(r, viewerId))
-    .filter((a) => !f.categories?.length || f.categories.includes(a.category))
-    .filter((a) => !f.vibes?.length || f.vibes.includes(a.vibe))
-    .filter((a) => !f.tags?.length || f.tags.every((t) => (a.tags as string[]).includes(t)))
-    .filter((a) => !f.minSpots || a.spotsLeft >= f.minSpots);
+  return rows.map((r) => toSummary(r, viewerId));
 }
 
 const isoDate = z.string().refine((s) => !Number.isNaN(Date.parse(s)), 'Pick a valid date and time.');

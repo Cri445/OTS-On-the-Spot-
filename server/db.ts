@@ -163,6 +163,10 @@ const MIGRATIONS: string[] = [
     expires_at TEXT NOT NULL
   );
   `,
+  // 3: an index for counting the tickets of one activity, which every listing does for every activity it shows
+  `
+  CREATE INDEX tickets_activity ON tickets(activity_id, status);
+  `,
 ];
 
 export interface RunResult {
