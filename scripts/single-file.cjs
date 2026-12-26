@@ -44,6 +44,9 @@ html = html.replace(/<script type="module"[^>]*src="\.\/([^"]+)"[^>]*><\/script>
 
 html = html.replace(/href="\.\/favicon\.svg"/, () => `href="${dataUrl('favicon.svg')}"`);
 
+// A single file has no home-screen icon or install manifest to point at.
+html = html.replace(/\s*<link rel="(apple-touch-icon|manifest)"[^>]*>/g, '');
+
 if (option === '--embed') {
   const about =
     'OTS (On the Spot) is a demo of an app where hosts pin activities such as parties, sports and game nights on a map and guests pay to join. ' +
