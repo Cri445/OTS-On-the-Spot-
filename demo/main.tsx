@@ -1,8 +1,8 @@
 // Has to stay first: the server code below counts on the globals it sets up.
 import './globals';
-import { StrictMode } from 'react';
+import { StrictMode, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
-import { HashRouter, MemoryRouter } from 'react-router';
+import { HashRouter, MemoryRouter, useLocation } from 'react-router';
 import '@fontsource-variable/bricolage-grotesque';
 import 'leaflet/dist/leaflet.css';
 import '../src/styles.css';
@@ -45,17 +45,51 @@ setDemoRuntime(runtime);
 // Also within reach of the browser console (and of scripts/demo-smoke.cjs): otsDemo.skipTime(24)
 Object.assign(window, { otsDemo: runtime });
 
+/*
+ * Some hosts that show the page in a sandboxed frame reload it under the
+ * visitor when a new version is published, and offer a hook to carry a little
+ * state across. We carry the screen they were on.
+ */
+interface Carried {
+  path?: string;
+}
+interface HostReload {
+  data?: Carried;
+  ready?: (start: (data: Carried) => void) => void;
+  snapshot?: (take: () => Carried) => void;
+}
+const hostReload = (window as { claude?: { hot?: HostReload } }).claude?.hot;
+
+function RememberScreen() {
+  const location = useLocation();
+  useEffect(() => {
+    hostReload?.snapshot?.(() => ({ path: location.pathname + location.search }));
+  }, [location]);
+  return null;
+}
+
 // Addresses: "#/a/12" works on any static host; "memory" keeps the address
 // bar untouched for places where the page must not change its own address.
-const Router = routerKind === 'memory' ? MemoryRouter : HashRouter;
+function start(carried: Carried): void {
+  const app = (
+    <AppProvider>
+      <App />
+    </AppProvider>
+  );
+  // From here on the same as src/main.tsx — keep the two in step.
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      {routerKind === 'memory' ? (
+        <MemoryRouter initialEntries={[carried.path ?? '/']}>
+          <RememberScreen />
+          {app}
+        </MemoryRouter>
+      ) : (
+        <HashRouter>{app}</HashRouter>
+      )}
+    </StrictMode>,
+  );
+}
 
-// From here on the same as src/main.tsx — keep the two in step.
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <Router>
-      <AppProvider>
-        <App />
-      </AppProvider>
-    </Router>
-  </StrictMode>,
-);
+if (hostReload?.ready) hostReload.ready((carried) => start(carried ?? {}));
+else start(hostReload?.data ?? {});

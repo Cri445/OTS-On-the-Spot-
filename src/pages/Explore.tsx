@@ -9,6 +9,7 @@ import { ActivityCard } from '../components/ActivityCard';
 import { ExploreMap, type Bounds, type ExploreMapHandle, type MapView } from '../components/maps';
 import { Empty, Modal, Spinner, cx } from '../components/ui';
 import { distanceKm, plural, type LatLng } from '../lib/format';
+import { sandboxed } from '../lib/app-url';
 import { onFlyTo, takeFlyTo } from '../lib/map-jump';
 import { useNow } from '../lib/use-load';
 
@@ -323,9 +324,11 @@ export function Explore() {
             </select>
           </label>
         )}
-        <button className="mapbtn" onClick={locate} aria-label="Go to my location" title="Go to my location">
-          {locating ? <Spinner /> : <LocateFixed size={20} />}
-        </button>
+        {!sandboxed && (
+          <button className="mapbtn" onClick={locate} aria-label="Go to my location" title="Go to my location">
+            {locating ? <Spinner /> : <LocateFixed size={20} />}
+          </button>
+        )}
         {selected && (
           <div className="preview">
             <ActivityCard a={selected} now={now} distanceKm={userPos ? distanceKm(userPos, selected) : undefined} />

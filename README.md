@@ -138,6 +138,7 @@ Open <http://localhost:5173>. The map starts with sample activities in four citi
 | `npm run build` then `npm start` | Production build, served by one process on :3001 |
 | `npm run build:demo` | The browser-only demo, as a folder of static files in `dist-demo/` |
 | `npm run build:file` | The same demo as one self-contained file, `dist-file/OTS.html` |
+| `npm run build:embed` | A variant of that file for hosts that show a page inside a sandboxed frame |
 
 ## Publishing
 

@@ -5,12 +5,16 @@
  * host, or opened straight from disk with a double-click.
  *
  *   node scripts/single-file.cjs dist-demo dist-file/OTS.html
+ *
+ * With --embed as a third argument the page is prepared for hosts that show it
+ * inside a sandboxed frame: a short name as its title, a description for the
+ * host's search, and no request to draw under the phone's status bar.
  */
 
 const fs = require('node:fs');
 const path = require('node:path');
 
-const [fromDir, outFile] = process.argv.slice(2);
+const [fromDir, outFile, option] = process.argv.slice(2);
 if (!fromDir || !outFile) {
   console.error('Usage: node scripts/single-file.cjs <built demo folder> <output.html>');
   process.exit(1);
@@ -39,6 +43,17 @@ html = html.replace(/<script type="module"[^>]*src="\.\/([^"]+)"[^>]*><\/script>
 });
 
 html = html.replace(/href="\.\/favicon\.svg"/, () => `href="${dataUrl('favicon.svg')}"`);
+
+if (option === '--embed') {
+  const about =
+    'OTS (On the Spot) is a demo of an app where hosts pin activities such as parties, sports and game nights on a map and guests pay to join. ' +
+    'Browse the map, open an activity, join it or party up with friends, or host your own; a demo guide lets you become a guest, a host or a 16-year-old at an 18+ door. ' +
+    'Light screens with a dark top bar, yellow accents and drawn pictures of venues. Everything is simulated and stays in the browser.';
+  html = html
+    .replace(/<title>[^<]*<\/title>/, `<title>OTS On the Spot</title>\n    <meta name="claude:search" content="${about}" />`)
+    .replace(', viewport-fit=cover', '')
+    .replace(/^<!doctype html>/i, '<!DOCTYPE html>');
+}
 
 if (/(src|href)="\.\//.test(html)) {
   console.error('Something in the page still points at a separate file:', html.match(/(src|href)="\.\/[^"]+"/g));

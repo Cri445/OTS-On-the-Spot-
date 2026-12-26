@@ -6,6 +6,7 @@ import { api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
 import { Avatar, Empty, LoadState, Spinner, Stat, VerifiedBadge, cx } from '../components/ui';
 import { formatTime, formatWhen, prettyCode } from '../lib/format';
+import { sandboxed } from '../lib/app-url';
 import { useLoad } from '../lib/use-load';
 
 function downloadCsv(filename: string, rows: string[][]) {
@@ -116,7 +117,7 @@ export function DoorList() {
         <Link to={`/a/${a.id}`} className="backlink">
           <ArrowLeft size={18} aria-hidden /> Activity
         </Link>
-        {attendees.length > 0 && (
+        {attendees.length > 0 && !sandboxed && (
           <button className="btn btn--ghost btn--sm" onClick={exportCsv}>
             <Download size={16} aria-hidden /> Download list
           </button>

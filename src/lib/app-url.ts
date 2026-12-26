@@ -13,6 +13,13 @@ function builtWith(): RouterKind {
 export const routerKind: RouterKind = builtWith();
 
 /**
+ * The in-memory build is made for hosts that show the page inside a sandboxed
+ * frame. Such a frame refuses downloads, the visitor's location and the share
+ * sheet, so buttons for those are left out rather than shown doing nothing.
+ */
+export const sandboxed = routerKind === 'memory';
+
+/**
  * The full address of a screen, for links that leave the app: invites to
  * share, QR codes to scan. `path` is the in-app path, such as "/g/ABCD".
  */
