@@ -62,10 +62,10 @@ function providerWith(inner: PaymentProvider, over: Partial<PaymentProvider>): P
 
 /**
  * Make the next charge or the next refund wait, the way a real processor takes its time. `reached`
- * resolves once the server is waiting for it and `carryOn` lets it finish. Every other payment goes
- * straight through.
+ * resolves once the server is waiting for it and `carryOn` lets it finish, or fail with `thenFails`.
+ * Every other payment goes straight through.
  */
-function pauseNext(t: TestApp, step: 'authorize' | 'refund') {
+function pauseNext(t: TestApp, step: 'authorize' | 'refund', opts: { thenFails?: boolean } = {}) {
   let arrive!: () => void;
   let carryOn!: () => void;
   const reached = new Promise<void>((resolve) => (arrive = resolve));
@@ -74,6 +74,7 @@ function pauseNext(t: TestApp, step: 'authorize' | 'refund') {
     t.ctx.payments = t.payments;
     arrive();
     await gate;
+    if (opts.thenFails) throw new Error('The processor is not answering.');
   };
   t.ctx.payments = providerWith(
     t.payments,
@@ -774,4 +775,33 @@ scenario('groups: the same goes for a leader whose payment outlasted the hold', 
   assert.equal(refundedCents(t), 2000);
   assert.equal(t.ctx.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM payments WHERE status = 'refund_owed'`)!.n, 0);
   assert.equal(await spotsLeft(t, id), 2);
+});
+
+scenario('refunds: a refund that fails after its guest has booked again is owed, not forgotten', async (t) => {
+  const { host, id } = await hostActivity(t);
+  const guest = await t.person('Gus');
+  assert.equal((await guest.post(`/activities/${id}/join`, PAY)).status, 201);
+  const first = await ticketOf(guest);
+
+  // The guest hands the ticket back, changes their mind while the refund is on its way, and books again.
+  const refund = pauseNext(t, 'refund', { thenFails: true });
+  const cancelling = guest.post(`/tickets/${first.id}/cancel`);
+  await refund.reached;
+  assert.equal((await guest.post(`/activities/${id}/join`, PAY)).status, 201);
+  refund.carryOn();
+  // The first ticket can't be put back next to the new one, so it stays cancelled and its money is owed.
+  await quietly(async () => {
+    const res = await cancelling;
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+  });
+  assert.equal(refundedCents(t), 0, 'the processor has not sent anything yet');
+  const tickets = (await guest.get('/tickets')).body.tickets;
+  assert.deepEqual(tickets.map((x: any) => x.status), ['active', 'cancelled']);
+  assert.deepEqual((await walletOf(guest)).entries.map((e: any) => e.amountCents).sort(), [-1000, -1000, 1000]);
+  assert.equal((await walletOf(host)).pendingCents, 950, 'the host earns on the one ticket that is left');
+
+  await retryOwedRefunds(t.ctx);
+  assert.equal(refundedCents(t), 1000);
+  await retryOwedRefunds(t.ctx);
+  assert.equal(refundedCents(t), 1000, 'and only once');
 });

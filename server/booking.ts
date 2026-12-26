@@ -136,20 +136,31 @@ async function sendBackOwed(ctx: Ctx, p: OwedCharge): Promise<boolean> {
   return true;
 }
 
+interface ChargeToReturn {
+  userId: number;
+  purpose: 'ticket' | 'group_total';
+  amountCents: number;
+  ref: string;
+  activityId: number;
+  groupId?: number | null;
+}
+
+/** Write down money that has to go back to its payer. The housekeeping keeps trying until it has been sent. */
+function noteOwed(ctx: Ctx, c: ChargeToReturn): number {
+  return ctx.db.run(
+    `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, group_id, created_at)
+     VALUES (?, ?, ?, 'refund_owed', ?, ?, ?, ?, ?)`,
+    c.userId, c.purpose, c.amountCents, ctx.payments.name, c.ref, c.activityId, c.groupId ?? null, nowIso(ctx),
+  ).lastId;
+}
+
 /**
  * Send back in full a charge that bought nothing, because the spot was gone by the time the card had
  * been charged. The charge is written down before the attempt, so if the processor can't be reached
  * right now the housekeeping finds it and tries again. Returns what to tell the payer about it.
  */
-export async function returnCharge(
-  ctx: Ctx,
-  c: { userId: number; purpose: 'ticket' | 'group_total'; amountCents: number; ref: string; activityId: number; groupId?: number },
-): Promise<string> {
-  const id = ctx.db.run(
-    `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, group_id, created_at)
-     VALUES (?, ?, ?, 'refund_owed', ?, ?, ?, ?, ?)`,
-    c.userId, c.purpose, c.amountCents, ctx.payments.name, c.ref, c.activityId, c.groupId ?? null, nowIso(ctx),
-  ).lastId;
+export async function returnCharge(ctx: Ctx, c: ChargeToReturn): Promise<string> {
+  const id = noteOwed(ctx, c);
   const sent = await sendBackOwed(ctx, { id, amount_cents: c.amountCents, provider_ref: c.ref });
   return sent ? 'You have not been charged' : 'Your money is on its way back to you';
 }
@@ -256,6 +267,11 @@ export async function refundTicket(ctx: Ctx, t: TicketRow, a: ActivityRow): Prom
   }
 
   const payment = ctx.db.get<PaymentRow>('SELECT id, user_id, amount_cents, provider_ref FROM payments WHERE id = ?', t.payment_id)!;
+  const bookRefund = () => {
+    ctx.db.run('UPDATE payments SET refunded_cents = refunded_cents + ? WHERE id = ?', t.price_cents, payment.id);
+    addLedger(ctx, { userId: payment.user_id, kind: 'refund', amountCents: t.price_cents, activityId: a.id, ticketId: t.id, memo: `Refund · ${a.title}` });
+    reverseSale(ctx, t, a);
+  };
   try {
     await ctx.payments.refund(payment.provider_ref, t.price_cents);
   } catch (err) {
@@ -263,16 +279,18 @@ export async function refundTicket(ctx: Ctx, t: TicketRow, a: ActivityRow): Prom
     try {
       ctx.db.run(`UPDATE tickets SET status = 'active', cancelled_at = NULL WHERE id = ?`, t.id);
     } catch {
-      /* the spot was re-booked in the meantime; leave the ticket cancelled */
+      // The guest has booked this activity again in the meantime, so the ticket can't be put back to be
+      // tried again. It stays cancelled, and its money is written down as owed so it is still sent.
+      ctx.db.tx(() => {
+        bookRefund();
+        noteOwed(ctx, { userId: payment.user_id, purpose: 'ticket', amountCents: t.price_cents, ref: payment.provider_ref, activityId: a.id, groupId: t.group_id });
+      });
+      return;
     }
     throw new HttpError(502, 'The refund could not be processed. Please try again.', 'refund_failed');
   }
 
-  ctx.db.tx(() => {
-    ctx.db.run('UPDATE payments SET refunded_cents = refunded_cents + ? WHERE id = ?', t.price_cents, payment.id);
-    addLedger(ctx, { userId: payment.user_id, kind: 'refund', amountCents: t.price_cents, activityId: a.id, ticketId: t.id, memo: `Refund · ${a.title}` });
-    reverseSale(ctx, t, a);
-  });
+  ctx.db.tx(bookRefund);
 }
 
 /**
