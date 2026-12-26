@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { mock, test } from 'node:test';
 import { getActivityView, PENDING_TTL_MS } from '../activities';
-import { refundTicket, type TicketRow } from '../booking';
+import { issueTicket, refundTicket, type TicketRow } from '../booking';
 import { BASE_SCHEMA, Db } from '../db';
 import { retryOwedRefunds } from '../hosting';
 import { DemoPaymentProvider, type PaymentProvider } from '../payments';
@@ -603,20 +603,83 @@ scenario('checkout: a slow payment does not overbook an activity whose last spot
   assert.deepEqual(liveTickets(t, id), [{ user_id: quick.id, status: 'active' }], 'one spot, one ticket');
 });
 
-scenario('checkout: a slow payment still gets its ticket when nobody took the spot meanwhile', async (t) => {
-  const { id } = await hostActivity(t, { capacity: 2 });
-  const slow = await t.person('Sly');
+scenario('checkout: two slow payments by the same guest for different activities are not mixed up', async (t) => {
+  const { host, id: first } = await hostActivity(t, { priceCents: 1000 });
+  const second: number = (await host.post('/activities', t.activity({ title: 'The other one', priceCents: 2500 }))).body.id;
+  const guest = await t.person('Gus');
+
+  const one = pauseNext(t, 'authorize');
+  const joiningFirst = guest.post(`/activities/${first}/join`, PAY);
+  await one.reached;
+  t.advance(3 * MINUTE);
+  sweepCheckouts(t);
+  // The guest gives up waiting and books something else. That checkout is given the number the cleared one had.
+  const two = pauseNext(t, 'authorize');
+  const joiningSecond = guest.post(`/activities/${second}/join`, PAY);
+  await two.reached;
+
+  one.carryOn();
+  await assertSpotLost(await joiningFirst);
+  assert.deepEqual([...t.payments.charges.values()].filter((c) => c.amountCents === 1000).map((c) => c.refundedCents), [1000]);
+  two.carryOn();
+  assert.equal((await joiningSecond).status, 201);
+
+  const tickets = (await guest.get('/tickets')).body.tickets;
+  assert.deepEqual(tickets.map((x: any) => [x.activity.id, x.priceCents, x.status]), [[second, 2500, 'active']]);
+  assert.deepEqual((await walletOf(guest)).entries.map((e: any) => [e.kind, e.amountCents, e.activityId]), [['ticket', -2500, second]]);
+  assert.equal((await walletOf(host)).pendingCents, 2375, 'the host earned on the activity the ticket is for');
+});
+
+scenario('checkout: a slow solo payment does not get in the way of a group its guest has joined since', async (t) => {
+  const { id } = await hostActivity(t, { capacity: 5 });
+  const lia = await t.person('Lia');
+  const max = await t.person('Max');
+
+  const solo = pauseNext(t, 'authorize');
+  const joining = max.post(`/activities/${id}/join`, PAY);
+  await solo.reached;
+  // After two minutes the spot is no longer kept for Max, so nothing stops him from partying up instead.
+  t.advance(3 * MINUTE);
+  const code: string = (await lia.post(`/activities/${id}/groups`)).body.code;
+  assert.equal((await max.post(`/groups/${code}/join`)).status, 200);
+  const total = pauseNext(t, 'authorize');
+  const locking = lia.post(`/groups/${code}/lock`, { payMode: 'leader', ...PAY });
+  await total.reached;
+
+  // His own payment comes back first. There is room, but a spot that is no longer held is not his to take.
+  solo.carryOn();
+  await assertSpotLost(await joining);
+  total.carryOn();
+  const locked = await locking;
+  assert.equal(locked.status, 200, JSON.stringify(locked.body));
+  assert.equal(locked.body.group.status, 'confirmed');
+
+  assert.deepEqual((await max.get('/tickets')).body.tickets.map((x: any) => x.groupCode), [code], 'one ticket, through the group');
+  assert.deepEqual((await walletOf(max)).entries, [], 'and Lia paid for it');
+  const charges = [...t.payments.charges.values()].map((c) => [c.amountCents, c.amountCents - c.refundedCents]);
+  assert.deepEqual(charges, [[100, 100], [1000, 0], [2000, 2000]], 'listing fee kept, solo charge sent back, group total kept');
+});
+
+scenario('groups: the leader gets the money back when the tickets cannot be written after all', async (t) => {
+  const { id } = await hostActivity(t, { capacity: 5 });
+  const { leader, friends, code } = await formGroup(t, id, ['Lia', 'Max']);
 
   const charge = pauseNext(t, 'authorize');
-  const joining = slow.post(`/activities/${id}/join`, PAY);
+  const locking = leader.post(`/groups/${code}/lock`, { payMode: 'leader', ...PAY });
   await charge.reached;
-  t.advance(3 * MINUTE);
-  assert.equal((await (await t.person('Quin')).post(`/activities/${id}/join`, PAY)).status, 201);
+  // Something the lock could not foresee: a member is handed a ticket by other means while the card is charged.
+  t.ctx.db.tx(() => issueTicket(t.ctx, getActivityView(t.ctx, id), friends[0].id, null, null));
   charge.carryOn();
 
-  assert.equal((await joining).status, 201);
-  assert.equal(await spotsLeft(t, id), 0);
-  assert.equal(refundedCents(t), 0);
+  await quietly(async () => {
+    assert.equal((await locking).status, 500);
+  });
+  const total = [...t.payments.charges.values()].find((c) => c.amountCents === 2000);
+  assert.deepEqual([total?.status, total?.refundedCents], ['captured', 2000], 'no tickets, so no money');
+  assert.equal((await leader.get('/tickets')).body.tickets.length, 0);
+  const lobby = (await leader.get(`/groups/${code}`)).body.group;
+  assert.equal(lobby.status, 'open');
+  assert.deepEqual(lobby.blockers, ['Max: already has a ticket.'], 'and the lobby says what is in the way');
 });
 
 scenario('checkout: a payment that finishes after the activity is over is refunded', async (t) => {

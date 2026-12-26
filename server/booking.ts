@@ -115,7 +115,7 @@ export function issueTicket(ctx: Ctx, a: ActivityRow, userId: number, groupId: n
 
 /** Join an activity on your own: hold a spot, take the payment, confirm the ticket. */
 export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, method: string, expected?: ExpectedTerms): Promise<number> {
-  const { a, ticketId } = ctx.db.tx(() => {
+  const { a, ticketId, code } = ctx.db.tx(() => {
     const a = getActivityView(ctx, activityId, user.id);
     assertTermsUnchanged(a, expected);
     assertCanJoin(ctx, a, user);
@@ -128,12 +128,14 @@ export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, meth
     if (a.capacity - a.taken < 1) throw new HttpError(409, 'This activity is full.', 'full');
     // Free activities are confirmed straight away; paid ones hold the spot while the payment goes through.
     const ticketId = insertTicket(ctx, a, user.id, a.price_cents === 0 ? 'active' : 'pending', null, null);
-    return { a, ticketId };
+    // The number of a cleared placeholder is handed out again, even to the same person. Its code never is,
+    // so number and code together say "the placeholder of this checkout" and not somebody's later one.
+    const { code } = ctx.db.get<{ code: string }>('SELECT code FROM tickets WHERE id = ?', ticketId)!;
+    return { a, ticketId, code };
   });
   if (a.price_cents === 0) return ticketId;
 
-  // Ticket numbers of cleared placeholders are handed out again, so "mine" is the number together with the person.
-  const release = () => ctx.db.run(`DELETE FROM tickets WHERE id = ? AND user_id = ? AND status = 'pending'`, ticketId, user.id);
+  const release = () => ctx.db.run(`DELETE FROM tickets WHERE id = ? AND code = ? AND status = 'pending'`, ticketId, code);
   const charge = await ctx.payments.authorize({ amountCents: a.price_cents, currency: ctx.config.currency, method, description: `OTS: ${a.title}` });
   if (!charge.ok) {
     release();
@@ -145,17 +147,21 @@ export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, meth
     release();
     throw err;
   }
+  // From here on the money has been taken. No ticket means no money: this sends it back in full.
+  const giveBack = async () => {
+    release();
+    await ctx.payments.refund(charge.ref, a.price_cents);
+  };
 
   // The payment took a moment, and things can have changed meanwhile. Look again before handing out the ticket.
-  const lost = ctx.db.tx((): string | null => {
+  const confirm = (): string | null => {
     const now = getActivityView(ctx, a.id, user.id);
     if (now.status !== 'active') return 'The host cancelled this activity while you were paying.';
     if (now.ends_at <= nowIso(ctx)) return 'This activity ended while you were paying.';
-    const held = ctx.db.get<{ created_at: string }>(`SELECT created_at FROM tickets WHERE id = ? AND user_id = ? AND status = 'pending'`, ticketId, user.id);
-    // A placeholder only keeps its spot for a while. One that is older no longer counts as taken,
-    // so it is good only as long as nobody else has filled the activity up.
-    const outlived = held !== undefined && held.created_at <= pendingCutoff(ctx);
-    if (!held || (outlived && now.capacity - now.taken < 1)) return 'The payment took too long and your spot went to someone else.';
+    // A placeholder keeps its spot for a while only. Once it is older, everything else treats it as gone:
+    // the spot can be sold again and its guest can join a group. So the checkout must treat it as gone too.
+    const held = ctx.db.get<{ created_at: string }>(`SELECT created_at FROM tickets WHERE id = ? AND code = ? AND status = 'pending'`, ticketId, code);
+    if (!held || held.created_at <= pendingCutoff(ctx)) return 'The payment took too long, so your spot was no longer held.';
 
     const paymentId = ctx.db.run(
       `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, created_at)
@@ -166,11 +172,17 @@ export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, meth
     addLedger(ctx, { userId: user.id, kind: 'ticket', amountCents: -a.price_cents, activityId: a.id, ticketId, memo: `Ticket · ${a.title}` });
     recordSale(ctx, a, ticketId);
     return null;
-  });
+  };
+  let lost: string | null;
+  try {
+    lost = ctx.db.tx(confirm);
+  } catch (err) {
+    // The ticket could not be written. Whatever went wrong, the money must not stay with us.
+    await giveBack();
+    throw err;
+  }
   if (lost) {
-    // No ticket, so no money: the charge that just went through is sent back in full.
-    release();
-    await ctx.payments.refund(charge.ref, a.price_cents);
+    await giveBack();
     throw new HttpError(409, `${lost} You have not been charged.`, 'spot_lost');
   }
   return ticketId;

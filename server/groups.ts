@@ -276,7 +276,7 @@ export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode
     throw err;
   }
 
-  const confirmed = ctx.db.tx(() => {
+  const confirm = (): boolean => {
     const fresh = ctx.db.get<GroupRow>('SELECT * FROM groups WHERE id = ?', g.id)!;
     // A hold that has run out no longer keeps the spots, even if nobody has tidied it away yet.
     if (fresh.status !== 'holding' || (fresh.hold_expires_at ?? '') <= nowIso(ctx)) return false;
@@ -289,11 +289,23 @@ export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode
     addLedger(ctx, { userId: leader.id, kind: 'ticket', amountCents: -total, activityId: a.id, memo: `${members.length} tickets · ${a.title}` });
     confirmGroup(ctx, fresh, a, membersOf(ctx, g.id), () => paymentId);
     return true;
-  });
-  if (!confirmed) {
-    // The hold lapsed while the card was being charged. Nobody gets in, so nobody pays.
+  };
+  // Nobody gets in, so nobody pays: give the spots back and return the leader's money.
+  const giveBack = async () => {
     await releaseHold(ctx, g.id);
     await ctx.payments.refund(charge.ref, total);
+  };
+  let confirmed: boolean;
+  try {
+    confirmed = ctx.db.tx(confirm);
+  } catch (err) {
+    // The tickets could not be written. Whatever went wrong, the money must not stay with us.
+    await giveBack();
+    throw err;
+  }
+  if (!confirmed) {
+    // The hold lapsed while the card was being charged.
+    await giveBack();
     throw new HttpError(409, 'The hold ran out before the payment finished. You have not been charged — try again.', 'hold_expired');
   }
 }
@@ -317,7 +329,7 @@ export async function payShare(ctx: Ctx, user: UserRow, code: string, method: st
   const charge = await ctx.payments.authorize({ amountCents: a.price_cents, currency: ctx.config.currency, method, description: `OTS: ${a.title}` });
   if (!charge.ok) throw new HttpError(402, charge.message, 'payment_declined');
 
-  const outcome = ctx.db.tx(() => {
+  const settle = () => {
     const fresh = ctx.db.get<GroupRow>('SELECT * FROM groups WHERE id = ?', g.id)!;
     if (fresh.status !== 'holding' || (fresh.hold_expires_at ?? '') <= nowIso(ctx)) return { state: 'expired' as const, refs: [] };
     const members = membersOf(ctx, g.id);
@@ -339,7 +351,15 @@ export async function payShare(ctx: Ctx, user: UserRow, code: string, method: st
     for (const m of members) addLedger(ctx, { userId: m.id, kind: 'ticket', amountCents: -a.price_cents, activityId: a.id, memo: `Ticket · ${a.title}` });
     confirmGroup(ctx, fresh, a, members, (m) => m.payment_id);
     return { state: 'confirmed' as const, refs: pays.map((p) => p.provider_ref) };
-  });
+  };
+  let outcome: ReturnType<typeof settle>;
+  try {
+    outcome = ctx.db.tx(settle);
+  } catch (err) {
+    // Nothing was written, so this share is not on record anywhere. Let go of it before passing the fault on.
+    await ctx.payments.void(charge.ref).catch((voidErr) => console.error(`Could not void payment ${charge.ref}`, voidErr));
+    throw err;
+  }
 
   if (outcome.state === 'expired' || outcome.state === 'duplicate') {
     await ctx.payments.void(charge.ref).catch((err) => console.error(`Could not void payment ${charge.ref}`, err));
