@@ -151,6 +151,30 @@ async function logOut(page) {
 
 const pictureLoaded = (image) => image.evaluate((img) => img.complete && img.naturalWidth > 0);
 
+/** Change the build a stored save says it comes from. Answers whether there was a save to change. */
+function relabelSave(page, build) {
+  return page.evaluate(
+    (label) =>
+      new Promise((resolve, reject) => {
+        // The names demo/save.ts stores the demo under.
+        const opening = indexedDB.open(`ots-demo:${location.pathname.replace(/[^/]*$/, '')}`);
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const tx = opening.result.transaction('saves', 'readwrite');
+          const store = tx.objectStore('saves');
+          const reading = store.get('latest');
+          reading.onsuccess = () => reading.result && store.put({ ...reading.result, build: label }, 'latest');
+          tx.oncomplete = () => {
+            opening.result.close();
+            resolve(Boolean(reading.result));
+          };
+          tx.onerror = () => reject(tx.error);
+        };
+      }),
+    build,
+  );
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The longest the page may go without answering before it counts as frozen. */
@@ -351,9 +375,11 @@ async function fullVisit(browser) {
 
   await step('reset starts a fresh demo', page, async () => {
     await Promise.all([page.waitForEvent('load'), page.evaluate(() => void window.otsDemo.reset())]);
-    await page.locator('.topbar').getByRole('link', { name: 'Log in' }).waitFor({ timeout: 30_000 });
+    // A fresh demo greets its visitor like a first visit: logged in as Demo.
+    await page.locator('.topbar__me').waitFor({ timeout: 30_000 });
     check((await page.evaluate(() => window.otsDemo.skippedHours())) === 0, 'the skipped time should be back to zero');
     check(new URL(page.url()).hash === '', `a fresh demo should open at the map, not at ${page.url()}`);
+    await logOut(page);
     await logIn(page, host.email);
     await page.getByRole('alert').filter({ hasText: 'Wrong e-mail or password.' }).waitFor();
     await go(page, activityPath);
@@ -365,6 +391,16 @@ async function fullVisit(browser) {
     await page.getByRole('button', { name: 'Log in as Demo' }).click();
     await nav(page, 'Admin').click();
     await page.locator('.stat').first().waitFor();
+  });
+
+  await step('a save from another build is thrown away, and the visitor is greeted again', page, async () => {
+    await page.evaluate(() => window.otsDemo.skipTime(5));
+    await page.waitForTimeout(1200);
+    // What a visitor finds after the demo has been published anew: their save carries the mark of the build before.
+    check(await relabelSave(page, 'an-earlier-build'), 'expected a saved demo in the browser by now');
+    await page.reload();
+    await page.locator('.topbar__me').waitFor({ timeout: 30_000 });
+    check((await page.evaluate(() => window.otsDemo.skippedHours())) === 0, 'the demo should have started afresh');
   });
 
   await context.close();

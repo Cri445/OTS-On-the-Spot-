@@ -8,6 +8,7 @@ import { DemoIdentityProvider } from '../server/identity';
 import { sweepOrphanImages } from '../server/images';
 import { DemoPaymentProvider } from '../server/payments';
 import { iso, type Ctx } from '../server/util';
+import { forgetDemoWelcome } from '../src/lib/demo-welcome';
 import { createAdapter, type Handle } from './adapter';
 import { clearAllCookies } from './cookies';
 import { createPictureLinker, type LinkPictures } from './pictures';
@@ -127,8 +128,9 @@ export async function startBackend(): Promise<Backend> {
     }
   }
   if (!backend) {
-    // A new database knows none of the sessions an earlier one handed out.
+    // A new database knows none of the sessions an earlier one handed out, and nobody has been greeted on it yet.
     clearAllCookies();
+    forgetDemoWelcome();
     backend = await startOn(null);
   }
 
