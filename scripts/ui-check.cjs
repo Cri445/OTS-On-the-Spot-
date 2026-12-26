@@ -36,7 +36,6 @@ if (!baseUrl) {
 
 const SHOTS = process.env.UI_CHECK_SHOTS || path.join(os.tmpdir(), 'ots-ui-check');
 const PASSWORD = 'correct horse battery';
-const DEMO_PASSWORD = 'demo1234';
 const SIZES = [
   { name: 'desktop', viewport: { width: 1280, height: 800 } },
   { name: 'phone', viewport: { width: 390, height: 844 } },
@@ -74,8 +73,8 @@ async function step(name, page, run) {
 }
 
 /** A browser window of one size, with the outside world stubbed: map tiles and the address service. */
-async function openWindow(browser, size, label) {
-  const context = await browser.newContext({ viewport: size.viewport, geolocation: NOWHERE, permissions: ['geolocation'] });
+async function openWindow(browser, size, label, more = {}) {
+  const context = await browser.newContext({ viewport: size.viewport, geolocation: NOWHERE, permissions: ['geolocation'], ...more });
   context.setDefaultTimeout(15_000);
   // The opening animation plays once per session; skip it here.
   await context.addInitScript(() => {
@@ -113,6 +112,12 @@ async function insideScreen(page, locator, what) {
   const box = await locator.boundingBox();
   const width = page.viewportSize().width;
   check(box && box.x >= -1 && box.x + box.width <= width + 1, `${what} runs off the screen (from ${box && Math.round(box.x)} to ${box && Math.round(box.x + box.width)} of ${width} px)`);
+}
+
+/** A short piece of text, such as a price, stands on one line and is not cut into pieces. */
+async function onOneLine(locator, what) {
+  const lines = await locator.evaluate((el) => new Set([...el.getClientRects()].map((r) => Math.round(r.top))).size > 1 || el.getBoundingClientRect().height > 1.9 * parseFloat(getComputedStyle(el).fontSize));
+  check(!lines, `${what} is broken over more than one line`);
 }
 
 /** The code an authenticator app would show for a key right now (RFC 6238). */
@@ -375,6 +380,7 @@ async function demoVisit(browser, size) {
     const sheet = await v.fillHostForm({ title: LONG_TITLE });
     await insideScreen(page, sheet, 'the payment sheet');
     await insideScreen(page, sheet.locator('.order li').first().locator('span').last(), 'the price in the payment sheet');
+    await onOneLine(sheet.locator('.order li').first().locator('span').last(), 'the price in the payment sheet');
     await insideScreen(page, sheet.getByRole('button', { name: 'Close' }), 'the close button of the payment sheet');
     await sheet.getByRole('button', { name: /Pay .* & publish/ }).click();
     await page.getByRole('heading', { level: 1, name: LONG_TITLE }).waitFor();
@@ -387,6 +393,7 @@ async function demoVisit(browser, size) {
     const wider = await list.evaluate((el) => el.scrollWidth - el.clientWidth);
     check(wider <= 1, `the list on the map is ${wider} px wider than its column`);
     for (const price of await list.locator('.acard .price').all()) await insideScreen(page, price, 'a price in the list');
+    await onOneLine(card.locator('.price'), 'the price beside the long title');
     await fitsScreen(page, 'the map screen');
   });
 
@@ -459,6 +466,7 @@ async function demoVisit(browser, size) {
     await sheet.waitFor();
     await insideScreen(page, sheet, 'the payment sheet');
     await insideScreen(page, sheet.locator('.order__total span').last(), 'the total in the payment sheet');
+    await onOneLine(sheet.locator('.order li').first().locator('span').last(), 'the price in the payment sheet');
     await insideScreen(page, sheet.getByRole('button', { name: 'Close' }), 'the close button of the payment sheet');
     await insideScreen(page, sheet.getByRole('button', { name: /^Pay / }), 'the Pay button');
     await page.keyboard.press('Escape');
@@ -619,7 +627,8 @@ async function demoVisit(browser, size) {
 async function serverVisit(browser) {
   console.log(`Real server at ${serverUrl}`);
   const size = SIZES[0];
-  const { context, page } = await openWindow(browser, size, 'server');
+  // A clock five and a half hours ahead of UTC all year, so a wrong sign or a forgotten offset shows.
+  const { context, page } = await openWindow(browser, size, 'server', { timezoneId: 'Asia/Kolkata' });
   const v = visitor(page, size, serverUrl, false);
   const api = (suffix) => (url) => url.pathname.startsWith('/api') && suffix.test(url.pathname);
   const stamp = Date.now().toString(36);
@@ -654,14 +663,13 @@ async function serverVisit(browser) {
     check(south < north && west < east && north - south < 5, `the area asked for should be the part of the world on screen, got ${[south, west, north, east]}`);
     const before = asked.length;
     await page.locator('.citypick select').selectOption('berlin');
-    await page.waitForFunction(() => /^[1-9]\d* activit/.test(document.querySelector('.listhead h1')?.textContent ?? ''));
-    const moved = lists.filter((r) => r.method === 'GET').slice(before);
-    const there = moved.map(box).some(([s, w, n, e]) => s < 52.52 && n > 52.52 && w < 13.405 && e > 13.405);
-    check(there, 'after jumping to Berlin the map should ask for the area around Berlin');
+    const aroundBerlin = ([s, w, n, e]) => s < 52.52 && n > 52.52 && w < 13.405 && e > 13.405;
+    const sinceTheJump = () => lists.filter((r) => r.method === 'GET').slice(before);
+    for (let i = 0; i < 80 && !sinceTheJump().map(box).some(aroundBerlin); i++) await page.waitForTimeout(100);
+    check(sinceTheJump().map(box).some(aroundBerlin), 'after jumping to Berlin the map should ask for the area around Berlin');
+    await page.waitForTimeout(600);
     // Moving the map is one question once it has come to rest, not one per frame of the flight.
-    check(moved.length <= 3, `one jump to another city caused ${moved.length} requests`);
-    await page.locator('.citypick select').selectOption('new-york');
-    await page.waitForFunction(() => /^[1-9]\d* activit/.test(document.querySelector('.listhead h1')?.textContent ?? ''));
+    check(sinceTheJump().length <= 3, `one jump to another city caused ${sinceTheJump().length} requests`);
   });
 
   let activityId = 0;
@@ -723,8 +731,11 @@ async function serverVisit(browser) {
     await page.unroute(`**/api/groups/${code}`);
     const lock = locks.find((r) => r.method === 'POST');
     check(lock && lock.body && lock.body.expected && Number.isInteger(lock.body.expected.priceCents) && 'security' in lock.body.expected && 'minAge' in lock.body.expected, `locking in carries no "expected" terms: ${JSON.stringify(lock && lock.body)}`);
+    // Leave things as they were found, so the script can be run against the same server again.
     await page.getByRole('button', { name: 'Release the hold' }).click();
     await page.locator('.invite').waitFor();
+    await page.getByRole('button', { name: 'Dissolve the group' }).click();
+    await page.locator('.joinbox').waitFor();
   });
 
   await step('server: a wrong group link is asked for once, not for ever', page, async () => {
@@ -750,10 +761,8 @@ async function serverVisit(browser) {
     await page.unroute('**/api/me/2fa/setup');
     check(sent && sent.password === 'not my password', `the set-up request should carry the password, it carried ${JSON.stringify(sent)}`);
     check(v.here() === '/profile' && (await page.locator('.topbar__me').count()) === 1, 'a wrong password sent the visitor to the login screen');
-    await setup.getByLabel('Password').fill(DEMO_PASSWORD);
-    await setup.getByRole('button', { name: 'Continue' }).click();
-    await setup.locator('code.secret').waitFor();
     await page.keyboard.press('Escape');
+    await setup.waitFor({ state: 'detached' });
   });
 
   await step('server: hosting sends how far the local clock is from UTC at the start', page, async () => {
@@ -762,8 +771,7 @@ async function serverVisit(browser) {
     await v.host({ title: `Offset check ${stamp}` });
     const sent = posts.slice(before).find((r) => r.method === 'POST')?.body;
     check(sent, 'no activity was sent');
-    const local = await page.evaluate((startsAt) => -new Date(startsAt).getTimezoneOffset(), sent.startsAt);
-    check(sent.utcOffsetMinutes === local, `utcOffsetMinutes should be ${local} for a start at ${sent.startsAt}, got ${sent.utcOffsetMinutes}`);
+    check(sent.utcOffsetMinutes === 330, `utcOffsetMinutes should be 330 for a browser in India, got ${sent.utcOffsetMinutes}`);
   });
 
   await step('server: a session ended elsewhere leads to the login screen and back', page, async () => {

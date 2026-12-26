@@ -1306,6 +1306,12 @@ textarea.input {
   white-space: nowrap;
 }
 
+/* The amount stays whole and on one line; the label beside it is the part that gives way. */
+.order li span:last-child {
+  flex: none;
+  white-space: nowrap;
+}
+
 .order__total {
   padding-top: 10px;
   border-top: 1px solid var(--line-strong);
