@@ -115,3 +115,74 @@ scenario('refunds: when the host cancels, a guest who was already checked in is 
   assert.equal((await ticketOf(guest)).status, 'cancelled');
   assert.equal([...t.payments.charges.values()].find((c) => c.amountCents === 1000)?.refundedCents, 1000);
 });
+
+// ---------------------------------------------------------------- checkout
+
+const TERMS_CHANGED = 'The host changed the price or the guest rules. Have another look before you pay.';
+
+/** What a page sends along with a payment: the price for one person and the guest rules it showed. */
+const termsOf = (a: any) => ({ priceCents: a.priceCents, security: a.security, minAge: a.minAge });
+
+scenario('checkout: a guest is not charged a price, or held to guest rules, that changed after they looked', async (t) => {
+  const { host, id } = await hostActivity(t, { priceCents: 100 });
+  const guest = await t.person('Gus', { verified: true });
+  const shown = termsOf((await guest.get(`/activities/${id}`)).body.activity);
+  assert.deepEqual(shown, { priceCents: 100, security: 'open', minAge: null });
+  const chargesBefore = t.payments.charges.size;
+
+  const refusedAfter = async (edit: Record<string, unknown>, expected: Record<string, unknown>, what: string) => {
+    assert.equal((await host.patch(`/activities/${id}`, edit)).status, 200);
+    const res = await guest.post(`/activities/${id}/join`, { ...PAY, expected });
+    assert.equal(res.status, 409, what);
+    assert.equal(res.body.error.code, 'terms_changed', what);
+    assert.equal(res.body.error.message, TERMS_CHANGED);
+  };
+  await refusedAfter({ priceCents: 50000 }, shown, 'the price went up');
+  await refusedAfter({ priceCents: 50000 }, { priceCents: 100 }, 'the price alone is enough to notice');
+  await refusedAfter({ priceCents: 100, security: 'verified' }, shown, 'the activity became ID-only');
+  // Someone without a verified ID is told about the change too, not just turned away at a door they never saw.
+  const unverified = await (await t.person('Uma')).post(`/activities/${id}/join`, { ...PAY, expected: shown });
+  assert.equal(unverified.body.error.code, 'terms_changed');
+  await refusedAfter({ minAge: 21 }, { ...shown, security: 'verified' }, 'an age limit was added');
+  assert.equal((await guest.get('/tickets')).body.tickets.length, 0);
+  assert.equal(t.payments.charges.size, chargesBefore, 'no card was touched');
+
+  assert.equal((await guest.post(`/activities/${id}/join`, { ...PAY, expected: { priceCents: -5 } })).status, 400);
+
+  // With what the page shows now, the payment goes through.
+  const now = termsOf((await guest.get(`/activities/${id}`)).body.activity);
+  assert.deepEqual(now, { priceCents: 100, security: 'verified', minAge: 21 });
+  assert.equal((await guest.post(`/activities/${id}/join`, { ...PAY, expected: now })).status, 201);
+  assert.equal((await ticketOf(guest)).priceCents, 100);
+});
+
+scenario('checkout: a group is not locked in on terms that changed since the lobby showed them', async (t) => {
+  const { host, id } = await hostActivity(t, { priceCents: 100 });
+  const { leader, friends, code } = await formGroup(t, id, ['Lia', 'Max']);
+  const lobby = (await leader.get(`/groups/${code}`)).body.group;
+  const shown = { ...termsOf(lobby.activity), priceCents: lobby.shareCents };
+  const chargesBefore = t.payments.charges.size;
+
+  // A group that is still gathering does not lock the price, so the host can change it.
+  assert.equal((await host.patch(`/activities/${id}`, { priceCents: 50000 })).status, 200);
+  for (const payMode of ['leader', 'split']) {
+    const res = await leader.post(`/groups/${code}/lock`, { payMode, ...PAY, expected: shown });
+    assert.equal(res.status, 409, payMode);
+    assert.equal(res.body.error.code, 'terms_changed', payMode);
+    assert.equal(res.body.error.message, TERMS_CHANGED);
+  }
+  assert.equal((await leader.get(`/groups/${code}`)).body.group.status, 'open', 'no spots were held');
+  assert.equal(t.payments.charges.size, chargesBefore, 'no card was touched');
+
+  // The leader looks again and agrees to the new price; a friend whose screen still shows the old share does not pay it.
+  const locked = await leader.post(`/groups/${code}/lock`, { payMode: 'split', expected: { ...shown, priceCents: 50000 } });
+  assert.equal(locked.body.group.status, 'holding');
+  const stale = await friends[0].post(`/groups/${code}/pay`, { ...PAY, expected: shown });
+  assert.equal(stale.body.error?.code, 'terms_changed');
+  assert.equal(t.payments.charges.size, chargesBefore);
+
+  const current = { ...shown, priceCents: locked.body.group.shareCents };
+  assert.equal((await friends[0].post(`/groups/${code}/pay`, { ...PAY, expected: current })).body.group.status, 'holding');
+  assert.equal((await leader.post(`/groups/${code}/pay`, { ...PAY, expected: current })).body.group.status, 'confirmed');
+  assert.equal((await ticketOf(leader)).priceCents, 50000);
+});

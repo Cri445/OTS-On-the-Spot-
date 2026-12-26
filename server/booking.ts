@@ -1,5 +1,5 @@
 import { commissionCents } from '../shared/money';
-import type { TicketDTO } from '../shared/types';
+import type { Security, TicketDTO } from '../shared/types';
 import type { UserRow } from './auth';
 import { addLedger, getActivityView, PENDING_TTL_MS, toSummary, type ActivityRow, type ActivityView } from './activities';
 import { ageOn } from './identity';
@@ -54,6 +54,27 @@ export function isTooYoung(a: Pick<ActivityRow, 'min_age' | 'starts_at'>, user: 
   return ageOn(user.birth_date, new Date(a.starts_at)) < a.min_age;
 }
 
+/** What the guest's screen showed when they pressed Pay: the price for one person and the guest rules. */
+export interface ExpectedTerms {
+  priceCents: number;
+  security?: Security;
+  minAge?: number | null;
+}
+
+/**
+ * A host may change the price and the guest rules until the first spot is taken, which can be after
+ * a guest opened the page. The guest agreed to what they saw, so a payment that comes with those
+ * terms is stopped when they no longer hold. Callers inside the server that pass nothing are not checked.
+ */
+export function assertTermsUnchanged(a: ActivityRow, expected: ExpectedTerms | undefined): void {
+  if (!expected) return;
+  const same =
+    expected.priceCents === a.price_cents &&
+    (expected.security === undefined || expected.security === a.security) &&
+    (expected.minAge === undefined || expected.minAge === a.min_age);
+  if (!same) throw new HttpError(409, 'The host changed the price or the guest rules. Have another look before you pay.', 'terms_changed');
+}
+
 export function assertCanJoin(ctx: Ctx, a: ActivityRow, user: UserRow): void {
   assertActivityOpen(ctx, a);
   if (a.host_id === user.id) throw new HttpError(409, "You're hosting this one.", 'is_host');
@@ -90,9 +111,10 @@ export function issueTicket(ctx: Ctx, a: ActivityRow, userId: number, groupId: n
 }
 
 /** Join an activity on your own: hold a spot, take the payment, confirm the ticket. */
-export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, method: string): Promise<number> {
+export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, method: string, expected?: ExpectedTerms): Promise<number> {
   const { a, ticketId } = ctx.db.tx(() => {
     const a = getActivityView(ctx, activityId, user.id);
+    assertTermsUnchanged(a, expected);
     assertCanJoin(ctx, a, user);
     const inGroup = ctx.db.get(
       `SELECT 1 FROM group_members gm JOIN groups g ON g.id = gm.group_id

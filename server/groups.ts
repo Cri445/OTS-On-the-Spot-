@@ -1,7 +1,7 @@
 import type { GroupDTO, GroupListItem, GroupStatus, PayMode } from '../shared/types';
 import { toPublicUser, type UserRow } from './auth';
 import { addLedger, getActivityView, toSummary, type ActivityView } from './activities';
-import { assertActivityOpen, hasLiveTicket, isTooYoung, issueTicket } from './booking';
+import { assertActivityOpen, assertTermsUnchanged, hasLiveTicket, isTooYoung, issueTicket, type ExpectedTerms } from './booking';
 import { HttpError, iso, nowIso, randomCode, type Ctx } from './util';
 
 /*
@@ -212,7 +212,7 @@ function confirmGroup(ctx: Ctx, g: GroupRow, a: ActivityView, members: MemberRow
  *  - leader pays        → one payment for the lot, then everyone is confirmed
  *  - everyone pays own  → spots are held while each member pays their share
  */
-export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode: PayMode | undefined, method: string): Promise<void> {
+export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode: PayMode | undefined, method: string, expected?: ExpectedTerms): Promise<void> {
   await settleExpiredHolds(ctx, loadGroup(ctx, code).id);
 
   const step = ctx.db.tx(() => {
@@ -220,6 +220,7 @@ export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode
     if (g.leader_id !== leader.id) throw new HttpError(403, 'Only the group leader can lock in the spots.', 'forbidden');
     if (g.status !== 'open') throw new HttpError(409, g.status === 'holding' ? 'Your spots are already being held.' : 'This group is already closed.', 'closed');
     const a = getActivityView(ctx, g.activity_id, leader.id);
+    assertTermsUnchanged(a, expected);
     const members = membersOf(ctx, g.id);
     const blockers = blockersFor(ctx, a, members);
     if (blockers.length) throw new HttpError(409, blockers[0], 'not_ready');
@@ -271,7 +272,7 @@ export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode
 }
 
 /** A member pays their own share while the group's spots are held. The last share to arrive confirms everyone. */
-export async function payShare(ctx: Ctx, user: UserRow, code: string, method: string): Promise<void> {
+export async function payShare(ctx: Ctx, user: UserRow, code: string, method: string, expected?: ExpectedTerms): Promise<void> {
   await settleExpiredHolds(ctx, loadGroup(ctx, code).id);
 
   const { g, a } = ctx.db.tx(() => {
@@ -280,7 +281,10 @@ export async function payShare(ctx: Ctx, user: UserRow, code: string, method: st
     const me = membersOf(ctx, g.id).find((m) => m.id === user.id);
     if (!me) throw new HttpError(403, "You're not in this group.", 'forbidden');
     if (me.payment_id !== null) throw new HttpError(409, "You've already paid your share.", 'already_paid');
-    return { g, a: getActivityView(ctx, g.activity_id, user.id) };
+    const a = getActivityView(ctx, g.activity_id, user.id);
+    // The hold may have lapsed and been taken again at a new price while this member's screen still showed the old share.
+    assertTermsUnchanged(a, expected);
+    return { g, a };
   });
 
   const charge = await ctx.payments.authorize({ amountCents: a.price_cents, currency: ctx.config.currency, method, description: `OTS: ${a.title}` });
