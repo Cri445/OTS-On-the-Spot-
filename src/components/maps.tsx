@@ -4,6 +4,7 @@ import { categoryOf } from '../../shared/catalog';
 import type { ActivitySummary } from '../../shared/types';
 import { useApp } from '../app-context';
 import { phaseOf, type LatLng } from '../lib/format';
+import { sketchLayer } from '../lib/sketch-map';
 
 export interface MapView {
   lat: number;
@@ -37,9 +38,31 @@ function baseMap(el: HTMLElement, view: MapView, tileUrl: string, attribution: s
     keyboard: interactive,
   }).setView([view.lat, view.lng], view.zoom);
   map.attributionControl.setPrefix(false);
-  L.tileLayer(tileUrl, { attribution, maxZoom: 19 }).addTo(map);
+  addBaseLayer(map, tileUrl, attribution);
   if (interactive) L.control.zoom({ position: 'bottomright' }).addTo(map);
   return map;
+}
+
+/**
+ * Real map tiles — or the built-in sketch map when the app is set to use it,
+ * or when the tile server cannot be reached at all (offline, or a network that
+ * blocks it). One stray failure after tiles have been loading changes nothing.
+ */
+function addBaseLayer(map: L.Map, tileUrl: string, attribution: string): void {
+  if (tileUrl === 'sketch') {
+    sketchLayer().addTo(map);
+    return;
+  }
+  const tiles = L.tileLayer(tileUrl, { attribution, maxZoom: 19 }).addTo(map);
+  let loaded = 0;
+  let failed = 0;
+  tiles.on('tileload', () => loaded++);
+  tiles.on('tileerror', () => {
+    if (loaded > 0 || ++failed < 2) return;
+    tiles.off();
+    tiles.remove();
+    sketchLayer().addTo(map);
+  });
 }
 
 /** Keep Leaflet's idea of the map size in step with its container. */

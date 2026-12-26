@@ -158,7 +158,37 @@ async function fullVisit(browser) {
     check(await page.evaluate(() => typeof window.otsDemo?.skipTime === 'function'), 'the demo controls are missing');
   });
 
+  await step('a first-time visitor arrives as Demo, and the guide makes them the host', page, async () => {
+    await page.locator('.topbar__me').waitFor();
+    await page.getByRole('button', { name: 'Demo guide' }).click();
+    const guide = page.getByRole('dialog', { name: 'Demo guide' });
+    check((await guide.locator('.persona').count()) === 5, 'the guide should offer five people to become');
+    check(await pictureLoaded(guide.locator('.persona img').first()), 'the personas should have profile pictures');
+    await guide.getByRole('button', { name: /Open her door list/ }).click();
+    await page.locator('.door li').first().waitFor();
+    check((await page.locator('.door li.is-in').count()) >= 1, "some of the host's guests should already be checked in");
+  });
+
+  await step('party up alone: sample friends join and pay their shares', page, async () => {
+    await page.getByRole('button', { name: 'Demo guide' }).click();
+    await page.getByRole('dialog', { name: 'Demo guide' }).getByRole('button', { name: /Start a group/ }).click();
+    await page.locator('.members li').nth(2).waitFor();
+    await page.getByRole('button', { name: /Everyone pays their own/ }).click();
+    await page.getByRole('button', { name: /Pay my share/ }).click();
+    await page.getByRole('button', { name: /^Pay / }).last().click();
+    await page.getByRole('button', { name: 'Have them pay their share' }).click();
+    await page.getByRole('heading', { name: "You're all in" }).waitFor();
+  });
+
+  await step('the cover of a sample activity is a drawn picture', page, async () => {
+    await go(page, '/');
+    const cover = page.locator('.acard__thumb img').first();
+    await cover.waitFor();
+    await page.waitForFunction((img) => img.complete && img.naturalWidth > 0, await cover.elementHandle());
+  });
+
   await step('sign up', page, async () => {
+    await logOut(page);
     await signUp(page, host.name, host.email);
   });
 
@@ -322,8 +352,7 @@ async function memoryVisit(browser, frameUrl) {
 
   await step(`${framed ? 'sandboxed frame' : 'memory router'}: log in, party up, open the admin figures`, page, async () => {
     const address = page.url();
-    await app.locator('.topbar').getByRole('link', { name: 'Log in' }).click();
-    await app.getByRole('button', { name: 'Log in as Demo' }).click();
+    // A first-time visitor is logged in as Demo on arrival.
     await app.locator('.topbar__me').waitFor();
     await app.locator('.acard').first().click();
     await app.getByRole('button', { name: /Party up with friends/ }).click();

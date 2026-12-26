@@ -25,7 +25,7 @@ const ctx: Ctx = {
   identity: new DemoIdentityProvider(),
 };
 
-await ensureDemoData(ctx);
+await ensureDemoData(ctx, { allCities: true });
 
 // Housekeeping: give back group holds that ran out, and clear abandoned checkouts, old sessions and unused photos.
 setInterval(() => {
