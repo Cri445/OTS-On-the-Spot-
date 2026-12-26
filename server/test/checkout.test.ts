@@ -68,7 +68,11 @@ function providerWith(inner: PaymentProvider, over: Partial<PaymentProvider>): P
 function pauseNext(t: TestApp, step: 'authorize' | 'refund' | 'void', opts: { thenFails?: boolean } = {}) {
   let arrive!: () => void;
   let carryOn!: () => void;
-  const reached = new Promise<void>((resolve) => (arrive = resolve));
+  const reached = new Promise<void>((resolve, reject) => {
+    arrive = resolve;
+    // A test that waits for a payment the server never asks for should fail, not hang.
+    setTimeout(() => reject(new Error(`The server never got to the ${step} this test is waiting for.`)), 10_000).unref();
+  });
   const gate = new Promise<void>((resolve) => (carryOn = resolve));
   const wait = async () => {
     t.ctx.payments = t.payments;
