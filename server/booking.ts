@@ -113,6 +113,53 @@ export function issueTicket(ctx: Ctx, a: ActivityRow, userId: number, groupId: n
   return id;
 }
 
+interface OwedCharge {
+  id: number;
+  amount_cents: number;
+  provider_ref: string;
+}
+
+/** Try to send back one charge that is written down as owed. True once the money is on its way. */
+async function sendBackOwed(ctx: Ctx, p: OwedCharge): Promise<boolean> {
+  // Claimed first, like a ticket refund, so two attempts at the same moment can't both send the money.
+  // Should the server stop right here, the charge stays marked 'refunding' for a person to look into.
+  const claimed = ctx.db.run(`UPDATE payments SET status = 'refunding' WHERE id = ? AND status = 'refund_owed'`, p.id).changes === 1;
+  if (!claimed) return false;
+  try {
+    await ctx.payments.refund(p.provider_ref, p.amount_cents);
+  } catch (err) {
+    console.error(`Refund failed for payment ${p.id}`, err);
+    ctx.db.run(`UPDATE payments SET status = 'refund_owed' WHERE id = ?`, p.id);
+    return false;
+  }
+  ctx.db.run(`UPDATE payments SET status = 'captured', refunded_cents = amount_cents WHERE id = ?`, p.id);
+  return true;
+}
+
+/**
+ * Send back in full a charge that bought nothing, because the spot was gone by the time the card had
+ * been charged. The charge is written down before the attempt, so if the processor can't be reached
+ * right now the housekeeping finds it and tries again. Returns what to tell the payer about it.
+ */
+export async function returnCharge(
+  ctx: Ctx,
+  c: { userId: number; purpose: 'ticket' | 'group_total'; amountCents: number; ref: string; activityId: number; groupId?: number },
+): Promise<string> {
+  const id = ctx.db.run(
+    `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, group_id, created_at)
+     VALUES (?, ?, ?, 'refund_owed', ?, ?, ?, ?, ?)`,
+    c.userId, c.purpose, c.amountCents, ctx.payments.name, c.ref, c.activityId, c.groupId ?? null, nowIso(ctx),
+  ).lastId;
+  const sent = await sendBackOwed(ctx, { id, amount_cents: c.amountCents, provider_ref: c.ref });
+  return sent ? 'You have not been charged' : 'Your money is on its way back to you';
+}
+
+/** Part of the housekeeping: try again to send back every charge that is still owed. */
+export async function retryOwedCharges(ctx: Ctx): Promise<void> {
+  const owed = ctx.db.all<OwedCharge>(`SELECT id, amount_cents, provider_ref FROM payments WHERE status = 'refund_owed'`);
+  for (const p of owed) await sendBackOwed(ctx, p);
+}
+
 /** Join an activity on your own: hold a spot, take the payment, confirm the ticket. */
 export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, method: string, expected?: ExpectedTerms): Promise<number> {
   const { a, ticketId, code } = ctx.db.tx(() => {
@@ -148,9 +195,9 @@ export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, meth
     throw err;
   }
   // From here on the money has been taken. No ticket means no money: this sends it back in full.
-  const giveBack = async () => {
+  const giveBack = (): Promise<string> => {
     release();
-    await ctx.payments.refund(charge.ref, a.price_cents);
+    return returnCharge(ctx, { userId: user.id, purpose: 'ticket', amountCents: a.price_cents, ref: charge.ref, activityId: a.id });
   };
 
   // The payment took a moment, and things can have changed meanwhile. Look again before handing out the ticket.
@@ -181,10 +228,7 @@ export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, meth
     await giveBack();
     throw err;
   }
-  if (lost) {
-    await giveBack();
-    throw new HttpError(409, `${lost} You have not been charged.`, 'spot_lost');
-  }
+  if (lost) throw new HttpError(409, `${lost} ${await giveBack()}.`, 'spot_lost');
   return ticketId;
 }
 

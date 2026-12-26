@@ -723,3 +723,55 @@ scenario('groups: a leader whose payment outlasts the hold is refunded, and the 
   assert.deepEqual((await walletOf(leader)).entries, []);
   assert.equal((await leader.get(`/groups/${code}`)).body.group.status, 'open', 'the group is back to gathering');
 });
+
+scenario('checkout: money for a lost spot that cannot be sent back at once is owed, and sent back by the housekeeping', async (t) => {
+  const { host, id } = await hostActivity(t);
+  const guest = await t.person('Gus');
+  const owed = () => t.ctx.db.all<{ user_id: number; amount_cents: number }>(`SELECT user_id, amount_cents FROM payments WHERE status = 'refund_owed'`).map((row) => ({ ...row }));
+
+  const charge = pauseNext(t, 'authorize');
+  const joining = guest.post(`/activities/${id}/join`, PAY);
+  await charge.reached;
+  assert.equal((await host.post(`/activities/${id}/cancel`)).status, 200);
+  // The processor takes the money and then stops answering.
+  failRefunds(t, 1);
+  charge.carryOn();
+  await quietly(async () => {
+    const res = await joining;
+    assert.equal(res.status, 409, JSON.stringify(res.body));
+    assert.equal(res.body.error.code, 'spot_lost');
+    assert.match(res.body.error.message, /on its way back/, 'nobody is told they were not charged while the money is still with us');
+  });
+  assert.equal(refundedCents(t), 0);
+  assert.deepEqual(owed(), [{ user_id: guest.id, amount_cents: 1000 }], 'it is on record');
+
+  await retryOwedRefunds(t.ctx);
+  assert.equal(refundedCents(t), 1000);
+  assert.deepEqual(owed(), []);
+  await retryOwedRefunds(t.ctx);
+  assert.equal(refundedCents(t), 1000, 'nothing is sent back twice');
+});
+
+scenario('groups: the same goes for a leader whose payment outlasted the hold', async (t) => {
+  const { id } = await hostActivity(t, { capacity: 2 });
+  const { leader, code } = await formGroup(t, id, ['Lia', 'Max']);
+
+  const charge = pauseNext(t, 'authorize');
+  const locking = leader.post(`/groups/${code}/lock`, { payMode: 'leader', ...PAY });
+  await charge.reached;
+  t.advance(3 * MINUTE);
+  failRefunds(t, 1);
+  charge.carryOn();
+  await quietly(async () => {
+    const res = await locking;
+    assert.equal(res.status, 409, JSON.stringify(res.body));
+    assert.equal(res.body.error.code, 'hold_expired');
+    assert.match(res.body.error.message, /on its way back/);
+  });
+  assert.equal(refundedCents(t), 0);
+
+  await retryOwedRefunds(t.ctx);
+  assert.equal(refundedCents(t), 2000);
+  assert.equal(t.ctx.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM payments WHERE status = 'refund_owed'`)!.n, 0);
+  assert.equal(await spotsLeft(t, id), 2);
+});

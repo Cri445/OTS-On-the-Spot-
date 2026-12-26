@@ -1,7 +1,7 @@
 import type { ActivityDetail, AdminStats, Attendee, HostingItem, LedgerEntry, PublicProfile, WalletDTO } from '../shared/types';
 import { toPublicUser, type UserRow } from './auth';
 import { addLedger, getActivityView, toSummary, type ActivityView } from './activities';
-import { isTooYoung, refundTicket, toTicketDTO, type TicketRow } from './booking';
+import { isTooYoung, refundTicket, retryOwedCharges, toTicketDTO, type TicketRow } from './booking';
 import { imageUrl } from './images';
 import { closeGroupsOf, viewerGroup } from './groups';
 import { HttpError, iso, nowIso, type Ctx } from './util';
@@ -76,9 +76,10 @@ export async function cancelActivity(ctx: Ctx, host: UserRow, id: number): Promi
 /**
  * Part of the housekeeping: a ticket that is still live on a cancelled activity is a refund that
  * could not be sent when the host called it off. Try each of them again, so "not yet" comes true
- * without anyone having to ask.
+ * without anyone having to ask. The same goes for charges that bought nothing and are owed back.
  */
 export async function retryOwedRefunds(ctx: Ctx): Promise<void> {
+  await retryOwedCharges(ctx);
   const owed = ctx.db.all<TicketRow>(
     `SELECT t.* FROM tickets t JOIN activities a ON a.id = t.activity_id WHERE a.status = 'cancelled' AND t.status = 'active'`,
   );

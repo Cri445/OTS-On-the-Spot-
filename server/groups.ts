@@ -1,7 +1,7 @@
 import type { GroupDTO, GroupListItem, GroupStatus, PayMode } from '../shared/types';
 import { toPublicUser, type UserRow } from './auth';
 import { addLedger, getActivityView, toSummary, type ActivityView } from './activities';
-import { assertActivityOpen, assertTermsUnchanged, hasLiveTicket, isTooYoung, issueTicket, type ExpectedTerms } from './booking';
+import { assertActivityOpen, assertTermsUnchanged, hasLiveTicket, isTooYoung, issueTicket, returnCharge, type ExpectedTerms } from './booking';
 import { HttpError, iso, nowIso, randomCode, type Ctx } from './util';
 
 /*
@@ -291,9 +291,9 @@ export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode
     return true;
   };
   // Nobody gets in, so nobody pays: give the spots back and return the leader's money.
-  const giveBack = async () => {
+  const giveBack = async (): Promise<string> => {
     await releaseHold(ctx, g.id);
-    await ctx.payments.refund(charge.ref, total);
+    return returnCharge(ctx, { userId: leader.id, purpose: 'group_total', amountCents: total, ref: charge.ref, activityId: a.id, groupId: g.id });
   };
   let confirmed: boolean;
   try {
@@ -305,8 +305,7 @@ export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode
   }
   if (!confirmed) {
     // The hold lapsed while the card was being charged.
-    await giveBack();
-    throw new HttpError(409, 'The hold ran out before the payment finished. You have not been charged — try again.', 'hold_expired');
+    throw new HttpError(409, `The hold ran out before the payment finished. ${await giveBack()} — try again.`, 'hold_expired');
   }
 }
 
