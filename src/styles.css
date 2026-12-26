@@ -3698,10 +3698,15 @@ a.hostline:hover strong {
     bottom: 84px;
   }
 
+  /* The map credit gets the strip along the bottom edge to itself: the List button sits just above it. */
+  .explore__map .leaflet-container .leaflet-control-attribution {
+    margin: 0 8px 3px 0;
+  }
+
   .viewtoggle {
     position: fixed;
     left: 50%;
-    bottom: calc(var(--tab-h) + 18px);
+    bottom: calc(var(--tab-h) + 26px);
     z-index: 20;
     display: inline-flex;
     align-items: center;
