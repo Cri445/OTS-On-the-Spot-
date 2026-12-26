@@ -290,11 +290,11 @@ export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode
     // A hold that has run out no longer keeps the spots, even if nobody has tidied it away yet.
     if (fresh.status !== 'holding' || (fresh.hold_expires_at ?? '') <= nowIso(ctx)) return false;
     // The spots held now need not be the ones this payment was started for: the leader can let them go and
-    // lock in again while the card is being charged, and a friend can join in between. The payment covers
-    // the people it was worked out for, with one payment for all of them, and nobody else.
+    // lock in again while the card is being charged, and a friend can join in between. The payment was
+    // worked out as one payment for so many people, and it buys that many tickets and not one more.
     const going = membersOf(ctx, g.id);
-    const sameGroup = fresh.pay_mode === 'leader' && going.length === members.length && going.every((m, i) => m.id === members[i].id);
-    if (!sameGroup || !stillAsCharged(ctx, a)) return false;
+    const forThisPayment = fresh.pay_mode === 'leader' && going.length === members.length;
+    if (!forThisPayment || !stillAsCharged(ctx, a)) return false;
     const paymentId = ctx.db.run(
       `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, group_id, created_at)
        VALUES (?, 'group_total', ?, 'captured', ?, ?, ?, ?, ?)`,

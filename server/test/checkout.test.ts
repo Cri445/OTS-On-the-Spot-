@@ -973,37 +973,46 @@ scenario('groups: a payment that comes back while the host is cancelling buys no
 
 scenario('checkout: money for a lost spot that cannot be sent back at once is owed, and sent back by the housekeeping', async (t) => {
   const { host, id } = await hostActivity(t);
-  const guest = await t.person('Gus');
+  const guests = [await t.person('Gus'), await t.person('Ida')];
   const owed = () => t.ctx.db.all<{ user_id: number; amount_cents: number }>(`SELECT user_id, amount_cents FROM payments WHERE status = 'refund_owed'`).map((row) => ({ ...row }));
 
-  const charge = pauseNext(t, 'authorize');
-  const joining = guest.post(`/activities/${id}/join`, PAY);
-  await charge.reached;
+  // Both are paying when the host cancels.
+  const charges: ReturnType<typeof pauseNext>[] = [];
+  const joining: ReturnType<Client['post']>[] = [];
+  for (const guest of guests) {
+    const charge = pauseNext(t, 'authorize');
+    joining.push(guest.post(`/activities/${id}/join`, PAY));
+    await charge.reached;
+    charges.push(charge);
+  }
   assert.equal((await host.post(`/activities/${id}/cancel`)).status, 200);
   // The processor takes the money and then stops answering.
-  failRefunds(t, 1);
-  charge.carryOn();
+  failRefunds(t, 2);
+  for (const charge of charges) charge.carryOn();
   await quietly(async () => {
-    const res = await joining;
-    assert.equal(res.status, 409, JSON.stringify(res.body));
-    assert.equal(res.body.error.code, 'spot_lost');
-    assert.match(res.body.error.message, /on its way back/, 'nobody is told they were not charged while the money is still with us');
+    for (const res of await Promise.all(joining)) {
+      assert.equal(res.status, 409, JSON.stringify(res.body));
+      assert.equal(res.body.error.code, 'spot_lost');
+      assert.match(res.body.error.message, /on its way back/, 'nobody is told they were not charged while the money is still with us');
+    }
   });
   assert.equal(refundedCents(t), 0);
-  assert.deepEqual(owed(), [{ user_id: guest.id, amount_cents: 1000 }], 'it is on record');
+  assert.deepEqual(owed(), guests.map((guest) => ({ user_id: guest.id, amount_cents: 1000 })), 'it is on record');
 
-  // The housekeeping tries again. The processor is slow to answer, and the next round starts before it has.
+  // The housekeeping tries again. The processor is slow to answer the first one, and the next round starts before it has.
   const refund = pauseNext(t, 'refund');
   const round = retryOwedRefunds(t.ctx);
   await refund.reached;
+  await quietly(async () => {
+    await retryOwedRefunds(t.ctx);
+    assert.equal(refundedCents(t), 1000, 'the second round sends the other one and leaves the first to the first round');
+    refund.carryOn();
+    await round;
+  });
+  assert.equal(refundedCents(t), 2000);
+  assert.deepEqual(owed(), [], 'and the first round does not send the other one again');
   await retryOwedRefunds(t.ctx);
-  assert.equal(refundedCents(t), 0, 'the second round leaves it to the first');
-  refund.carryOn();
-  await round;
-  assert.equal(refundedCents(t), 1000);
-  assert.deepEqual(owed(), []);
-  await retryOwedRefunds(t.ctx);
-  assert.equal(refundedCents(t), 1000, 'nothing is sent back twice');
+  assert.equal(refundedCents(t), 2000, 'nothing is sent back twice');
 });
 
 scenario('groups: the same goes for a leader whose payment outlasted the hold', async (t) => {
