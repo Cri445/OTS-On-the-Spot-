@@ -59,6 +59,8 @@ body {
   color: var(--ink);
   font: 400 15px/1.5 var(--font-body);
   -webkit-font-smoothing: antialiased;
+  /* Titles, addresses, names and bios are typed by people: a word longer than the screen breaks instead of widening the page. */
+  overflow-wrap: anywhere;
 }
 
 body.no-scroll {
@@ -1267,6 +1269,8 @@ textarea.input {
 
 .modal__body {
   display: grid;
+  /* A column that may shrink: without it one long line (an activity's title in the order) makes the whole sheet wider than a phone. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   padding: 8px 22px 22px;
   overflow-y: auto;
@@ -1282,6 +1286,7 @@ textarea.input {
 
 .order {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 14px 16px;
   border-radius: var(--radius-sm);
@@ -1852,6 +1857,38 @@ textarea.input {
   transform: translate(-50%, -50%);
 }
 
+/* The pin's anchor has no size of its own, so the focus ring goes around the dot. */
+.pin-anchor:focus-visible {
+  outline: none;
+}
+
+.pin-anchor:focus-visible .pin-dot {
+  outline: 3px solid var(--info);
+  outline-offset: 8px;
+}
+
+/* Reached with the keyboard, the picker says which keys work. A mouse click doesn't bring this up. */
+.map-canvas--picker:focus-visible::after,
+.map-canvas--picker:has(.pin-anchor:focus-visible)::after {
+  content: 'Arrow keys move the map. Enter drops the pin in the middle.';
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  z-index: 1000;
+  width: fit-content;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: var(--ink);
+  color: #fff;
+  font: 600 13px/1.35 var(--font-display);
+  pointer-events: none;
+}
+
+.map-canvas--picker:has(.pin-anchor:focus-visible)::after {
+  content: 'Arrow keys nudge the pin.';
+}
+
 /* ---------- Pages ---------- */
 
 .page {
@@ -2303,13 +2340,16 @@ textarea.input {
   align-items: start;
 }
 
+/* Columns that may shrink: otherwise the widest row (the address search) sets the width of every card, wider than a phone. */
 .hostform__main {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
 
 .hostform__main .card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
 
@@ -2445,6 +2485,15 @@ textarea.input {
 
 .placesearch {
   position: relative;
+}
+
+/* On a phone the two buttons move below the search field rather than squeezing it. */
+.placesearch .searchrow {
+  flex-wrap: wrap;
+}
+
+.placesearch .search {
+  flex: 1 1 260px;
 }
 
 .places {

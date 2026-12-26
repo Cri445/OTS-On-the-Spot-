@@ -44,6 +44,17 @@ export function setTransport(next: Transport): void {
   transport = next;
 }
 
+let authLost: (() => void) | null = null;
+
+/**
+ * Be told when the server answers that nobody is logged in to a call that needs
+ * an account: the session ran out, or was ended somewhere else. A wrong
+ * password at login is a different answer and does not count.
+ */
+export function onAuthLost(listener: (() => void) | null): void {
+  authLost = listener;
+}
+
 async function send<T>(request: ApiRequest): Promise<T> {
   let res: ApiResponse;
   try {
@@ -53,6 +64,7 @@ async function send<T>(request: ApiRequest): Promise<T> {
   }
   if (res.status < 200 || res.status > 299) {
     const error = (res.body as { error?: { message?: string; code?: string } } | null)?.error;
+    if (res.status === 401 && error?.code === 'auth_required') authLost?.();
     throw new ApiError(res.status, error?.message ?? 'Something went wrong. Please try again.', error?.code ?? 'error');
   }
   return res.body as T;
