@@ -47,6 +47,8 @@ const LOOKED_UP = { display_name: '7 Geocoder Lane, Stubtown', address: { house_
 // The longest title the form takes, without a single place to break it.
 const LONG_TITLE = 'Supercalifragilisticexpialidocious'.repeat(3).slice(0, 80);
 const LONG_LINK = 'https://www.instagram.com/maximilian.hohenzollern.official.family.account';
+// What the server answers to a payment when the host has changed the price or the guest rules since the page was loaded.
+const TERMS_CHANGED = { status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'terms_changed', message: 'The host changed the price or the guest rules. Have another look before you pay.' } }) };
 // Far from every sample city: the middle of the South Pacific.
 const NOWHERE = { latitude: -40, longitude: -140 };
 
@@ -101,6 +103,8 @@ async function openWindow(browser, size, label, { realServer = false, ...more } 
 const pins = (page) => page.locator('.explore__map .leaflet-marker-icon');
 const toastSaying = (page, text) => page.locator('.toast', { hasText: text });
 const hasFocus = (locator) => locator.evaluate((el) => el === document.activeElement);
+/** What the map on the host form says about its keys just now: the text of its hint, or "none". */
+const keyHint = (map) => map.evaluate((el) => getComputedStyle(el, '::after').content);
 
 /** How many pixels the page is wider than the screen. */
 const sideways = (page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -161,12 +165,32 @@ function visitor(page, size, origin, hashRouter) {
   const go = (appPath) => (hashRouter ? page.evaluate((to) => void (window.location.hash = to), appPath) : page.goto(new URL(appPath.replace(/^\//, ''), origin).href));
   const here = () => (hashRouter ? new URL(page.url()).hash.slice(1) : new URL(page.url()).pathname + new URL(page.url()).search);
 
+  /**
+   * Wait until the map has stopped moving and the list beside it has caught up. Going to another place is a
+   * short flight, and the list is loaded only after the landing.
+   */
+  async function mapAtRest() {
+    const look = () =>
+      page.evaluate(() => {
+        const map = document.querySelector('.explore__map');
+        const moving = [...(map?.querySelectorAll('.leaflet-map-pane, .leaflet-proxy') ?? [])].map((el) => el.style.transform).join(' ');
+        return `${moving} | ${map?.querySelectorAll('.leaflet-marker-icon').length} | ${document.querySelector('.listhead h1')?.textContent}`;
+      });
+    let last = await look();
+    for (let quiet = 0, tries = 0; quiet < 3 && tries < 100; tries++) {
+      await page.waitForTimeout(200);
+      const now = await look();
+      quiet = now === last ? quiet + 1 : 0;
+      last = now;
+    }
+  }
+
   /** The map over the home city, with what is there loaded. An earlier check may have left it anywhere. */
   async function openMap() {
     await go('/');
     await page.locator('.citypick select').selectOption({ index: 1 });
     await page.locator('.explore__list .acard').first().waitFor({ state: 'attached', timeout: 30_000 });
-    await page.waitForTimeout(600);
+    await mapAtRest();
   }
 
   /** The map with its list of activities showing. On a phone the list is behind a button. */
@@ -220,7 +244,7 @@ function visitor(page, size, origin, hashRouter) {
   /** The main menu: across the top on a desktop, along the bottom on a phone. */
   const menu = (name) => (phone ? page.locator('.tabbar').getByRole('link', { name }) : page.locator('.topnav').getByRole('link', { name, exact: true }));
 
-  return { phone, go, here, openMap, openList, openSample, become, fillHostForm, host, menu };
+  return { phone, go, here, mapAtRest, openMap, openList, openSample, become, fillHostForm, host, menu };
 }
 
 // ---- The static demo, once per screen size ---------------------------------
@@ -278,6 +302,7 @@ async function demoVisit(browser, size) {
     await page.keyboard.press('Enter');
     await map.locator('.pin-dot').waitFor();
     check((await map.locator('.pin-dot').count()) === 1, 'Enter on the map should drop exactly one pin');
+    check(/Enter drops the pin/.test(await keyHint(map)), `reached with the keyboard, the map should say which keys place the pin; it says ${await keyHint(map)}`);
     const pin = map.locator('.pin-anchor');
     await pin.focus();
     const before = await map.locator('.pin-dot').boundingBox();
@@ -307,6 +332,18 @@ async function demoVisit(browser, size) {
 
   await step('filters: the sheet promises the number of activities the list then shows', page, async () => {
     await v.openMap();
+    // Move the map so that the city is cut by its edge: part of what is loaded is then out of sight, and the
+    // number in view differs from the number loaded. Only then can the sheet be caught counting the wrong one.
+    if (v.phone && (await page.locator('.explore').getAttribute('data-view')) === 'list') await page.locator('.viewtoggle').click();
+    const area = await page.locator('.explore__map .map-canvas').boundingBox();
+    const from = { x: area.x + area.width * 0.75, y: area.y + area.height / 2 };
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x - area.width * 0.5, from.y, { steps: 12 });
+    // A pause before letting go, so the map stops where it was put instead of gliding on.
+    await page.waitForTimeout(200);
+    await page.mouse.up();
+    await v.mapAtRest();
     await page.getByRole('button', { name: /^Filters/ }).click();
     const sheet = page.getByRole('dialog', { name: 'Filters' });
     await sheet.getByRole('button', { name: 'Next 7 days' }).click();
@@ -315,7 +352,11 @@ async function demoVisit(browser, size) {
     await sheet.getByRole('button', { name: /^Show / }).click();
     await sheet.waitFor({ state: 'detached' });
     const shown = Number(/(\d+) activit/.exec(await page.locator('.listhead h1').textContent())?.[1]);
+    const loaded = await pins(page).count();
     check(promised === shown && shown > 0, `the sheet said "Show ${promised}" and the list then showed ${shown}`);
+    check(loaded > shown, `this check needs activities just outside the view to tell the two numbers apart, but ${loaded} are loaded and ${shown} are in view`);
+    // On a phone "Clear filters" is in the list, behind the map.
+    if (v.phone) await page.locator('.viewtoggle').click();
     await page.getByRole('button', { name: 'Clear filters' }).first().click();
   });
 
@@ -458,6 +499,26 @@ async function demoVisit(browser, size) {
     await keepsTheKeyboard(page, dialog, cancel, 'cancel confirmation');
   });
 
+  await step('host form: where guests have joined and the place is fixed, the map does not offer to drop a pin', page, async () => {
+    // Maya's sample activities have guests, so their time and place can no longer be changed.
+    await v.become('Maya');
+    await v.go('/hosting');
+    await page.locator('.hostrow:not(.is-past)', { hasText: /[1-9]\d*\/\d+ going/ }).first().getByRole('link', { name: /^Edit / }).click();
+    await page.getByText('Guests have already joined').waitFor();
+    const map = page.locator('.map-canvas--picker');
+    // Walk to the map with Tab, as a keyboard user would.
+    await page.getByLabel(/^Description/).focus();
+    for (let i = 0; i < 80 && !(await hasFocus(map)); i++) await page.keyboard.press('Tab');
+    check(await hasFocus(map), 'Tab never reached the map');
+    check((await keyHint(map)) === 'none', `the place is fixed, yet the map says ${await keyHint(map)}`);
+    await page.waitForTimeout(300);
+    const pin = await map.locator('.pin-dot').boundingBox();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(200);
+    const still = await map.locator('.pin-dot').boundingBox();
+    check(Math.abs(still.x - pin.x) + Math.abs(still.y - pin.y) < 1, 'Enter moved the pin of an activity whose place is fixed');
+  });
+
   // ---- As a guest who has not verified her ID ----
 
   await step('long words: the payment sheet of a guest fits the screen', page, async () => {
@@ -489,6 +550,22 @@ async function demoVisit(browser, size) {
     check((await invite.getByLabel('Invite link').inputValue()).includes('#/g/'), 'the invite link should still be shown, to open in another tab');
     const fine = await page.locator('.lobby__action .fineprint').textContent();
     check(/Everyone in the group gets a spot, or nobody does/.test(fine) && !/All 1 of you/.test(fine), `a group of one reads "${fine}"`);
+  });
+
+  await step('group lobby: the invite link is said to be copied only when it was', page, async () => {
+    const copy = page.locator('.invite').getByRole('button', { name: 'Copy' });
+    await copy.waitFor();
+    // A browser that refuses the clipboard: nothing was copied, so nothing may say so.
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.reject(new Error('refused')) } }));
+    await copy.click();
+    await toastSaying(page, "Couldn't copy the link").waitFor();
+    check((await toastSaying(page, 'Invite link copied.').count()) === 0, '"Invite link copied." was announced although nothing was copied');
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text) => Promise.resolve(void (window.copied = text)) } }));
+    await copy.click();
+    await toastSaying(page, 'Invite link copied.').waitFor();
+    check((await page.evaluate(() => window.copied)) === (await page.locator('.invite').getByLabel('Invite link').inputValue()), 'what was copied is not the invite link on screen');
+    // Give the browser its own clipboard back for the checks that follow.
+    await page.evaluate(() => void delete navigator.clipboard);
   });
 
   await step('group lobby: a wrong link shows an error with a way out, and "Try again" does not reload the page', page, async () => {
@@ -684,7 +761,7 @@ async function serverVisit(browser) {
     await page.route(`**/api/activities/${activityId}/join`, async (route) => {
       sent = route.request().postDataJSON();
       // As the server answers when the host changed the terms meanwhile. Nothing is charged.
-      await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'terms_changed', message: 'The host changed the price or the guest rules. Have another look before you pay.' } }) });
+      await route.fulfill(TERMS_CHANGED);
     });
     const reads = watch(api(new RegExp(`/activities/${activityId}$`)));
     await page.getByRole('button', { name: /^Join · / }).click();
@@ -741,6 +818,73 @@ async function serverVisit(browser) {
     await page.locator('.joinbox').waitFor();
   });
 
+  await step('server: paying for the whole group says the terms too, and one "too many requests" does not end the waiting', page, async () => {
+    check(activityId, 'needs the activity opened earlier');
+    const shown = (await (await context.request.get(new URL(`api/activities/${activityId}`, serverUrl).href)).json()).activity;
+    await v.go(`/a/${activityId}`);
+    await page.getByRole('button', { name: /Party up with friends/ }).click();
+    await page.locator('.invite').waitFor();
+    const code = v.here().split('/').pop();
+    await page.getByRole('button', { name: 'Add sample friends' }).click();
+    await page.locator('.members li').nth(2).waitFor();
+
+    // One refresh is answered "too many requests". The group is still there, so the lobby has to go on asking.
+    let refused = false;
+    let askedAgain = 0;
+    await page.route(`**/api/groups/${code}`, async (route) => {
+      if (route.request().method() !== 'GET') return route.continue();
+      if (refused) {
+        askedAgain++;
+        return route.continue();
+      }
+      refused = true;
+      await route.fulfill({ status: 429, contentType: 'application/json', body: JSON.stringify({ error: { code: 'rate_limited', message: 'Too many requests. Give it a minute and try again.' } }) });
+    });
+    for (let i = 0; i < 90 && askedAgain === 0; i++) await page.waitForTimeout(100);
+    await page.unroute(`**/api/groups/${code}`);
+    check(refused && askedAgain > 0, 'after one "too many requests" the lobby stopped asking how the group is doing');
+
+    let sent = null;
+    await page.route(`**/api/groups/${code}/lock`, async (route) => {
+      sent = route.request().postDataJSON();
+      // As the server answers when the host changed the terms meanwhile. Nothing is charged.
+      await route.fulfill(TERMS_CHANGED);
+    });
+    await page.getByRole('button', { name: /I'll pay for everyone/ }).click();
+    const sheet = page.getByRole('dialog', { name: 'Pay for the group' });
+    await sheet.getByRole('button', { name: /^Pay / }).click();
+    await toastSaying(page, 'The host changed the price or the guest rules.').waitFor();
+    await sheet.waitFor({ state: 'detached' });
+    await page.unroute(`**/api/groups/${code}/lock`);
+    check(sent && sent.payMode === 'leader' && sent.expected, `paying for everyone carries no "expected" terms: ${JSON.stringify(sent)}`);
+    // The price sent is the price for one person, whoever pays for how many.
+    check(sent.expected.priceCents === shown.priceCents && sent.expected.security === shown.security && sent.expected.minAge === shown.minAge, `the terms sent ${JSON.stringify(sent.expected)} are not the ones of the activity ${JSON.stringify({ priceCents: shown.priceCents, security: shown.security, minAge: shown.minAge })}`);
+    // Leave things as they were found.
+    await page.getByRole('button', { name: 'Dissolve the group' }).click();
+    await page.locator('.joinbox').waitFor();
+  });
+
+  await step('server: sharing an activity owns up when the link could be neither shared nor copied', page, async () => {
+    check(activityId, 'needs the activity opened earlier');
+    await v.go(`/a/${activityId}`);
+    const share = page.locator('.pagebar').getByRole('button', { name: 'Share' });
+    await share.waitFor();
+    // A browser that has a share sheet but may not open it here, and refuses the clipboard as well.
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'share', { configurable: true, value: () => Promise.reject(new DOMException('not allowed here', 'NotAllowedError')) });
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.reject(new Error('refused')) } });
+    });
+    await share.click();
+    await toastSaying(page, "Couldn't share or copy the link").waitFor();
+    check((await toastSaying(page, 'Link copied.').count()) === 0, '"Link copied." was announced although nothing was copied');
+    // With a clipboard that works the link is copied instead, and only then is that said.
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text) => Promise.resolve(void (window.copied = text)) } }));
+    await share.click();
+    await toastSaying(page, 'Link copied.').waitFor();
+    const copied = await page.evaluate(() => window.copied);
+    check(String(copied).endsWith(`/a/${activityId}`), `what was copied is not the address of the activity: ${copied}`);
+  });
+
   await step('server: a wrong group link is asked for once, not for ever', page, async () => {
     const asked = watch(api(/\/groups\/NOPE1234$/));
     await v.go('/g/NOPE1234');
@@ -768,13 +912,65 @@ async function serverVisit(browser) {
     await setup.waitFor({ state: 'detached' });
   });
 
+  let hostedPath = '';
   await step('server: hosting sends how far the local clock is from UTC at the start', page, async () => {
     const posts = watch((url) => url.pathname === '/api/activities');
     const before = posts.length;
-    await v.host({ title: `Offset check ${stamp}` });
+    hostedPath = await v.host({ title: `Offset check ${stamp}` });
     const sent = posts.slice(before).find((r) => r.method === 'POST')?.body;
     check(sent, 'no activity was sent');
     check(sent.utcOffsetMinutes === 330, `utcOffsetMinutes should be 330 for a browser in India, got ${sent.utcOffsetMinutes}`);
+  });
+
+  await step('server: an edit that leaves the time alone sends the start and the end back exactly as they came', page, async () => {
+    // Listed by other means than the form, with a start that is not on a full minute. The form knows minutes only.
+    const start = Math.floor(Date.now() / 60_000) * 60_000 + 3 * 3_600_000 + 31_500;
+    const listing = {
+      title: `Kept as it came ${stamp}`, description: '', category: 'music', vibe: 'calm', tags: [], lat: 40.7359, lng: -73.9911, address: '1 Check Square', hideExact: false,
+      startsAt: new Date(start).toISOString(), endsAt: new Date(start + 5_400_000).toISOString(), capacity: 8, priceCents: 0, security: 'open', minAge: null, photos: [], featured: false, paymentMethod: 'demo_card_ok',
+    };
+    const made = await page.evaluate(async (body) => {
+      const res = await fetch('/api/activities', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      return { status: res.status, body: await res.json() };
+    }, listing);
+    check(made.status === 201, `could not list an activity to edit: ${made.status} ${JSON.stringify(made.body)}`);
+    const stored = (await (await context.request.get(new URL(`api/activities/${made.body.id}`, serverUrl).href)).json()).activity;
+    check(new Date(stored.startsAt).getSeconds() === 31, `this check needs a start that is not on a full minute, the server keeps ${stored.startsAt}`);
+    const edits = watch(api(new RegExp(`/activities/${made.body.id}$`)));
+    await v.go(`/a/${made.body.id}/edit`);
+    await page.getByLabel(/^Description/).fill('Bring a friend.');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await toastSaying(page, 'Changes saved.').waitFor();
+    const sent = edits.find((r) => r.method === 'PATCH')?.body;
+    check(sent && sent.startsAt === stored.startsAt && sent.endsAt === stored.endsAt, `the edit sent ${sent && sent.startsAt} to ${sent && sent.endsAt}, the activity runs from ${stored.startsAt} to ${stored.endsAt}`);
+  });
+
+  await step('server: somebody watching a group from outside is not told "You\'re all in" when it gets in', page, async () => {
+    check(hostedPath, 'needs the activity hosted earlier');
+    // Maya, in a browser of her own, starts a group for Demo's activity and brings sample friends.
+    const second = await openWindow(browser, size, 'server, second visitor', { realServer: true });
+    try {
+      const other = second.page;
+      await other.goto(new URL('login?nointro', serverUrl).href);
+      await other.evaluate(() => fetch('/api/demo/login-as', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ persona: 'host' }) }).then((res) => res.json()));
+      await other.goto(new URL(hostedPath.replace(/^\//, ''), serverUrl).href);
+      await other.getByRole('button', { name: /Party up with friends/ }).click();
+      await other.locator('.invite').waitFor();
+      const lobbyPath = new URL(other.url()).pathname;
+      await other.getByRole('button', { name: 'Add sample friends' }).click();
+      await other.locator('.members li').nth(2).waitFor();
+      // Demo is not in the group and looks on while it gets in.
+      await v.go(lobbyPath);
+      await page.getByRole('heading', { name: /invited you/ }).waitFor();
+      await other.getByRole('button', { name: /I'll pay for everyone/ }).click();
+      await other.getByRole('dialog', { name: 'Pay for the group' }).getByRole('button', { name: /^Pay / }).click();
+      await other.getByRole('heading', { name: "You're all in" }).waitFor();
+      await page.getByRole('heading', { name: 'This group is complete' }).waitFor();
+      await page.waitForTimeout(400);
+      check((await page.getByText("You're all in").count()) === 0, 'somebody without a ticket is told "You\'re all in"');
+    } finally {
+      await second.context.close();
+    }
   });
 
   await step('server: a session ended elsewhere leads to the login screen and back', page, async () => {

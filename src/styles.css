@@ -1876,8 +1876,8 @@ textarea.input {
 }
 
 /* Reached with the keyboard, the picker says which keys work. A mouse click doesn't bring this up. */
-.map-canvas--picker:focus-visible::after,
-.map-canvas--picker:has(.pin-anchor:focus-visible)::after {
+.map-canvas--picker.is-pickable:focus-visible::after,
+.map-canvas--picker.is-pickable:has(.pin-anchor:focus-visible)::after {
   content: 'Arrow keys move the map. Enter drops the pin in the middle.';
   position: absolute;
   top: 10px;
@@ -1893,7 +1893,7 @@ textarea.input {
   pointer-events: none;
 }
 
-.map-canvas--picker:has(.pin-anchor:focus-visible)::after {
+.map-canvas--picker.is-pickable:has(.pin-anchor:focus-visible)::after {
   content: 'Arrow keys nudge the pin.';
 }
 

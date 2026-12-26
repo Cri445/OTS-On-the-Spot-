@@ -47,8 +47,9 @@ export function GroupLobby() {
       }
     } catch (err) {
       if (live() && asked === version.current) setError(errorMessage(err));
-      // A link that is wrong stays wrong; only a hiccup on the way is worth another try.
-      if (err instanceof ApiError && err.status >= 400 && err.status < 500) return false;
+      // A link that is wrong stays wrong; only a hiccup on the way is worth another try. "Too many requests" is
+      // such a hiccup: the group is still there, and whoever waits for friends to pay must hear when they have.
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 429) return false;
     }
     return true;
   }

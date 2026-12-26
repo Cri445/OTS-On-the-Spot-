@@ -294,10 +294,11 @@ export function PinMap({ pos, approximate, onPick, className }: PinMapProps) {
     if (!m.getBounds().pad(-0.2).contains([pos.lat, pos.lng])) m.setView([pos.lat, pos.lng], Math.max(m.getZoom(), 15));
   }, [pos?.lat, pos?.lng, approximate, editable]);
 
+  // "is-pickable" switches on the hint about the keys, which must not promise a pin where the place can no longer be changed.
   return (
     <div
       ref={el}
-      className={`map-canvas ${className ?? ''}`}
+      className={`map-canvas ${className ?? ''}${editable ? ' is-pickable' : ''}`}
       aria-label={editable ? 'Click the map to place your activity. With a keyboard: move the map with the arrow keys, then press Enter to drop the pin in the middle.' : 'Location'}
     />
   );
