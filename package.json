@@ -4,6 +4,11 @@
   "private": true,
   "type": "module",
   "description": "OTS (On the Spot) — find, host and join activities happening near you.",
+  "homepage": "https://cri445.github.io/OTS-On-the-Spot-/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Cri445/OTS-On-the-Spot-.git"
+  },
   "engines": {
     "node": ">=22.13"
   },

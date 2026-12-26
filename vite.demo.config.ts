@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
 /*
@@ -49,12 +49,38 @@ function dataVersion(): string {
   return hash.digest('hex').slice(0, 12);
 }
 
+/**
+ * Where the built demo will be published, if the build was told (VITE_SITE_URL,
+ * set by the publishing workflow). With it the page carries what chat apps and
+ * social networks need to show a preview of a shared link; they want full
+ * addresses, which a build that may be put anywhere cannot guess.
+ */
+const siteUrl = process.env.VITE_SITE_URL?.replace(/\/?$/, '/');
+
+const linkPreview = (): Plugin => ({
+  name: 'ots-link-preview',
+  transformIndexHtml(html) {
+    if (!siteUrl) return html;
+    const title = /<title>([^<]*)<\/title>/.exec(html)?.[1] ?? 'OTS — On the Spot';
+    const description = /<meta name="description" content="([^"]*)"/.exec(html)?.[1] ?? '';
+    const tags = [
+      ['og:type', 'website'],
+      ['og:title', title],
+      ['og:description', description],
+      ['og:url', siteUrl],
+      ['og:image', `${siteUrl}preview.png`],
+    ].map(([property, content]) => `    <meta property="${property}" content="${content}" />`);
+    tags.push('    <meta name="twitter:card" content="summary_large_image" />');
+    return html.replace('  </head>', `${tags.join('\n')}\n  </head>`);
+  },
+});
+
 export default defineConfig({
   root: at('demo'),
   // Relative asset addresses, so the built folder works under any path.
   base: './',
   publicDir: at('public'),
-  plugins: [react()],
+  plugins: [react(), linkPreview()],
   define: {
     'import.meta.env.VITE_STATIC_DEMO': JSON.stringify('1'),
     'import.meta.env.VITE_DEMO_ROUTER': JSON.stringify(router),
