@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { loadConfig, startupWarnings, type Config } from '../config';
 import { ensureDemoData } from '../demo';
+import { stepAt, totpAt } from '../totp';
 import { startTestApp, type TestApp } from './helpers';
 
 /** Run a test against a fresh server and database. */
@@ -91,3 +92,53 @@ scenario('admin addresses: in demo mode the Demo login is still the admin, and n
   assert.equal((await demo.post('/demo/login-as', { persona: 'you' })).body.user.isAdmin, true);
   assert.equal((await demo.get('/admin/stats')).status, 200);
 });
+
+// ---------------------------------------------------------- two-step login
+
+const pendingSecret = (t: TestApp, userId: number): string | null => t.ctx.db.get<{ totp_pending: string | null }>('SELECT totp_pending FROM users WHERE id = ?', userId)!.totp_pending;
+
+scenario('two-step login: turning it on takes the password, not just being logged in', async (t) => {
+  const ana = await t.person('Ana');
+
+  const without = await ana.post('/me/2fa/setup');
+  assert.deepEqual([without.status, without.body.error.message], [400, 'Enter your password.']);
+  const wrong = await ana.post('/me/2fa/setup', { password: 'not my password' });
+  assert.deepEqual([wrong.status, wrong.body.error.code], [401, 'bad_credentials'], 'never "auth_required": the session itself is fine');
+  assert.equal((await ana.get('/me')).body.user.email, 'ana@example.com', 'still logged in');
+  assert.equal(pendingSecret(t, ana.id), null, 'nothing was prepared');
+  assert.equal((await ana.post('/me/2fa/enable', { code: '123456' })).body.error.code, 'no_setup');
+
+  const right = await ana.post('/me/2fa/setup', { password: 'correct horse' });
+  assert.equal(right.status, 200);
+  assert.equal(pendingSecret(t, ana.id), right.body.secret);
+});
+
+scenario('two-step login: turning it on logs the account out everywhere else', async (t) => {
+  const laptop = await t.person('Ana');
+  const phone = t.anonymous();
+  const elsewhere = t.anonymous();
+  for (const c of [phone, elsewhere]) assert.equal((await c.post('/auth/login', { email: 'ana@example.com', password: 'correct horse' })).status, 200);
+  const bystander = await t.person('Ben');
+
+  const setup = (await phone.post('/me/2fa/setup', { password: 'correct horse' })).body;
+  assert.equal((await laptop.get('/me')).body.user.email, 'ana@example.com', 'nothing ends before it is really on');
+  assert.equal((await phone.post('/me/2fa/enable', { code: totpAt(setup.secret, stepAt(t.ctx.now().getTime())) })).status, 200);
+
+  assert.equal((await phone.get('/me')).body.user.twoFactorEnabled, true, 'the browser that turned it on stays logged in');
+  assert.equal((await laptop.get('/me')).body.user, null);
+  assert.equal((await elsewhere.get('/me')).body.user, null);
+  assert.equal((await bystander.get('/me')).body.user.displayName, 'Ben', "other people's sessions are left alone");
+});
+
+scenario('two-step login: its routes have a tight rate limit of their own', async (t) => {
+  const ana = await t.person('Ana');
+  const answers: number[] = [];
+  for (let i = 0; i < 43; i++) answers.push((await ana.post('/me/2fa/enable', { code: '000000' })).status);
+  assert.deepEqual([answers.filter((s) => s === 409).length, answers.filter((s) => s === 429).length], [40, 3]);
+  const limited = await ana.post('/me/2fa/disable', { password: 'guess' });
+  assert.deepEqual([limited.status, limited.body.error.code], [429, 'rate_limited'], 'guessing the password there is limited too');
+  assert.equal((await ana.post('/me/2fa/setup', { password: 'correct horse' })).status, 429);
+
+  assert.equal((await ana.get('/me/2fa')).status, 200, 'looking at its state is not');
+  assert.equal((await ana.post('/auth/logout')).status, 200, 'and logging in and out has its own budget');
+}, { rateLimit: true });

@@ -147,11 +147,11 @@ scenario('personas: Lia has no verified ID, so ID-only doors stay shut', async (
 
 scenario('personas: none of the shared logins can be locked behind two-step login', async (t) => {
   for (const id of PERSONA_IDS) {
-    const res = await (await as(t, id)).post('/me/2fa/setup');
+    const res = await (await as(t, id)).post('/me/2fa/setup', { password: 'demo1234' });
     assert.equal(res.status, 403, id);
     assert.equal(res.body.error.code, 'demo_account');
   }
-  assert.equal((await (await t.person('Ana')).post('/me/2fa/setup')).status, 200, 'accounts of one\'s own still can');
+  assert.equal((await (await t.person('Ana')).post('/me/2fa/setup', { password: 'correct horse' })).status, 200, 'accounts of one\'s own still can');
 });
 
 scenario("personas: an account someone made under a persona's address stays theirs", async (t) => {
@@ -163,7 +163,7 @@ scenario("personas: an account someone made under a persona's address stays thei
   assert.deepEqual(personas.map((p: any) => p.id), ['you', 'host', 'friend2', 'teen']);
   const res = await t.anonymous().post('/demo/login-as', { persona: 'friend' });
   assert.equal(res.status, 404);
-  assert.equal((await realSam.post('/me/2fa/setup')).status, 200, 'and it can be protected like any other');
+  assert.equal((await realSam.post('/me/2fa/setup', { password: 'my own secret' })).status, 200, 'and it can be protected like any other');
 }, {}, false);
 
 scenario('personas: a database from before they existed is brought up to date, pictures included', async (t) => {

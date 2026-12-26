@@ -100,6 +100,12 @@ function readCookie(req: Request, name: string): string | undefined {
   return undefined;
 }
 
+/** What the session this request came in with is stored under, if it carries one. */
+export function sessionKey(req: Request): string | undefined {
+  const token = readCookie(req, COOKIE);
+  return token ? hashToken(token) : undefined;
+}
+
 /** Attaches req.user when the request carries a valid session cookie. */
 export function sessionMiddleware(ctx: Ctx) {
   return (req: Request, _res: Response, next: NextFunction): void => {

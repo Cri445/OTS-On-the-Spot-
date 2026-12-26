@@ -2,7 +2,7 @@ import express, { Router, type Request } from 'express';
 import { z } from 'zod';
 import { CATEGORY_IDS, TAG_IDS, VIBE_IDS } from '../shared/catalog';
 import { createActivity, listActivities, updateActivity, type ActivityFilters } from './activities';
-import { endSession, hashPassword, isAdmin, loadUser, pickAvatarColor, requireUser, sameSecret, startSession, toMe, verifyPassword, type UserRow } from './auth';
+import { endSession, hashPassword, isAdmin, loadUser, pickAvatarColor, requireUser, sameSecret, sessionKey, startSession, toMe, verifyPassword, type UserRow } from './auth';
 import { cancelTicket, joinSolo, listMyTickets } from './booking';
 import { publicConfig } from './config';
 import { addDemoFriends, addSampleGuests, DEMO_PERSONA_IDS, demoPersonaUser, listDemoPersonas, populateAround, requireDemoMode, settleDemoShares } from './demo';
@@ -148,14 +148,16 @@ export function buildRouter(ctx: Ctx): Router {
 
   // ---- Two-step login ----------------------------------------------------
 
-  r.post('/me/2fa/setup', (req, res) => {
-    res.json(beginSetup(ctx, requireUser(req)));
+  r.post('/me/2fa/setup', async (req, res) => {
+    const user = requireUser(req);
+    const input = parse(z.object({ password: z.string('Enter your password.').max(200) }), req.body ?? {});
+    res.json(await beginSetup(ctx, user, input.password));
   });
 
   r.post('/me/2fa/enable', (req, res) => {
     const user = requireUser(req);
     const input = parse(z.object({ code: z.string().min(6, 'Enter the 6-digit code.').max(12) }), req.body);
-    const recoveryCodes = finishSetup(ctx, user, input.code);
+    const recoveryCodes = finishSetup(ctx, user, input.code, sessionKey(req));
     res.json({ recoveryCodes, user: toMe(ctx, loadUser(ctx, user.id)) });
   });
 

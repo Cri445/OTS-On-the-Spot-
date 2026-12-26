@@ -62,6 +62,12 @@ export function createApp(ctx: Ctx, opts: { staticDir?: string } = {}) {
       next(new HttpError(429, 'Too many requests. Give it a minute and try again.', 'rate_limited'));
     api.use(rateLimit({ windowMs: 5 * 60_000, limit: 1500, standardHeaders: 'draft-8', legacyHeaders: false, handler: limited }));
     api.use('/auth', rateLimit({ windowMs: 15 * 60_000, limit: 40, standardHeaders: 'draft-8', legacyHeaders: false, handler: limited }));
+    // Switching two-step login on or off takes a password or a code, so it gets a budget as tight as logging in does,
+    // and one of its own. Looking up whether it is on is no guess at anything, and stays free.
+    api.use(
+      '/me/2fa',
+      rateLimit({ windowMs: 15 * 60_000, limit: 40, standardHeaders: 'draft-8', legacyHeaders: false, handler: limited, skip: (req) => req.method === 'GET' }),
+    );
   }
 
   api.use(sessionMiddleware(ctx));

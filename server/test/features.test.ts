@@ -205,7 +205,7 @@ test('two-step login: codes match the published RFC 6238 test vectors', () => {
 });
 
 async function turnOn(t: TestApp, c: Client): Promise<{ secret: string; codes: string[] }> {
-  const setup = (await c.post('/me/2fa/setup')).body;
+  const setup = (await c.post('/me/2fa/setup', { password: 'correct horse' })).body;
   const res = await c.post('/me/2fa/enable', { code: totpAt(setup.secret, stepAt(t.ctx.now().getTime())) });
   assert.equal(res.status, 200, JSON.stringify(res.body));
   return { secret: setup.secret, codes: res.body.recoveryCodes };
@@ -215,7 +215,7 @@ const login = (c: Client) => c.post('/auth/login', { email: 'ana@example.com', p
 
 scenario('two-step login: once it is on, the password alone no longer gets you in', async (t) => {
   const ana = await t.person('Ana');
-  const setup = (await ana.post('/me/2fa/setup')).body;
+  const setup = (await ana.post('/me/2fa/setup', { password: 'correct horse' })).body;
   assert.match(setup.uri, /^otpauth:\/\/totp\/OTS%3Aana%40example\.com\?secret=[A-Z2-7]{32}&issuer=OTS/);
   assert.equal((await ana.post('/me/2fa/enable', { code: '000000' })).status, 400);
   assert.equal((await ana.get('/me')).body.user.twoFactorEnabled, false);
@@ -224,7 +224,7 @@ scenario('two-step login: once it is on, the password alone no longer gets you i
   const enabled = await ana.post('/me/2fa/enable', { code: setupCode });
   assert.equal(enabled.body.recoveryCodes.length, 8);
   assert.equal(enabled.body.user.twoFactorEnabled, true);
-  assert.equal((await ana.post('/me/2fa/setup')).status, 409);
+  assert.equal((await ana.post('/me/2fa/setup', { password: 'correct horse' })).status, 409);
 
   await ana.post('/auth/logout');
   const first = await login(ana);
@@ -292,7 +292,7 @@ scenario('two-step login: turning it off needs the password', async (t) => {
   assert.equal((await t.anonymous().post('/me/2fa/setup')).status, 401);
   const demo = t.anonymous();
   await demo.post('/auth/register', { email: 'demo@ots.app', password: 'demo1234', displayName: 'Demo', ageConfirmed: true, adminSetupCode: 'first-run' });
-  assert.equal((await demo.post('/me/2fa/setup')).status, 403, 'the shared demo login stays open to everyone');
+  assert.equal((await demo.post('/me/2fa/setup', { password: 'demo1234' })).status, 403, 'the shared demo login stays open to everyone');
 }, { adminSetupCode: 'first-run' });
 
 // --------------------------------------------------------- public profile
