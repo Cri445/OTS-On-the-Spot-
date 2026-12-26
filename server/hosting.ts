@@ -186,8 +186,12 @@ export function requestPayout(ctx: Ctx, user: UserRow): number {
   });
 }
 
-// Sample activities created for demo mode are left out of the platform's figures.
-const REAL_HOSTS = 'JOIN activities a ON a.id = t.activity_id JOIN users h ON h.id = a.host_id WHERE h.is_demo = 0';
+// Which tickets the platform's figures count: every one that was sold. The guests a sample activity is put on the
+// map with were never sold a ticket (no payment, no commission), so they are the one thing left out. A ticket for a
+// sample activity that somebody bought since counts like any other: its commission is in the ledger, and the sales
+// figure shown next to the commission has to agree with it.
+const SOLD = `JOIN activities a ON a.id = t.activity_id JOIN users h ON h.id = a.host_id JOIN users b ON b.id = t.user_id
+  WHERE NOT (h.is_demo = 1 AND b.is_demo = 1 AND t.group_id IS NULL)`;
 
 /** What the platform itself has made: listing fees plus its cut of every ticket. */
 export function getAdminStats(ctx: Ctx): AdminStats {
@@ -195,13 +199,13 @@ export function getAdminStats(ctx: Ctx): AdminStats {
   return {
     listingFeesCents: n(`SELECT COALESCE(SUM(amount_cents), 0) AS n FROM ledger WHERE user_id IS NULL AND kind = 'listing_fee'`),
     commissionCents: n(`SELECT COALESCE(SUM(amount_cents), 0) AS n FROM ledger WHERE user_id IS NULL AND kind IN ('commission', 'commission_reversal')`),
-    ticketVolumeCents: n(`SELECT COALESCE(SUM(t.price_cents), 0) AS n FROM tickets t ${REAL_HOSTS} AND t.status = 'active'`),
+    ticketVolumeCents: n(`SELECT COALESCE(SUM(t.price_cents), 0) AS n FROM tickets t ${SOLD} AND t.status = 'active'`),
     payoutsCents: -n(`SELECT COALESCE(SUM(amount_cents), 0) AS n FROM ledger WHERE kind = 'payout'`),
     users: n('SELECT COUNT(*) AS n FROM users WHERE is_demo = 0'),
     verifiedUsers: n('SELECT COUNT(*) AS n FROM users WHERE is_demo = 0 AND id_verified_at IS NOT NULL'),
     activities: n('SELECT COUNT(*) AS n FROM activities a JOIN users h ON h.id = a.host_id WHERE h.is_demo = 0'),
     upcomingActivities: n(`SELECT COUNT(*) AS n FROM activities a JOIN users h ON h.id = a.host_id WHERE h.is_demo = 0 AND a.status = 'active' AND a.ends_at > ?`, nowIso(ctx)),
-    ticketsSold: n(`SELECT COUNT(*) AS n FROM tickets t ${REAL_HOSTS} AND t.status = 'active'`),
+    ticketsSold: n(`SELECT COUNT(*) AS n FROM tickets t ${SOLD} AND t.status = 'active'`),
     recent: ctx.db.all<LedgerRow>('SELECT * FROM ledger WHERE user_id IS NULL ORDER BY id DESC LIMIT 30').map(toEntry),
   };
 }

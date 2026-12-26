@@ -532,3 +532,48 @@ test('demo mode off: listing the Demo login as an admin is ignored, with a warni
   assert.deepEqual(loadConfig({}).adminEmails, ['demo@ots.app']);
   assert.deepEqual(loadConfig({ ADMIN_EMAILS: 'demo@ots.app' }).adminEmails, ['demo@ots.app']);
 });
+
+// ------------------------------------------------------ the revenue figures
+
+scenario('revenue page: ticket sales and tickets sold follow the same rule as the commission next to them', async (t) => {
+  await ensureDemoData(t.ctx);
+  const me = await as(t, 'you');
+  const stats = async () => (await me.get('/admin/stats')).body.stats;
+  const agrees = (s: any) => assert.equal(s.commissionCents, s.ticketVolumeCents * 0.05, `commission ${s.commissionCents} on sales of ${s.ticketVolumeCents}`);
+  const start = await stats();
+  agrees(start);
+  // What a fresh demo shows: Maya's three activities and the sample guests on her door lists.
+  const mayas = t.ctx.db.get<{ n: number; cents: number }>(
+    `SELECT COUNT(*) AS n, SUM(t.price_cents) AS cents FROM tickets t JOIN activities a ON a.id = t.activity_id JOIN users h ON h.id = a.host_id WHERE h.email = 'maya@ots.app'`,
+  )!;
+  assert.deepEqual([start.ticketsSold, start.ticketVolumeCents], [mayas.n, mayas.cents], 'the guests the sample activities start out with are not counted');
+
+  // The demo guide's first step: a ticket for one of the sample activities on the map.
+  const list: any[] = (await me.get('/activities')).body.activities;
+  const samples = list.filter((a) => a.priceCents > 0 && a.security === 'open' && a.minAge === null && a.spotsLeft >= 4 && a.host.displayName !== 'Maya');
+  const [first, second] = samples;
+  assert.equal((await me.post(`/activities/${first.id}/join`, PAY)).status, 201);
+  const afterTicket = await stats();
+  assert.deepEqual(
+    [afterTicket.ticketsSold - start.ticketsSold, afterTicket.ticketVolumeCents - start.ticketVolumeCents, afterTicket.commissionCents - start.commissionCents],
+    [1, first.priceCents, first.priceCents * 0.05],
+  );
+  agrees(afterTicket);
+
+  // A group for another sample activity, with Sam and a sample friend who pay their shares.
+  const code = (await me.post(`/activities/${second.id}/groups`)).body.code;
+  assert.equal((await me.post(`/demo/groups/${code}/friends`)).body.group.members.length, 3);
+  await me.post(`/groups/${code}/lock`, { payMode: 'split' });
+  await me.post(`/groups/${code}/pay`, PAY);
+  assert.equal((await me.post(`/demo/groups/${code}/settle`)).body.group.status, 'confirmed');
+  const afterGroup = await stats();
+  assert.deepEqual([afterGroup.ticketsSold - afterTicket.ticketsSold, afterGroup.ticketVolumeCents - afterTicket.ticketVolumeCents], [3, 3 * second.priceCents]);
+  agrees(afterGroup);
+
+  // Handing the ticket back takes it out of all three again.
+  const mine = (await me.get('/tickets')).body.tickets.find((x: any) => x.activity.id === first.id);
+  assert.equal((await me.post(`/tickets/${mine.id}/cancel`)).status, 200);
+  const afterRefund = await stats();
+  assert.deepEqual([afterRefund.ticketsSold, afterRefund.ticketVolumeCents], [afterGroup.ticketsSold - 1, afterGroup.ticketVolumeCents - first.priceCents]);
+  agrees(afterRefund);
+});

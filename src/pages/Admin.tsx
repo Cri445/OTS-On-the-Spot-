@@ -23,7 +23,14 @@ export function Admin() {
     <div className="page">
       <span className="eyebrow">Admin</span>
       <h1 className="pagetitle">Platform revenue</h1>
-      {config.demoMode && <DemoNote>These figures come from simulated payments. Sample activities aren't counted — only what real accounts list and buy.</DemoNote>}
+      {config.demoMode ? (
+        <DemoNote>
+          These figures come from simulated payments. The guests a sample activity on the map starts out with aren't counted. Every ticket bought since is, and so are Maya's three
+          activities with the sample guests on her door lists, so there is something to see.
+        </DemoNote>
+      ) : (
+        config.simulated.payments && <DemoNote label="Simulated payments.">No real money has moved. These figures come from the stand-in that is used until a payment provider is connected.</DemoNote>
+      )}
 
       <div className="stats">
         <Stat label="OTS revenue" value={money(s.listingFeesCents + s.commissionCents)} hint="Listing fees + commission" tone="ink" />
