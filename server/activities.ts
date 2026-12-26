@@ -257,6 +257,18 @@ export function insertActivity(ctx: Ctx, hostId: number, input: ActivityInput, f
   ).lastId;
 }
 
+/** What it costs to put an activity on the map. */
+export const listingFeeCents = (ctx: Ctx, featured: boolean): number => (featured ? ctx.config.listingFeeFeaturedCents : ctx.config.listingFeeStandardCents);
+
+/** Book a listing fee: the host paid it, the platform earned it. */
+export function recordListingFee(ctx: Ctx, hostId: number, activityId: number, title: string, featured: boolean): void {
+  const fee = listingFeeCents(ctx, featured);
+  if (fee <= 0) return;
+  const memo = `${featured ? 'Featured listing' : 'Listing'} · ${title}`;
+  addLedger(ctx, { userId: hostId, kind: 'listing_fee', amountCents: -fee, activityId, memo });
+  addLedger(ctx, { userId: null, kind: 'listing_fee', amountCents: fee, activityId, memo });
+}
+
 /** Put an activity on the map. The host pays the listing fee first; nothing is saved if the payment fails. */
 export async function createActivity(ctx: Ctx, host: UserRow, body: unknown): Promise<number> {
   const extra = z.object({ featured: z.boolean().default(false), paymentMethod: z.string().default('') });
@@ -267,7 +279,7 @@ export async function createActivity(ctx: Ctx, host: UserRow, body: unknown): Pr
   checkRules(input);
   input.photos = checkVenuePhotos(ctx, host.id, input.photos);
 
-  const fee = featured ? ctx.config.listingFeeFeaturedCents : ctx.config.listingFeeStandardCents;
+  const fee = listingFeeCents(ctx, featured);
   let ref: string | null = null;
   if (fee > 0) {
     const charge = await ctx.payments.authorize({
@@ -289,9 +301,7 @@ export async function createActivity(ctx: Ctx, host: UserRow, body: unknown): Pr
          VALUES (?, 'listing', ?, 'captured', ?, ?, ?, ?)`,
         host.id, fee, ctx.payments.name, ref, id, nowIso(ctx),
       );
-      const memo = `${featured ? 'Featured listing' : 'Listing'} · ${input.title}`;
-      addLedger(ctx, { userId: host.id, kind: 'listing_fee', amountCents: -fee, activityId: id, memo });
-      addLedger(ctx, { userId: null, kind: 'listing_fee', amountCents: fee, activityId: id, memo });
+      recordListingFee(ctx, host.id, id, input.title, featured);
     }
     return id;
   });
@@ -326,7 +336,10 @@ export function updateActivity(ctx: Ctx, host: UserRow, id: number, body: unknow
   };
   const patch = activityInputSchema(ctx).partial().safeParse(body);
   if (!patch.success) throw new HttpError(400, patch.error.issues[0].message, 'validation');
-  const defined = Object.fromEntries(Object.entries(patch.data).filter(([, v]) => v !== undefined));
+  // Only what was sent changes. The schema fills in a default for every field left out — right for a new
+  // activity, but here it would quietly wipe the description, tags, photos, age limit and hidden address.
+  const sent = new Set(Object.keys(body ?? {}));
+  const defined = Object.fromEntries(Object.entries(patch.data).filter(([key, v]) => sent.has(key) && v !== undefined));
   const next: ActivityInput = { ...current, ...defined };
   next.startsAt = iso(new Date(next.startsAt));
   next.endsAt = iso(new Date(next.endsAt));
@@ -340,7 +353,8 @@ export function updateActivity(ctx: Ctx, host: UserRow, id: number, body: unknow
   }
   if (changed('startsAt') || changed('endsAt')) checkTimes(ctx, next.startsAt, next.endsAt);
   checkRules(next);
-  if (changed('photos')) next.photos = checkVenuePhotos(ctx, host.id, next.photos);
+  // Only what this edit adds has to be the host's own upload; what the page already shows stays valid.
+  if (changed('photos')) next.photos = checkVenuePhotos(ctx, host.id, next.photos, current.photos);
 
   const moved = changed('lat') || changed('lng') || changed('hideExact');
   const pub = !moved ? { lat: row.public_lat, lng: row.public_lng } : next.hideExact ? fuzz(next.lat, next.lng) : { lat: next.lat, lng: next.lng };

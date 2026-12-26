@@ -8,6 +8,7 @@ import { whenLine } from '../components/ActivityCard';
 import { PaymentSheet } from '../components/PaymentSheet';
 import { VerifyIdModal } from '../components/VerifyIdModal';
 import { CategoryIcon, Empty, LoadState, Spinner, UserAvatar, VerifiedBadge, cx } from '../components/ui';
+import { appUrl } from '../lib/app-url';
 import { plural } from '../lib/format';
 import { useNow } from '../lib/use-load';
 import { shareLink } from './ActivityPage';
@@ -71,7 +72,7 @@ export function GroupLobby() {
 
   const { activity: a, members, viewer } = group;
   const free = a.priceCents === 0;
-  const inviteUrl = `${window.location.origin}/g/${group.code}`;
+  const inviteUrl = appUrl(`/g/${group.code}`);
   const leader = members.find((m) => m.isLeader)?.user;
   const me = members.find((m) => m.user.id === user?.id);
   const unpaid = members.filter((m) => !m.paid).length;

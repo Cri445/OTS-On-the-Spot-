@@ -108,6 +108,24 @@ scenario('hosting: once someone has joined, time, place and price are locked', a
   assert.equal(ok.body.activity.priceCents, 1500);
 });
 
+scenario('hosting: an edit changes what it names and nothing else', async (t) => {
+  const details = { description: 'Bring a friend.', tags: ['drinks', 'dancing'], security: 'verified', minAge: 18, hideExact: true };
+  const { host, id } = await hostActivity(t, details);
+  const kept = (a: any) => ({ description: a.description, tags: a.tags, security: a.security, minAge: a.minAge, hideExact: a.hideExact });
+
+  const renamed = await host.patch(`/activities/${id}`, { title: 'Renamed party' });
+  assert.equal(renamed.status, 200);
+  assert.equal(renamed.body.activity.title, 'Renamed party');
+  assert.deepEqual(kept(renamed.body.activity), details);
+
+  // Also once guests are in: fields that were not sent do not count as a change to the locked ones.
+  assert.equal((await (await t.person('Gus', { verified: true })).post(`/activities/${id}/join`, PAY)).status, 201);
+  const reworded = await host.patch(`/activities/${id}`, { description: 'Bring two friends.' });
+  assert.equal(reworded.status, 200);
+  assert.deepEqual(kept(reworded.body.activity), { ...details, description: 'Bring two friends.' });
+  assert.equal((await host.patch(`/activities/${id}`, { minAge: null })).status, 409, 'naming a locked field is still refused');
+});
+
 // ----------------------------------------------------------------- joining
 
 scenario('joining: the guest pays the price, the host keeps 95%, OTS keeps 5%', async (t) => {

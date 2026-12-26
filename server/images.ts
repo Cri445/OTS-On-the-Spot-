@@ -6,7 +6,10 @@ import { HttpError, iso, nowIso, type Ctx } from './util';
 
 export type ImageKind = 'avatar' | 'venue';
 
+/** What members may upload. */
 export const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+/** What the app's own drawings for the sample content are stored as. Never accepted from an upload. */
+export const DRAWING_TYPE = 'image/svg+xml';
 export const MAX_BYTES: Record<ImageKind, number> = { avatar: 1_000_000, venue: 3_000_000 };
 const MAX_IMAGES_PER_PERSON = 300;
 
@@ -34,6 +37,23 @@ export function saveImage(ctx: Ctx, ownerId: number, kind: ImageKind, body: unkn
   return id;
 }
 
+/**
+ * Store a picture the app drew itself (a sample venue or profile picture) and
+ * return its id. This is the only way an SVG gets into the table: an SVG from
+ * a stranger can carry script, so uploads stay limited to the photo formats.
+ * Saving the same drawing for the same person again reuses the stored one, so
+ * sample content can be put on the map any number of times without piling up
+ * copies.
+ */
+export function saveSeedImage(ctx: Ctx, ownerId: number, kind: ImageKind, svg: string): string {
+  const bytes = new TextEncoder().encode(svg);
+  const stored = ctx.db.get<{ id: string }>('SELECT id FROM images WHERE owner_id = ? AND kind = ? AND mime = ? AND bytes = ?', ownerId, kind, DRAWING_TYPE, bytes);
+  if (stored) return stored.id;
+  const id = randomBytes(16).toString('hex');
+  ctx.db.run('INSERT INTO images (id, owner_id, kind, mime, bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, ownerId, kind, DRAWING_TYPE, bytes, nowIso(ctx));
+  return id;
+}
+
 export function loadImage(ctx: Ctx, id: string): { mime: string; bytes: Uint8Array } | undefined {
   if (!/^[0-9a-f]{32}$/.test(id)) return undefined;
   return ctx.db.get<{ mime: string; bytes: Uint8Array }>('SELECT mime, bytes FROM images WHERE id = ?', id);
@@ -43,10 +63,15 @@ export function deleteImage(ctx: Ctx, id: string | null): void {
   if (id) ctx.db.run('DELETE FROM images WHERE id = ?', id);
 }
 
-/** Make sure every id is a venue photo this person uploaded. Returns the list without duplicates. */
-export function checkVenuePhotos(ctx: Ctx, ownerId: number, ids: string[]): string[] {
+/**
+ * Make sure every photo being added is a venue photo this person uploaded.
+ * Photos the activity already shows (`alreadyOn`) need no second check: they
+ * may be kept, dropped or put in a new order. Returns the list without duplicates.
+ */
+export function checkVenuePhotos(ctx: Ctx, ownerId: number, ids: string[], alreadyOn: string[] = []): string[] {
   const unique = [...new Set(ids)];
   for (const id of unique) {
+    if (alreadyOn.includes(id)) continue;
     const ok = ctx.db.get(`SELECT 1 FROM images WHERE id = ? AND owner_id = ? AND kind = 'venue'`, id, ownerId);
     if (!ok) throw new HttpError(400, 'One of the photos could not be found. Upload it again.', 'validation');
   }
