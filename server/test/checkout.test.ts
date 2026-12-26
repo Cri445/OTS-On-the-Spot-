@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { getActivityView } from '../activities';
+import { getActivityView, PENDING_TTL_MS } from '../activities';
 import { refundTicket, type TicketRow } from '../booking';
 import { retryOwedRefunds } from '../hosting';
 import { DemoPaymentProvider, type PaymentProvider } from '../payments';
-import { MINUTE, hostActivity, startTestApp, type Client, type TestApp } from './helpers';
+import { HOUR, MINUTE, hostActivity, startTestApp, type Client, type TestApp } from './helpers';
 
 const PAY = { paymentMethod: 'demo_card_ok' };
 
@@ -56,22 +56,26 @@ function providerWith(inner: PaymentProvider, over: Partial<PaymentProvider>): P
 }
 
 /**
- * Make the next refund wait, the way a real processor takes its time. `reached` resolves once the
- * server is waiting for it and `carryOn` lets it finish. Every other payment goes straight through.
+ * Make the next charge or the next refund wait, the way a real processor takes its time. `reached`
+ * resolves once the server is waiting for it and `carryOn` lets it finish. Every other payment goes
+ * straight through.
  */
-function pauseNextRefund(t: TestApp) {
+function pauseNext(t: TestApp, step: 'authorize' | 'refund') {
   let arrive!: () => void;
   let carryOn!: () => void;
   const reached = new Promise<void>((resolve) => (arrive = resolve));
   const gate = new Promise<void>((resolve) => (carryOn = resolve));
-  t.ctx.payments = providerWith(t.payments, {
-    refund: async (ref, amountCents) => {
-      t.ctx.payments = t.payments;
-      arrive();
-      await gate;
-      return t.payments.refund(ref, amountCents);
-    },
-  });
+  const wait = async () => {
+    t.ctx.payments = t.payments;
+    arrive();
+    await gate;
+  };
+  t.ctx.payments = providerWith(
+    t.payments,
+    step === 'authorize'
+      ? { authorize: async (req) => (await wait(), t.payments.authorize(req)) }
+      : { refund: async (ref, amountCents) => (await wait(), t.payments.refund(ref, amountCents)) },
+  );
   return { reached, carryOn };
 }
 
@@ -361,7 +365,7 @@ scenario('wallet: the money of an activity that is being cancelled cannot be pai
   for (const name of ['Ana', 'Ben', 'Cy']) await (await t.person(name)).post(`/activities/${id}/join`, PAY);
   assert.equal((await walletOf(host)).pendingCents, 5700);
 
-  const refund = pauseNextRefund(t);
+  const refund = pauseNext(t, 'refund');
   const cancelling = host.post(`/activities/${id}/cancel`);
   await refund.reached;
   // The activity is off the map already, and none of the three refunds has been written down yet.
@@ -475,4 +479,148 @@ scenario('demo: a sample ticket whose sale was never booked is cancelled without
   await refundTicket(t.ctx, ticket, getActivityView(t.ctx, ticket.activity_id));
   assert.equal(t.ctx.db.get<{ status: string }>('SELECT status FROM tickets WHERE id = ?', ticket.id)!.status, 'cancelled');
   assert.equal(ledgerRows(), before);
+});
+
+// ------------------------------------------------- payments that take long
+
+/** What the housekeeping does with checkouts that have been waiting too long. */
+const sweepCheckouts = (t: TestApp) =>
+  t.ctx.db.run(`DELETE FROM tickets WHERE status = 'pending' AND created_at <= ?`, new Date(t.ctx.now().getTime() - PENDING_TTL_MS).toISOString());
+
+const liveTickets = (t: TestApp, id: number) =>
+  t.ctx.db
+    .all<{ user_id: number; status: string }>(`SELECT user_id, status FROM tickets WHERE activity_id = ? AND status IN ('pending', 'active') ORDER BY id`, id)
+    .map((row) => ({ ...row }));
+
+/** The guest's card was charged and the whole amount sent back, and nothing about it is left on the books. */
+async function assertChargedAndRefunded(t: TestApp, guest: Client, amountCents: number) {
+  const charges = [...t.payments.charges.values()].filter((c) => c.amountCents === amountCents && c.refundedCents > 0);
+  assert.deepEqual(charges.map((c) => [c.status, c.refundedCents]), [['captured', amountCents]]);
+  assert.equal((await guest.get('/tickets')).body.tickets.length, 0);
+  assert.deepEqual((await walletOf(guest)).entries, []);
+}
+
+async function assertSpotLost(res: { status: number; body: any }) {
+  assert.equal(res.status, 409, JSON.stringify(res.body));
+  assert.equal(res.body.error.code, 'spot_lost');
+  assert.match(res.body.error.message, /You have not been charged/);
+}
+
+scenario('checkout: a guest who is paying while the host cancels gets the money straight back', async (t) => {
+  const { host, id } = await hostActivity(t);
+  const guest = await t.person('Gus');
+
+  const charge = pauseNext(t, 'authorize');
+  const joining = guest.post(`/activities/${id}/join`, PAY);
+  await charge.reached;
+  assert.equal((await host.post(`/activities/${id}/cancel`)).status, 200);
+  charge.carryOn();
+
+  await assertSpotLost(await joining);
+  await assertChargedAndRefunded(t, guest, 1000);
+  assert.deepEqual(liveTickets(t, id), []);
+  const wallet = await walletOf(host);
+  assert.deepEqual([wallet.availableCents, wallet.pendingCents], [0, 0]);
+});
+
+scenario('checkout: a payment that outlasts its held spot is refunded once the spot has been cleared away', async (t) => {
+  const { id } = await hostActivity(t);
+  const slow = await t.person('Sly');
+  const next = await t.person('Ned');
+
+  const first = pauseNext(t, 'authorize');
+  const joining = slow.post(`/activities/${id}/join`, PAY);
+  await first.reached;
+  t.advance(3 * MINUTE);
+  sweepCheckouts(t);
+  // Someone else starts paying, and their checkout is given the number the cleared one had.
+  const second = pauseNext(t, 'authorize');
+  const alsoJoining = next.post(`/activities/${id}/join`, PAY);
+  await second.reached;
+
+  first.carryOn();
+  await assertSpotLost(await joining);
+  await assertChargedAndRefunded(t, slow, 1000);
+  assert.deepEqual(liveTickets(t, id), [{ user_id: next.id, status: 'pending' }], "the other guest's checkout is left alone");
+
+  second.carryOn();
+  assert.equal((await alsoJoining).status, 201);
+  assert.deepEqual(liveTickets(t, id), [{ user_id: next.id, status: 'active' }]);
+  assert.equal((await ticketOf(next)).priceCents, 1000);
+});
+
+scenario('checkout: a slow payment does not overbook an activity whose last spot went to someone else', async (t) => {
+  const { id } = await hostActivity(t, { capacity: 1 });
+  const slow = await t.person('Sly');
+  const quick = await t.person('Quin');
+
+  const charge = pauseNext(t, 'authorize');
+  const joining = slow.post(`/activities/${id}/join`, PAY);
+  await charge.reached;
+  assert.equal((await quick.post(`/activities/${id}/join`, PAY)).body.error.code, 'full', 'the spot is kept while the payment is young');
+  t.advance(3 * MINUTE);
+  assert.equal((await quick.post(`/activities/${id}/join`, PAY)).status, 201, 'after two minutes it is free again');
+  charge.carryOn();
+
+  await assertSpotLost(await joining);
+  await assertChargedAndRefunded(t, slow, 1000);
+  assert.deepEqual(liveTickets(t, id), [{ user_id: quick.id, status: 'active' }], 'one spot, one ticket');
+});
+
+scenario('checkout: a slow payment still gets its ticket when nobody took the spot meanwhile', async (t) => {
+  const { id } = await hostActivity(t, { capacity: 2 });
+  const slow = await t.person('Sly');
+
+  const charge = pauseNext(t, 'authorize');
+  const joining = slow.post(`/activities/${id}/join`, PAY);
+  await charge.reached;
+  t.advance(3 * MINUTE);
+  assert.equal((await (await t.person('Quin')).post(`/activities/${id}/join`, PAY)).status, 201);
+  charge.carryOn();
+
+  assert.equal((await joining).status, 201);
+  assert.equal(await spotsLeft(t, id), 0);
+  assert.equal(refundedCents(t), 0);
+});
+
+scenario('checkout: a payment that finishes after the activity is over is refunded', async (t) => {
+  const { id } = await hostActivity(t);
+  const guest = await t.person('Gus');
+
+  const charge = pauseNext(t, 'authorize');
+  const joining = guest.post(`/activities/${id}/join`, PAY);
+  await charge.reached;
+  t.advance(10 * HOUR);
+  charge.carryOn();
+
+  await assertSpotLost(await joining);
+  await assertChargedAndRefunded(t, guest, 1000);
+  assert.deepEqual(liveTickets(t, id), []);
+});
+
+scenario('groups: a leader whose payment outlasts the hold is refunded, and the spots others took stay theirs', async (t) => {
+  const { id } = await hostActivity(t, { capacity: 2 });
+  const { leader, friends, code } = await formGroup(t, id, ['Lia', 'Max']);
+  const ana = await t.person('Ana');
+  const ben = await t.person('Ben');
+
+  const charge = pauseNext(t, 'authorize');
+  const locking = leader.post(`/groups/${code}/lock`, { payMode: 'leader', ...PAY });
+  await charge.reached;
+  assert.equal((await ana.post(`/activities/${id}/join`, PAY)).body.error.code, 'full', 'the spots are held while the card is charged');
+  // The hold for one card payment is two minutes. After that the spots are anyone's.
+  t.advance(3 * MINUTE);
+  assert.equal((await ana.post(`/activities/${id}/join`, PAY)).status, 201);
+  assert.equal((await ben.post(`/activities/${id}/join`, PAY)).status, 201);
+  charge.carryOn();
+
+  const res = await locking;
+  assert.equal(res.status, 409);
+  assert.equal(res.body.error.code, 'hold_expired');
+  const total = [...t.payments.charges.values()].find((c) => c.amountCents === 2000);
+  assert.deepEqual([total?.status, total?.refundedCents], ['captured', 2000], 'the leader has the money back');
+  assert.deepEqual(liveTickets(t, id).map((x) => x.user_id), [ana.id, ben.id], 'two spots, two tickets');
+  for (const member of [leader, ...friends]) assert.equal((await member.get('/tickets')).body.tickets.length, 0);
+  assert.deepEqual((await walletOf(leader)).entries, []);
+  assert.equal((await leader.get(`/groups/${code}`)).body.group.status, 'open', 'the group is back to gathering');
 });

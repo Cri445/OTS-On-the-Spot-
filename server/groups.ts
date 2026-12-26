@@ -278,7 +278,8 @@ export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode
 
   const confirmed = ctx.db.tx(() => {
     const fresh = ctx.db.get<GroupRow>('SELECT * FROM groups WHERE id = ?', g.id)!;
-    if (fresh.status !== 'holding') return false;
+    // A hold that has run out no longer keeps the spots, even if nobody has tidied it away yet.
+    if (fresh.status !== 'holding' || (fresh.hold_expires_at ?? '') <= nowIso(ctx)) return false;
     const paymentId = ctx.db.run(
       `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, group_id, created_at)
        VALUES (?, 'group_total', ?, 'captured', ?, ?, ?, ?, ?)`,
@@ -291,6 +292,7 @@ export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode
   });
   if (!confirmed) {
     // The hold lapsed while the card was being charged. Nobody gets in, so nobody pays.
+    await releaseHold(ctx, g.id);
     await ctx.payments.refund(charge.ref, total);
     throw new HttpError(409, 'The hold ran out before the payment finished. You have not been charged — try again.', 'hold_expired');
   }

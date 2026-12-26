@@ -132,7 +132,8 @@ export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, meth
   });
   if (a.price_cents === 0) return ticketId;
 
-  const release = () => ctx.db.run(`DELETE FROM tickets WHERE id = ? AND status = 'pending'`, ticketId);
+  // Ticket numbers of cleared placeholders are handed out again, so "mine" is the number together with the person.
+  const release = () => ctx.db.run(`DELETE FROM tickets WHERE id = ? AND user_id = ? AND status = 'pending'`, ticketId, user.id);
   const charge = await ctx.payments.authorize({ amountCents: a.price_cents, currency: ctx.config.currency, method, description: `OTS: ${a.title}` });
   if (!charge.ok) {
     release();
@@ -145,7 +146,17 @@ export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, meth
     throw err;
   }
 
-  ctx.db.tx(() => {
+  // The payment took a moment, and things can have changed meanwhile. Look again before handing out the ticket.
+  const lost = ctx.db.tx((): string | null => {
+    const now = getActivityView(ctx, a.id, user.id);
+    if (now.status !== 'active') return 'The host cancelled this activity while you were paying.';
+    if (now.ends_at <= nowIso(ctx)) return 'This activity ended while you were paying.';
+    const held = ctx.db.get<{ created_at: string }>(`SELECT created_at FROM tickets WHERE id = ? AND user_id = ? AND status = 'pending'`, ticketId, user.id);
+    // A placeholder only keeps its spot for a while. One that is older no longer counts as taken,
+    // so it is good only as long as nobody else has filled the activity up.
+    const outlived = held !== undefined && held.created_at <= pendingCutoff(ctx);
+    if (!held || (outlived && now.capacity - now.taken < 1)) return 'The payment took too long and your spot went to someone else.';
+
     const paymentId = ctx.db.run(
       `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, created_at)
        VALUES (?, 'ticket', ?, 'captured', ?, ?, ?, ?)`,
@@ -154,7 +165,14 @@ export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, meth
     ctx.db.run(`UPDATE tickets SET status = 'active', payment_id = ? WHERE id = ?`, paymentId, ticketId);
     addLedger(ctx, { userId: user.id, kind: 'ticket', amountCents: -a.price_cents, activityId: a.id, ticketId, memo: `Ticket · ${a.title}` });
     recordSale(ctx, a, ticketId);
+    return null;
   });
+  if (lost) {
+    // No ticket, so no money: the charge that just went through is sent back in full.
+    release();
+    await ctx.payments.refund(charge.ref, a.price_cents);
+    throw new HttpError(409, `${lost} You have not been charged.`, 'spot_lost');
+  }
   return ticketId;
 }
 
