@@ -815,6 +815,14 @@ export function addSampleGuests(ctx: Ctx, host: UserRow, activityId: number): nu
       if (added >= 3 || a.capacity - a.taken - added < 1) break;
       if (a.security === 'verified' && !guest.verified) continue;
       if (hasLiveTicket(ctx, a.id, guest.id)) continue;
+      // A friend in a group that is still getting in together waits for the group's ticket. One handed out here would
+      // be a second ticket for the same person, and the group could not be confirmed any more.
+      const inGroup = ctx.db.get(
+        `SELECT 1 FROM group_members gm JOIN groups g ON g.id = gm.group_id
+         WHERE gm.user_id = ? AND g.activity_id = ? AND g.status IN ('open', 'holding')`,
+        guest.id, a.id,
+      );
+      if (inGroup) continue;
       issueTicket(ctx, a, guest.id, null, null);
       added++;
     }

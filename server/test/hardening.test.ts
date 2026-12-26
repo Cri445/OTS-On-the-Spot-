@@ -577,3 +577,32 @@ scenario('revenue page: ticket sales and tickets sold follow the same rule as th
   assert.deepEqual([afterRefund.ticketsSold, afterRefund.ticketVolumeCents], [afterGroup.ticketsSold - 1, afterGroup.ticketVolumeCents - first.priceCents]);
   agrees(afterRefund);
 });
+
+// ------------------------------------------------------------ sample guests
+
+scenario('sample guests: a friend whose group is still getting in together is not handed a ticket of their own', async (t) => {
+  await ensureDemoData(t.ctx);
+  const me = await as(t, 'you');
+  // An activity with room for every sample guest there is, so that "Add sample guests" gets round to all of them.
+  const host = await t.person('Hana', { verified: true });
+  const id = (await host.post('/activities', t.activity({ capacity: 60, priceCents: 1000 }))).body.id;
+
+  const code = (await me.post(`/activities/${id}/groups`)).body.code;
+  const group = (await me.post(`/demo/groups/${code}/friends`)).body.group;
+  assert.equal(group.members.length, 3, 'Demo, Sam and one sample friend');
+  const members: number[] = group.members.map((m: any) => m.user.id);
+  const withTicket = () => count(t, `tickets WHERE activity_id = ? AND status = 'active' AND user_id IN (${members.join(', ')})`, id);
+  assert.equal((await me.post(`/groups/${code}/lock`, { payMode: 'split' })).status, 200);
+
+  // The host fills the door list while the group holds its spots, until nobody is left to add.
+  let added = 0;
+  for (let res = await host.post(`/demo/activities/${id}/guests`); res.status === 201; res = await host.post(`/demo/activities/${id}/guests`)) added += res.body.added;
+  assert.equal(added, 35, 'every sample guest but the one in the group');
+  assert.equal(withTicket(), 0, 'nobody in the group was given a ticket of their own');
+
+  // So the group can still get in together.
+  assert.equal((await me.post(`/groups/${code}/pay`, PAY)).status, 200);
+  const settled = await me.post(`/demo/groups/${code}/settle`);
+  assert.deepEqual([settled.status, settled.body.group?.status], [200, 'confirmed'], JSON.stringify(settled.body));
+  assert.equal(withTicket(), 3);
+});
