@@ -63,6 +63,17 @@ export interface Config {
   rateLimit: boolean;
 }
 
+/** The login every visitor of the demo shares. Its password is printed in the README. */
+const DEMO_LOGIN = 'demo@ots.app';
+
+/** The addresses in ADMIN_EMAILS, or what stands in for them when it is not set. */
+function listedAdmins(env: NodeJS.ProcessEnv, demoMode: boolean): string[] {
+  return (env.ADMIN_EMAILS ?? (demoMode ? DEMO_LOGIN : ''))
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const demoMode = env.DEMO_MODE !== 'false';
   return {
@@ -90,10 +101,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       env.TILE_ATTRIBUTION ??
       '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors',
     geocoderUrl: env.GEOCODER_URL ?? 'https://nominatim.openstreetmap.org',
-    adminEmails: (env.ADMIN_EMAILS ?? (demoMode ? 'demo@ots.app' : ''))
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean),
+    // The Demo login is an admin so that visitors of the demo can open the revenue page. Outside demo mode that
+    // would hand the page to anybody who has read the README, so there it does not count, listed or not.
+    adminEmails: listedAdmins(env, demoMode).filter((email) => demoMode || email !== DEMO_LOGIN),
     adminSetupCode: (env.ADMIN_SETUP_CODE ?? '').trim(),
     trustProxy: flag(env, 'TRUST_PROXY'),
     rateLimit: env.RATE_LIMIT !== 'false',
@@ -113,8 +123,11 @@ export function simulatedParts(payments: { name: string }, identity: { name: str
  * What whoever starts the server should be told, one line each. Nothing here
  * stops the server: these are set-ups that work, but not the way they look.
  */
-export function startupWarnings(c: Config, opts: { production: boolean; simulated: AppConfig['simulated'] }): string[] {
+export function startupWarnings(c: Config, opts: { production: boolean; simulated: AppConfig['simulated']; env?: NodeJS.ProcessEnv }): string[] {
   const warnings: string[] = [];
+  if (!c.demoMode && listedAdmins(opts.env ?? {}, false).includes(DEMO_LOGIN)) {
+    warnings.push(`ADMIN_EMAILS lists ${DEMO_LOGIN}, which is ignored while DEMO_MODE is off: it is the shared demo login, and its password is public. List your own address instead.`);
+  }
   // In demo mode everybody is told on every screen. Without it, this line and the notes at the checkout and the ID check are all there is.
   if (!c.demoMode && opts.simulated.payments) {
     warnings.push('DEMO_MODE is off, but payments are still SIMULATED: no real money moves, whatever the app shows as paid, earned or paid out. Connect a payment provider in server/payments.ts before real members sign up.');

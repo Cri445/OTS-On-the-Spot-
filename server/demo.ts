@@ -1,11 +1,11 @@
 import type { CategoryId, TagId, VibeId } from '../shared/catalog';
 import type { DemoPersona, DemoPersonaId, Security } from '../shared/types';
 import { avatarSvg, scene, type SceneId } from './art';
-import { hashPassword, loadUser, pickAvatarColor, type UserRow } from './auth';
+import { hashPassword, loadUser, pickAvatarColor, verifyPassword, type UserRow } from './auth';
 import { getActivityView, insertActivity, recordListingFee } from './activities';
 import { hasLiveTicket, insertTicket, issueTicket, joinSolo } from './booking';
 import { getGroup, joinGroup, payShare } from './groups';
-import { setCheckedIn } from './hosting';
+import { cancelActivity, setCheckedIn } from './hosting';
 import { ageOn } from './identity';
 import { DRAWING_TYPE, imageUrl, saveSeedImage } from './images';
 import { HttpError, iso, nowIso, type Ctx } from './util';
@@ -220,8 +220,11 @@ async function ensurePersonas(ctx: Ctx): Promise<void> {
   const taken = (email: string) => Boolean(ctx.db.get('SELECT 1 FROM users WHERE email = ?', email));
   const missing = PERSONAS.filter((p) => !taken(p.email));
   // Only the Demo account can also be logged into the ordinary way, with its well-known password.
-  const demoHash = missing.some((p) => p.email === DEMO_EMAIL) ? await hashPassword(DEMO_PASSWORD) : NO_PASSWORD;
+  // A start without demo mode took that password away (see retireDemoData), so it may have to be given back.
+  const demoLocked = Boolean(ctx.db.get('SELECT 1 FROM users WHERE email = ? AND password_hash = ?', DEMO_EMAIL, NO_PASSWORD));
+  const demoHash = demoLocked || missing.some((p) => p.email === DEMO_EMAIL) ? await hashPassword(DEMO_PASSWORD) : NO_PASSWORD;
   ctx.db.tx(() => {
+    if (demoLocked) ctx.db.run('UPDATE users SET password_hash = ? WHERE email = ? AND password_hash = ?', demoHash, DEMO_EMAIL, NO_PASSWORD);
     if (missing.length > 0) welcomePersonas(ctx);
     for (const p of PERSONAS) {
       const account = personaAccount(ctx, p.id);
@@ -885,12 +888,52 @@ export interface DemoDataOptions {
 }
 
 /**
+ * On start-up without demo mode: put away what an earlier start in demo mode
+ * left behind. Otherwise the Demo login would go on working with a password
+ * that is printed in the README, visitors who had stepped into a persona would
+ * stay logged in, and the sample activities would stay on the map next to the
+ * real ones. Nothing is deleted, and a database that never saw demo mode is
+ * not touched: switching demo mode on again brings all of it back.
+ */
+async function retireDemoData(ctx: Ctx): Promise<void> {
+  const demo = ctx.db.get<UserRow>('SELECT * FROM users WHERE email = ?', DEMO_EMAIL);
+  // Only while it still has the published password. Someone may have signed up with this address and a password of their own.
+  if (demo && demo.password_hash !== NO_PASSWORD && (await verifyPassword(DEMO_PASSWORD, demo.password_hash))) {
+    ctx.db.run('UPDATE users SET password_hash = ? WHERE id = ?', NO_PASSWORD, demo.id);
+  }
+  // The logins nobody owns: the personas, none of which has a password now.
+  const shared = ctx.db
+    .all<{ id: number }>(`SELECT id FROM users WHERE password_hash = ? AND email IN (${PERSONAS.map(() => '?').join(', ')})`, NO_PASSWORD, ...PERSONAS.map((p) => p.email))
+    .map((u) => u.id);
+  for (const id of shared) ctx.db.run('DELETE FROM sessions WHERE user_id = ?', id);
+
+  // What is still coming up from sample hosts and personas is called off the ordinary way, so a member who joined one gets their money back.
+  const upcoming = ctx.db
+    .all<{ id: number; host_id: number; is_demo: number }>(
+      `SELECT a.id, a.host_id, h.is_demo FROM activities a JOIN users h ON h.id = a.host_id WHERE a.status = 'active' AND a.ends_at > ? ORDER BY a.id`,
+      nowIso(ctx),
+    )
+    .filter((a) => a.is_demo === 1 || shared.includes(a.host_id));
+  let unsettled = 0;
+  for (const a of upcoming) {
+    try {
+      await cancelActivity(ctx, loadUser(ctx, a.host_id), a.id);
+    } catch {
+      // It is off the map all the same; what could not be done is a refund.
+      unsettled++;
+    }
+  }
+  if (unsettled > 0) console.warn(`WARNING: ${unsettled} sample activities were called off, but not every refund for them went through.`);
+}
+
+/**
  * On start-up in demo mode: make sure the personas are there and there is
  * something on the map. Safe to call again at any time — it only adds what is
  * missing, so a place is refilled once its sample activities are all over.
+ * Without demo mode it does the opposite and puts the demo away.
  */
 export async function ensureDemoData(ctx: Ctx, opts: DemoDataOptions = {}): Promise<void> {
-  if (!ctx.config.demoMode) return;
+  if (!ctx.config.demoMode) return retireDemoData(ctx);
   await ensurePersonas(ctx);
   // Hosts can add sample guests, and groups bring friends, whether or not anything gets put on the map below.
   ctx.db.tx(() => sampleGuests(ctx));

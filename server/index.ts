@@ -45,6 +45,6 @@ app.listen(config.port, () => {
   if (config.demoMode) {
     console.log(`Demo mode: payments and ID checks are simulated. Demo login: ${DEMO_EMAIL} / ${DEMO_PASSWORD}`);
   }
-  const warnings = startupWarnings(config, { production: process.env.NODE_ENV === 'production', simulated: simulatedParts(ctx.payments, ctx.identity) });
+  const warnings = startupWarnings(config, { production: process.env.NODE_ENV === 'production', simulated: simulatedParts(ctx.payments, ctx.identity), env: process.env });
   for (const warning of warnings) console.warn(`\nWARNING: ${warning}`);
 });

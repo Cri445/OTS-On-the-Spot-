@@ -459,3 +459,76 @@ scenario('personas: Tim stays 16 however old the database gets', async (t) => {
   const joined = await tim.post(`/activities/${list.find((a) => a.minAge === 16).id}/join`, PAY);
   assert.equal(joined.status, 201, JSON.stringify(joined.body));
 });
+
+// --------------------------------------------------- switching demo mode off
+
+/** Start again with these settings, the way the server does: read them, then let the demo set itself up or put itself away. */
+async function restartWith(t: TestApp, env: NodeJS.ProcessEnv): Promise<void> {
+  const next = loadConfig(env);
+  t.ctx.config = { ...t.ctx.config, demoMode: next.demoMode, adminEmails: next.adminEmails };
+  await ensureDemoData(t.ctx, { allCities: true });
+}
+
+scenario('demo mode off: what an earlier start in demo mode left behind is put away, and comes back with demo mode', async (t) => {
+  await restartWith(t, {});
+  const demo = await as(t, 'you');
+  const maya = await as(t, 'host');
+  assert.equal((await demo.get('/admin/stats')).status, 200);
+  // A member with an account of her own, and a paid ticket for one of the sample activities.
+  const ana = await t.person('Ana', { verified: true });
+  const sample = (await ana.get('/activities')).body.activities.find((a: any) => a.priceCents > 0 && a.security === 'open' && a.minAge === null && a.spotsLeft > 0);
+  assert.equal((await ana.post(`/activities/${sample.id}/join`, PAY)).status, 201);
+  const everybody = count(t, 'users');
+
+  // The operator follows .env.example: DEMO_MODE=false, with the admin line it used to ship.
+  await restartWith(t, { DEMO_MODE: 'false', ADMIN_EMAILS: 'demo@ots.app' });
+
+  const login = await t.anonymous().post('/auth/login', { email: 'demo@ots.app', password: 'demo1234' });
+  assert.deepEqual([login.status, login.body.error.code], [401, 'bad_credentials'], 'the published password no longer opens anything');
+  assert.equal((await demo.get('/me')).body.user, null, 'whoever was logged in as Demo is logged out');
+  assert.equal((await maya.get('/me')).body.user, null, 'and so is whoever was Maya');
+  assert.equal((await demo.get('/admin/stats')).status, 401);
+  assert.deepEqual(t.ctx.config.adminEmails, [], 'demo@ots.app is not an admin outside demo mode, listed or not');
+  assert.deepEqual((await t.anonymous().get('/activities')).body.activities, [], 'the sample activities are off the map');
+
+  // Called off the ordinary way: the member who had joined one has her money back, and nothing was deleted.
+  assert.equal((await ana.get('/me')).body.user.displayName, 'Ana', 'real members stay logged in');
+  assert.equal(count(t, `tickets WHERE user_id = ? AND status = 'active'`, ana.id!), 0);
+  assert.equal(count(t, `tickets WHERE user_id = ? AND status = 'cancelled'`, ana.id!), 1);
+  assert.equal(count(t, `payments WHERE user_id = ? AND refunded_cents = amount_cents AND amount_cents = ?`, ana.id!, sample.priceCents), 1);
+  assert.equal(count(t, 'users'), everybody);
+  // Her own activity is not a sample and stays.
+  const own = (await ana.post('/activities', t.activity())).body.id;
+  await restartWith(t, { DEMO_MODE: 'false' });
+  assert.deepEqual((await t.anonymous().get('/activities')).body.activities.map((a: any) => a.id), [own]);
+
+  // Demo mode again: the Demo login, the personas and the samples are all back.
+  await restartWith(t, {});
+  const back = await t.anonymous().post('/auth/login', { email: 'demo@ots.app', password: 'demo1234' });
+  assert.deepEqual([back.status, back.body.user.isAdmin, back.body.user.verified], [200, true, true]);
+  assert.equal((await (await as(t, 'host')).get('/hosting')).body.activities.filter((a: any) => a.status === 'active').length, 3);
+  assert.ok((await t.anonymous().get('/activities')).body.activities.length > 80);
+});
+
+scenario('demo mode off: an account of somebody\'s own at the Demo address is left alone', async (t) => {
+  const owner = t.anonymous();
+  assert.equal((await owner.post('/auth/register', { email: 'demo@ots.app', password: 'my own secret', displayName: 'Dee', ageConfirmed: true })).status, 201);
+  await ensureDemoData(t.ctx, { allCities: true });
+  assert.equal((await owner.get('/me')).body.user.displayName, 'Dee');
+  assert.equal((await t.anonymous().post('/auth/login', { email: 'demo@ots.app', password: 'my own secret' })).status, 200);
+  assert.equal(count(t, 'users') + count(t, 'activities'), 1, 'and nothing is created');
+}, { demoMode: false, adminEmails: loadConfig({ DEMO_MODE: 'false' }).adminEmails });
+
+test('demo mode off: listing the Demo login as an admin is ignored, with a warning', () => {
+  const env = { DEMO_MODE: 'false', ADMIN_EMAILS: 'Demo@ots.app, boss@example.com', TRUST_PROXY: '1' };
+  const config = loadConfig(env);
+  assert.deepEqual(config.adminEmails, ['boss@example.com']);
+  const real = { payments: false, identity: false };
+  const warnings = startupWarnings(config, { production: true, simulated: real, env });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /ADMIN_EMAILS lists demo@ots\.app/);
+  assert.deepEqual(startupWarnings(loadConfig({ ...env, ADMIN_EMAILS: 'boss@example.com' }), { production: true, simulated: real, env: { ...env, ADMIN_EMAILS: 'boss@example.com' } }), []);
+  // In demo mode it is the admin, set or not.
+  assert.deepEqual(loadConfig({}).adminEmails, ['demo@ots.app']);
+  assert.deepEqual(loadConfig({ ADMIN_EMAILS: 'demo@ots.app' }).adminEmails, ['demo@ots.app']);
+});
