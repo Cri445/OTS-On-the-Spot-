@@ -69,9 +69,9 @@ function pauseNext(t: TestApp, step: 'authorize' | 'refund' | 'void', opts: { th
   let arrive!: () => void;
   let carryOn!: () => void;
   const reached = new Promise<void>((resolve, reject) => {
-    arrive = resolve;
     // A test that waits for a payment the server never asks for should fail, not hang.
-    setTimeout(() => reject(new Error(`The server never got to the ${step} this test is waiting for.`)), 10_000).unref();
+    const tooLong = setTimeout(() => reject(new Error(`The server never got to the ${step} this test is waiting for.`)), 10_000);
+    arrive = () => (clearTimeout(tooLong), resolve());
   });
   const gate = new Promise<void>((resolve) => (carryOn = resolve));
   const wait = async () => {
