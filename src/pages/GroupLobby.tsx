@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, CircleAlert, Copy, Crown, Ghost, Hourglass, PartyPopper, Share2, Ticket, UserMinus, Users } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router';
 import type { GroupDTO, PayMode } from '../../shared/types';
-import { api, errorMessage, post } from '../api';
+import { ApiError, api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
 import { whenLine } from '../components/ActivityCard';
 import { PaymentSheet } from '../components/PaymentSheet';
 import { VerifyIdModal } from '../components/VerifyIdModal';
 import { CategoryIcon, DemoNote, Empty, LoadState, Spinner, UserAvatar, VerifiedBadge, cx } from '../components/ui';
-import { appUrl } from '../lib/app-url';
+import { appUrl, linksStayInThisBrowser, routerKind } from '../lib/app-url';
+import { copyText } from '../lib/clipboard';
 import { plural } from '../lib/format';
 import { useNow } from '../lib/use-load';
 import { shareLink } from './ActivityPage';
@@ -30,28 +31,43 @@ export function GroupLobby() {
   const [sheet, setSheet] = useState<'leader' | 'share' | 'verify' | null>(null);
   const lastStatus = useRef<string | undefined>(undefined);
   const settled = group?.status === 'confirmed' || group?.status === 'cancelled';
+  // Goes up whenever this screen changes the group itself. An answer to a question asked before that describes
+  // the group as it was, and must not replace what the change brought back.
+  const version = useRef(0);
+  const [attempt, setAttempt] = useState(0);
+
+  /** Ask for the group as it is now. Returns false when the server says there is no point in asking again. */
+  async function refresh(live: () => boolean = () => true): Promise<boolean> {
+    const asked = version.current;
+    try {
+      const res = await api<{ group: GroupDTO }>(`/groups/${code}`);
+      if (live() && asked === version.current) {
+        setGroup(res.group);
+        setError(null);
+      }
+    } catch (err) {
+      if (live() && asked === version.current) setError(errorMessage(err));
+      // A link that is wrong stays wrong; only a hiccup on the way is worth another try.
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) return false;
+    }
+    return true;
+  }
 
   useEffect(() => {
     let stop = false;
+    let id: ReturnType<typeof setInterval> | undefined;
     const tick = async () => {
-      try {
-        const res = await api<{ group: GroupDTO }>(`/groups/${code}`);
-        if (!stop) {
-          setGroup(res.group);
-          setError(null);
-        }
-      } catch (err) {
-        if (!stop) setError(errorMessage(err));
-      }
+      if (!(await refresh(() => !stop))) clearInterval(id);
     };
     void tick();
     // Once the group is confirmed or dissolved there is nothing left to watch.
-    const id = settled ? undefined : setInterval(tick, 2500);
+    if (!settled) id = setInterval(tick, 2500);
     return () => {
       stop = true;
       clearInterval(id);
     };
-  }, [code, settled, user?.verified]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [code, settled, user?.verified, attempt]);
 
   // Tell people when the state changes under them.
   useEffect(() => {
@@ -59,13 +75,25 @@ export function GroupLobby() {
     lastStatus.current = group?.status;
     if (!previous || !group || previous === group.status) return;
     if (previous === 'holding' && group.status === 'open') toast('The hold was released. Nobody has been charged.', 'info');
-    if (group.status === 'confirmed') toast("You're all in!");
+    if (group.status === 'confirmed' && group.viewer.isMember) toast("You're all in!");
   }, [group, toast]);
 
   if (!group) {
     return (
       <div className="page">
-        <LoadState loading={!error} error={error} onRetry={() => window.location.reload()} />
+        <LoadState
+          loading={!error}
+          error={error}
+          onRetry={() => {
+            setError(null);
+            setAttempt((n) => n + 1);
+          }}
+        >
+          {linksStayInThisBrowser && <p>This demo runs inside your browser, so a group started in another browser can't be opened here.</p>}
+          <Link to="/" className="btn btn--ghost">
+            Go to the map
+          </Link>
+        </LoadState>
       </div>
     );
   }
@@ -78,15 +106,26 @@ export function GroupLobby() {
   const unpaid = members.filter((m) => !m.paid).length;
   const ready = group.blockers.length === 0;
 
-  /** Run a group action and swap in the fresh state the server sends back. */
+  /** Send a change to the group and swap in the fresh state the server sends back. */
+  async function change(path: string, body: unknown = {}): Promise<void> {
+    version.current++;
+    try {
+      const res = await post<{ group?: GroupDTO }>(path, body);
+      if (res.group) setGroup(res.group);
+    } finally {
+      version.current++;
+    }
+  }
+
+  /** Run a group action; a failure is shown as a message. */
   async function act(name: string, path: string, body: unknown = {}): Promise<boolean> {
     setBusy(name);
     try {
-      const res = await post<{ group?: GroupDTO }>(`/groups/${group!.code}/${path}`, body);
-      if (res.group) setGroup(res.group);
+      await change(`/groups/${group!.code}/${path}`, body);
       return true;
     } catch (err) {
       toast(errorMessage(err), 'error');
+      if (termsChanged(err)) void refresh();
       return false;
     } finally {
       setBusy(null);
@@ -97,8 +136,7 @@ export function GroupLobby() {
   async function demoHelp(action: 'friends' | 'settle') {
     setBusy(action);
     try {
-      const res = await post<{ group: GroupDTO }>(`/demo/groups/${group!.code}/${action}`);
-      setGroup(res.group);
+      await change(`/demo/groups/${group!.code}/${action}`);
     } catch (err) {
       toast(errorMessage(err), 'error');
     } finally {
@@ -106,8 +144,13 @@ export function GroupLobby() {
     }
   }
 
+  // Locking in is agreeing to a price and to guest rules. The server is told which ones this screen showed,
+  // and refuses if the host has changed them since; the lobby then shows the new ones.
+  const expected = { priceCents: a.priceCents, security: a.security, minAge: a.minAge };
+  const termsChanged = (err: unknown) => err instanceof ApiError && err.code === 'terms_changed';
+
   async function lock(payMode?: PayMode) {
-    await act('lock', 'lock', { payMode });
+    await act('lock', 'lock', { payMode, expected });
   }
 
   async function leave() {
@@ -119,14 +162,19 @@ export function GroupLobby() {
 
   // These two reject on failure so the payment sheet can show why (e.g. a declined card).
   async function payForAll(paymentMethod: string) {
-    const res = await post<{ group: GroupDTO }>(`/groups/${group!.code}/lock`, { payMode: 'leader', paymentMethod });
-    setGroup(res.group);
+    try {
+      await change(`/groups/${group!.code}/lock`, { payMode: 'leader', paymentMethod, expected });
+    } catch (err) {
+      if (!termsChanged(err)) throw err;
+      // Nothing was charged. Close the sheet so the new price and rules are in front of the leader before they pay.
+      toast(errorMessage(err), 'error');
+      await refresh();
+    }
     setSheet(null);
   }
 
   async function payShare(paymentMethod: string) {
-    const res = await post<{ group: GroupDTO }>(`/groups/${group!.code}/pay`, { paymentMethod });
-    setGroup(res.group);
+    await change(`/groups/${group!.code}/pay`, { paymentMethod });
     setSheet(null);
   }
 
@@ -140,6 +188,16 @@ export function GroupLobby() {
         </Link>
       </Empty>
     );
+  } else if (group.status === 'confirmed' && !viewer.isMember) {
+    // Someone who opens the invite after the group got in has no ticket and was never charged.
+    action = (
+      <Empty icon={Users} title="This group is complete">
+        <p>{leader?.displayName ?? 'The group'} and friends have their tickets already, so nobody else can join this group. You can still go on your own, or start a group yourself.</p>
+        <Link to={`/a/${a.id}`} className="btn btn--primary">
+          See the activity
+        </Link>
+      </Empty>
+    );
   } else if (group.status === 'confirmed') {
     action = (
       <div className="lobby__done">
@@ -148,11 +206,9 @@ export function GroupLobby() {
         </div>
         <h2>You're all in</h2>
         <p>{plural(members.length, 'ticket')} — one for each of you.</p>
-        {viewer.isMember && (
-          <Link to="/tickets" className="btn btn--primary btn--lg">
-            <Ticket size={18} aria-hidden /> View my ticket
-          </Link>
-        )}
+        <Link to="/tickets" className="btn btn--primary btn--lg">
+          <Ticket size={18} aria-hidden /> View my ticket
+        </Link>
       </div>
     );
   } else if (!viewer.isMember) {
@@ -225,7 +281,9 @@ export function GroupLobby() {
             </button>
           </div>
         )}
-        <p className="fineprint">{members.length === 2 ? 'Both of you get a spot, or neither does.' : `All ${members.length} of you get a spot, or none of you do.`} Nobody is left outside.</p>
+        <p className="fineprint">
+          {members.length < 2 ? 'Everyone in the group gets a spot, or nobody does.' : members.length === 2 ? 'Both of you get a spot, or neither does.' : `All ${members.length} of you get a spot, or none of you do.`} Nobody is left outside.
+        </p>
       </div>
     );
   } else {
@@ -269,24 +327,36 @@ export function GroupLobby() {
         {canInvite && (
           <section className="invite">
             <h2>Invite your friends</h2>
-            <p className="muted">Send them this link. They join the group, then you all get in together.</p>
-            <div className="invite__row">
-              <input className="input" readOnly value={inviteUrl} aria-label="Invite link" onFocus={(e) => e.target.select()} />
-              <button
-                className="btn btn--ghost"
-                onClick={async () => {
-                  await navigator.clipboard.writeText(inviteUrl).catch(() => {});
-                  toast('Invite link copied.');
-                }}
-              >
-                <Copy size={16} aria-hidden /> Copy
-              </button>
-              {typeof navigator.share === 'function' && (
-                <button className="btn btn--ghost" onClick={() => shareLink(inviteUrl, `Join my group for ${a.title}`, toast)}>
-                  <Share2 size={16} aria-hidden /> Share
+            {linksStayInThisBrowser ? (
+              <DemoNote>
+                {routerKind === 'memory'
+                  ? 'This demo runs inside this page, so there is no link to send to friends.'
+                  : 'This demo runs inside your browser, so this link opens only here — not on a friend\'s phone.'}{' '}
+                Sample friends can join instead.
+              </DemoNote>
+            ) : (
+              <p className="muted">Send them this link. They join the group, then you all get in together.</p>
+            )}
+            {/* Where the address bar says nothing about the screen there is no link to show at all. */}
+            {routerKind !== 'memory' && (
+              <div className="invite__row">
+                <input className="input" readOnly value={inviteUrl} aria-label="Invite link" onFocus={(e) => e.target.select()} />
+                <button
+                  className="btn btn--ghost"
+                  onClick={async () => {
+                    if (await copyText(inviteUrl)) toast('Invite link copied.');
+                    else toast("Couldn't copy the link. Select it and copy it by hand.", 'error');
+                  }}
+                >
+                  <Copy size={16} aria-hidden /> Copy
                 </button>
-              )}
-            </div>
+                {!linksStayInThisBrowser && typeof navigator.share === 'function' && (
+                  <button className="btn btn--ghost" onClick={() => shareLink(inviteUrl, `Join my group for ${a.title}`, toast)}>
+                    <Share2 size={16} aria-hidden /> Share
+                  </button>
+                )}
+              </div>
+            )}
           </section>
         )}
 

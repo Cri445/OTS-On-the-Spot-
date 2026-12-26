@@ -108,8 +108,8 @@ export function Empty({ icon: Icon, title, children }: { icon: LucideIcon; title
   );
 }
 
-/** Standard "still loading / failed to load" body for a page. */
-export function LoadState({ loading, error, onRetry }: { loading: boolean; error: string | null; onRetry: () => void }) {
+/** Standard "still loading / failed to load" body for a page. `children` are other ways out, shown below "Try again". */
+export function LoadState({ loading, error, onRetry, children }: { loading: boolean; error: string | null; onRetry: () => void; children?: ReactNode }) {
   if (error) {
     return (
       <Empty icon={CloudOff} title="That didn't load">
@@ -117,6 +117,7 @@ export function LoadState({ loading, error, onRetry }: { loading: boolean; error
         <button className="btn btn--primary" onClick={onRetry}>
           Try again
         </button>
+        {children}
       </Empty>
     );
   }

@@ -1,34 +1,43 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Copy, Download, KeyRound } from 'lucide-react';
 import QRCode from 'qrcode';
 import type { Me } from '../../shared/types';
 import { errorMessage, post } from '../api';
 import { useApp } from '../app-context';
 import { sandboxed } from '../lib/app-url';
+import { copyText } from '../lib/clipboard';
 import { prettyCode } from '../lib/format';
 import { Modal, Spinner } from './ui';
 
-/** Turn two-step login on: scan the QR with an authenticator app, confirm with a code, keep the recovery codes. */
+/**
+ * Turn two-step login on: give your password, scan the QR with an authenticator
+ * app, confirm with a code, keep the recovery codes. The password comes first,
+ * so somebody holding a phone that is still logged in can't tie the account to
+ * their own app and lock its owner out.
+ */
 export function TwoFactorSetup({ onClose }: { onClose: () => void }) {
   const { setUser, toast } = useApp();
+  const [password, setPassword] = useState('');
   const [setup, setSetup] = useState<{ secret: string; qr: string } | null>(null);
   const [code, setCode] = useState('');
   const [recovery, setRecovery] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    let live = true;
-    post<{ secret: string; uri: string }>('/me/2fa/setup')
-      .then(async (s) => {
-        const qr = await QRCode.toDataURL(s.uri, { margin: 1, width: 220, color: { dark: '#12131a', light: '#ffffff' } });
-        if (live) setSetup({ secret: s.secret, qr });
-      })
-      .catch((err) => live && setError(errorMessage(err)));
-    return () => {
-      live = false;
-    };
-  }, []);
+  async function begin(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const s = await post<{ secret: string; uri: string }>('/me/2fa/setup', { password });
+      const qr = await QRCode.toDataURL(s.uri, { margin: 1, width: 220, color: { dark: '#12131a', light: '#ffffff' } });
+      setSetup({ secret: s.secret, qr });
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function confirm(e: React.FormEvent) {
     e.preventDefault();
@@ -55,8 +64,9 @@ export function TwoFactorSetup({ onClose }: { onClose: () => void }) {
       link.click();
       URL.revokeObjectURL(url);
     };
+    // These codes are shown this once. A stray Escape or a press beside the dialog must not make them vanish, so only its own button closes it.
     return (
-      <Modal title="Save your recovery codes" onClose={onClose}>
+      <Modal title="Save your recovery codes" onClose={onClose} dismissable={false}>
         <p className="lede">Two-step login is on. If you ever lose your phone, one of these codes gets you in instead. Each works once, and they're only shown now.</p>
         <ul className="recovery">
           {recovery.map((c) => (
@@ -67,8 +77,8 @@ export function TwoFactorSetup({ onClose }: { onClose: () => void }) {
           <button
             className="btn btn--ghost"
             onClick={async () => {
-              await navigator.clipboard.writeText(text).catch(() => {});
-              toast('Recovery codes copied.');
+              if (await copyText(text)) toast('Recovery codes copied.');
+              else toast("Couldn't copy the codes. Write them down, or select them and copy them by hand.", 'error');
             }}
           >
             <Copy size={16} aria-hidden /> Copy
@@ -88,10 +98,22 @@ export function TwoFactorSetup({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal title="Turn on two-step login" onClose={onClose}>
-      {!setup && !error && (
-        <div className="verify-state">
-          <Spinner />
-        </div>
+      {!setup && (
+        <form className="stack" onSubmit={begin}>
+          <p className="lede">First, your password. It makes sure it is you who changes how this account logs in.</p>
+          <label className="field">
+            <span>Password</span>
+            <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" autoFocus required />
+          </label>
+          {error && (
+            <p className="form-error" role="alert">
+              {error}
+            </p>
+          )}
+          <button className="btn btn--primary btn--block" disabled={busy || !password}>
+            {busy && <Spinner />} Continue
+          </button>
+        </form>
       )}
       {setup && (
         <form className="stack" onSubmit={confirm}>
@@ -113,16 +135,6 @@ export function TwoFactorSetup({ onClose }: { onClose: () => void }) {
             {busy && <Spinner />} Turn on
           </button>
         </form>
-      )}
-      {!setup && error && (
-        <>
-          <p className="form-error" role="alert">
-            {error}
-          </p>
-          <button className="btn btn--ghost btn--block" onClick={onClose}>
-            Close
-          </button>
-        </>
       )}
     </Modal>
   );

@@ -57,6 +57,22 @@ function toQuery(f: Filters): string {
   return p.toString();
 }
 
+const inside = (b: Bounds) => (a: LatLng) => a.lat >= b.south && a.lat <= b.north && a.lng >= b.west && a.lng <= b.east;
+
+/**
+ * The part of the world to ask the server for: what the map shows and half a
+ * screen more on every side, so a small move of the map needs no waiting.
+ * Written the way the API reads it: south,west,north,east.
+ */
+function areaAround(b: Bounds): string {
+  const padLat = (b.north - b.south) / 2;
+  const padLng = (b.east - b.west) / 2;
+  // A map zoomed out or moved past the date line shows longitudes beyond 180: ask for all of them then.
+  const wraps = b.west - padLng < -180 || b.east + padLng > 180;
+  const box = [Math.max(-90, b.south - padLat), wraps ? -180 : b.west - padLng, Math.min(90, b.north + padLat), wraps ? 180 : b.east + padLng];
+  return box.map((n) => n.toFixed(5)).join(',');
+}
+
 /** How many of the filters tucked away in the sheet are switched on. */
 const sheetCount = (f: Filters) => f.tags.length + Number(f.when !== 'any') + Number(f.price !== 'any') + Number(f.verifiedOnly) + Number(f.groupSize > 1);
 
@@ -78,9 +94,15 @@ export function Explore() {
   );
 
   const [filters, setFilterState] = useState(memory.filters);
+  // What the server has around the part of the world the map shows. It never sends more than a few hundred
+  // at once, so asking for everything everywhere would leave new activities off everybody's map.
   const [activities, setActivities] = useState<ActivitySummary[] | null>(null);
+  // Filled in only when nothing is in view: what there is in the rest of the world, for "Take me there".
+  const [elsewhere, setElsewhere] = useState<ActivitySummary[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [bounds, setBounds] = useState<Bounds | null>(null);
+  // The view the list on screen was loaded for. After the map moves, the list is out of date until the next answer.
+  const [shownFor, setShownFor] = useState<Bounds | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [hoverId, setHoverId] = useState<number | null>(null);
   const [view, setView] = useState<'map' | 'list'>('map');
@@ -96,18 +118,29 @@ export function Explore() {
   const query = toQuery(filters);
   const request = useRef(0);
   const load = useCallback(async () => {
+    // The map says what it shows as soon as it is drawn; there is nothing to ask for before that.
+    if (!bounds) return;
     const mine = ++request.current;
+    const ask = async (area?: string) => {
+      const params = [query, area && `bbox=${area}`].filter(Boolean).join('&');
+      return (await api<{ activities: ActivitySummary[] }>(`/activities${params ? `?${params}` : ''}`)).activities;
+    };
     try {
-      const res = await api<{ activities: ActivitySummary[] }>(`/activities${query ? `?${query}` : ''}`);
+      const here = await ask(areaAround(bounds));
       if (mine !== request.current) return;
-      setActivities(res.activities);
+      // Nothing in view: look everywhere once, so the list can say what there is elsewhere and take the visitor there.
+      const far = here.some(inside(bounds)) ? [] : await ask();
+      if (mine !== request.current) return;
+      setActivities(here);
+      setElsewhere(far);
+      setShownFor(bounds);
       setError(null);
     } catch (err) {
       if (mine === request.current) setError(errorMessage(err));
     }
-  }, [query]);
+  }, [query, bounds]);
 
-  // Reload shortly after the filters settle, and keep spots and times fresh while the map is open.
+  // Reload shortly after the filters or the map settle, and keep spots and times fresh while the map is open.
   useEffect(() => {
     const soon = setTimeout(load, 200);
     const poll = setInterval(load, 45_000);
@@ -120,8 +153,10 @@ export function Explore() {
   const inView = useMemo(() => {
     if (!activities) return [];
     if (!bounds) return activities;
-    return activities.filter((a) => a.lat >= bounds.south && a.lat <= bounds.north && a.lng >= bounds.west && a.lng <= bounds.east);
+    return activities.filter(inside(bounds));
   }, [activities, bounds]);
+  // The map has moved and the answer for the new view is still on its way.
+  const moved = bounds !== shownFor;
 
   const selected = activities?.find((a) => a.id === selectedId) ?? null;
   const filtered = query !== '';
@@ -172,7 +207,7 @@ export function Explore() {
   );
 
   let listBody;
-  if (error && !activities) {
+  if (error && (!activities || (moved && inView.length === 0))) {
     listBody = (
       <Empty icon={CloudOff} title="The map didn't load">
         <p>{error}</p>
@@ -181,7 +216,7 @@ export function Explore() {
         </button>
       </Empty>
     );
-  } else if (!activities) {
+  } else if (!activities || (moved && inView.length === 0)) {
     listBody = (
       <div className="skeletons" aria-hidden>
         {[0, 1, 2, 3].map((i) => (
@@ -189,7 +224,7 @@ export function Explore() {
         ))}
       </div>
     );
-  } else if (activities.length === 0) {
+  } else if (inView.length === 0 && elsewhere.length === 0) {
     listBody = filtered ? (
       <Empty icon={SearchX} title="Nothing matches those filters">
         <p>Loosen them up a little — or be the one who makes it happen.</p>
@@ -209,8 +244,8 @@ export function Explore() {
   } else if (inView.length === 0) {
     listBody = (
       <Empty icon={MapIcon} title="Nothing in this part of the map">
-        <p>{plural(activities.length, 'activity', 'activities')} elsewhere.</p>
-        <button className="btn btn--primary" onClick={() => map.current?.fit(activities)}>
+        <p>{plural(elsewhere.length, 'activity', 'activities')} elsewhere.</p>
+        <button className="btn btn--primary" onClick={() => map.current?.fit(elsewhere)}>
           Take me there
         </button>
         {sampleButton}
@@ -277,7 +312,7 @@ export function Explore() {
             </div>
           )}
           <div className="listhead">
-            <h1>{activities ? `${plural(inView.length, 'activity', 'activities')} in this area` : 'Finding activities…'}</h1>
+            <h1>{activities && !(moved && inView.length === 0) ? `${plural(inView.length, 'activity', 'activities')} in this area` : 'Finding activities…'}</h1>
             {filtered && (
               <button className="link" onClick={() => setFilters(NO_FILTERS)}>
                 Clear filters
@@ -301,6 +336,8 @@ export function Explore() {
           onViewChange={(v, b) => {
             memory.view = v;
             setBounds(b);
+            // A new view is a new attempt: an earlier failure says nothing about it.
+            setError(null);
           }}
         />
         {config.demoCities.length > 0 && (
@@ -352,7 +389,7 @@ export function Explore() {
         )}
       </button>
 
-      {sheetOpen && <FilterSheet filters={filters} setFilters={setFilters} count={activities?.length ?? 0} maxGroup={config.maxGroupSize} onClose={() => setSheetOpen(false)} />}
+      {sheetOpen && <FilterSheet filters={filters} setFilters={setFilters} count={inView.length} maxGroup={config.maxGroupSize} onClose={() => setSheetOpen(false)} />}
     </div>
   );
 }
