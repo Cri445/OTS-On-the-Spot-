@@ -163,9 +163,14 @@ const MIGRATIONS: string[] = [
     expires_at TEXT NOT NULL
   );
   `,
-  // 3: an index for counting the tickets of one activity, which every listing does for every activity it shows
+  // 3: an index for counting the tickets of one activity, which every listing does for every activity it shows;
+  //    and two-step login set-ups that were left half done are dropped
   `
   CREATE INDEX tickets_activity ON tickets(activity_id, status);
+
+  -- Until now a set-up could be begun with nothing but a session, by whoever held it. One that was left waiting
+  -- for its first code has to be started again, which now takes the password.
+  UPDATE users SET totp_pending = NULL;
   `,
 ];
 

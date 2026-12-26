@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { insertActivity, LIST_SQL } from '../activities';
+import type { UserRow } from '../auth';
 import { loadConfig, startupWarnings, type Config } from '../config';
 import { Db } from '../db';
 import { ensureDemoData } from '../demo';
@@ -12,6 +13,8 @@ import { ageOn } from '../identity';
 import { sweepOrphanImages } from '../images';
 import type { PaymentProvider } from '../payments';
 import { stepAt, totpAt } from '../totp';
+import { finishSetup } from '../twofactor';
+import { HttpError, type Ctx } from '../util';
 import { HOUR, startTestApp, type Client, type TestApp } from './helpers';
 
 /** A browser that has stepped into one of the demo personas. */
@@ -35,6 +38,26 @@ function scenario(name: string, fn: (t: TestApp) => Promise<void>, config: Parti
       t.close();
     }
   });
+}
+
+/**
+ * Hand `fn` a database file as the release before this one left it: schema
+ * version 2, without anything a later version adds. `fill` puts in what that
+ * release could have stored.
+ */
+function fromPreviousRelease(fill: (previous: DatabaseSync) => void, fn: (path: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), 'ots-'));
+  const path = join(dir, 'previous.db');
+  try {
+    new Db(path).close();
+    const previous = new DatabaseSync(path);
+    previous.exec('DROP INDEX IF EXISTS tickets_activity; PRAGMA user_version = 2;');
+    fill(previous);
+    previous.close();
+    fn(path);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 // ---------------------------------------------------------------- sessions
@@ -164,6 +187,26 @@ scenario('two-step login: its routes have a tight rate limit of their own', asyn
   assert.equal((await ana.post('/auth/logout')).status, 200, 'and logging in and out has its own budget');
 }, { rateLimit: true });
 
+test('two-step login: a set-up begun under the release before, with nothing but a session, has to be started again', () => {
+  const secret = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+  // Somebody who held Ana's session had a secret prepared for her account, and knows it. No password was asked for then.
+  const begun = (previous: DatabaseSync) =>
+    previous
+      .prepare(`INSERT INTO users (email, password_hash, display_name, avatar_color, totp_pending, created_at) VALUES ('ana@example.com', '!', 'Ana', '#12131a', ?, '2026-05-01T12:00:00.000Z')`)
+      .run(secret);
+  fromPreviousRelease(begun, (path) => {
+    const db = new Db(path);
+    const now = new Date('2026-06-01T12:00:00.000Z');
+    const ctx = { db, config: loadConfig({}), now: () => now } as Ctx;
+    const ana = db.get<UserRow>('SELECT * FROM users')!;
+    assert.equal(ana.totp_pending, null, 'the prepared secret is gone');
+    // So a code from it no longer switches two-step login on.
+    assert.throws(() => finishSetup(ctx, ana, totpAt(secret, stepAt(now.getTime()))), (err: unknown) => err instanceof HttpError && err.code === 'no_setup');
+    assert.equal(db.get<UserRow>('SELECT * FROM users')!.totp_enabled_at, null);
+    db.close();
+  });
+});
+
 // ------------------------------------------------------- simulated services
 
 scenario('simulated services: the app is told so whether or not demo mode is on', async (t) => {
@@ -204,23 +247,14 @@ scenario('listing: counting the tickets of an activity never reads the whole tic
 });
 
 test('listing: a database from the release before gets the tickets index when it is opened', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ots-'));
-  const path = join(dir, 'previous.db');
-  try {
-    new Db(path).close();
-    // As the previous release left it: schema version 2, no index on the tickets of an activity.
-    const previous = new DatabaseSync(path);
-    previous.exec('DROP INDEX tickets_activity; PRAGMA user_version = 2;');
-    previous.close();
-
+  // As the previous release left it: no index on the tickets of an activity.
+  fromPreviousRelease(() => {}, (path) => {
     const db = new Db(path);
     assert.ok(db.all<{ name: string }>(`PRAGMA index_list('tickets')`).some((index) => index.name === 'tickets_activity'));
     assert.deepEqual(ticketScans(db), []);
     db.close();
     new Db(path).close(); // opening it again changes nothing
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  });
 });
 
 scenario('listing: every filter is applied before the answer is cut off at 500', async (t) => {
