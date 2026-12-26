@@ -276,7 +276,7 @@ export async function refundTicket(ctx: Ctx, t: TicketRow, a: ActivityRow): Prom
   const putBack = (): boolean => {
     // While the refund was tried the spot was free, and someone else may have taken the last one.
     const now = getActivityView(ctx, a.id);
-    if (now.status === 'active' && now.capacity - now.taken < 1) return false;
+    if (now.capacity - now.taken < 1) return false;
     try {
       ctx.db.run(`UPDATE tickets SET status = 'active', cancelled_at = NULL WHERE id = ?`, t.id);
       return true;

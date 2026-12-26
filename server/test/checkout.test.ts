@@ -891,6 +891,33 @@ scenario("groups: a leader's payment does not count for a later hold where every
   assert.equal((await walletOf(host)).earnedCents, 0);
 });
 
+scenario('groups: a share does not count for a later hold where the leader pays for everyone', async (t) => {
+  const { id } = await hostActivity(t, { capacity: 6 });
+  const { leader, friends, code } = await formGroup(t, id, ['Lia', 'Max']);
+  await leader.post(`/groups/${code}/lock`, { payMode: 'split' });
+
+  const share = pauseNext(t, 'authorize');
+  const paying = friends[0].post(`/groups/${code}/pay`, PAY);
+  await share.reached;
+  // While Max's card is asked for his share, the leader decides to pay for both after all.
+  await leader.post(`/groups/${code}/release`);
+  const total = pauseNext(t, 'authorize');
+  const locking = leader.post(`/groups/${code}/lock`, { payMode: 'leader', ...PAY });
+  await total.reached;
+  share.carryOn();
+
+  const stale = await paying;
+  assert.equal(stale.status, 409, JSON.stringify(stale.body));
+  assert.equal(stale.body.error.code, 'hold_expired');
+  total.carryOn();
+  assert.equal((await locking).body.group.status, 'confirmed');
+  // One payment for two tickets, and nothing left waiting on Max's card.
+  const charges = [...t.payments.charges.values()].map((c) => [c.amountCents, c.status]);
+  assert.deepEqual(charges, [[100, 'captured'], [1000, 'voided'], [2000, 'captured']]);
+  assert.deepEqual((await walletOf(friends[0])).entries, []);
+  assert.equal(liveTickets(t, id).length, 2);
+});
+
 scenario('groups: a share worked out at one price is not taken for a later hold at another', async (t) => {
   const { host, id } = await hostActivity(t, { capacity: 6, priceCents: 1000 });
   const { leader, friends, code } = await formGroup(t, id, ['Lia', 'Max']);
