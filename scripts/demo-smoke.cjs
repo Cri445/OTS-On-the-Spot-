@@ -475,7 +475,11 @@ async function sketchMapVisit(browser) {
   await context.close();
 }
 
-/** Runs in a page before its own scripts: from then on IndexedDB takes `delay` ms longer to open, as on a busy disk. */
+/**
+ * Runs in a page before its own scripts: from then on IndexedDB takes `delay`
+ * ms longer to open, as on a busy disk. `window.storageAnswered` says when it
+ * finally has.
+ */
 function slowStorage(delay) {
   const open = IDBFactory.prototype.open;
   IDBFactory.prototype.open = function (...args) {
@@ -489,6 +493,7 @@ function slowStorage(delay) {
       setTimeout(() => {
         late.result = real.result;
         late.onsuccess?.(event);
+        window.storageAnswered = true;
       }, delay);
     real.onerror = (event) => {
       late.error = real.error;
@@ -525,6 +530,8 @@ async function twoTabsVisit(browser) {
   const { context, page: first } = await openWindow(browser);
   const second = watch(await context.newPage());
   const bio = (page) => page.locator('form textarea.input');
+  // Do something in one tab and wait for another to catch up, which it does by reloading itself once the change is saved.
+  const followedBy = async (follower, act) => (await Promise.all([act(), follower.waitForEvent('load')]))[0];
   let persona = '';
 
   await step('two tabs: friends added in one tab show up in the other', first, async () => {
@@ -545,9 +552,8 @@ async function twoTabsVisit(browser) {
   await step('two tabs: a change in the first tab keeps what the second one did', first, async () => {
     await go(first, '/profile');
     await bio(first).fill('Written in the first tab');
-    await first.getByRole('button', { name: 'Save', exact: true }).click();
-    await first.getByRole('button', { name: 'Save', exact: true }).and(first.locator(':disabled')).waitFor();
-    await first.waitForTimeout(1200);
+    await followedBy(second, () => first.getByRole('button', { name: 'Save', exact: true }).click());
+    // The visitor reloading it as well must not bring anything older back.
     await second.reload();
     await second.locator('.members li').nth(2).waitFor();
     await go(second, '/profile');
@@ -555,8 +561,7 @@ async function twoTabsVisit(browser) {
   });
 
   await step('two tabs: becoming someone else in one tab leaves both logged in', second, async () => {
-    persona = await personaInGuide(second, 'first');
-    await second.waitForTimeout(1200);
+    persona = await followedBy(first, () => personaInGuide(second, 'first'));
     for (const page of [first, second]) {
       await page.reload();
       await page.locator('.topbar__me').waitFor({ timeout: 30_000 });
@@ -593,8 +598,7 @@ async function twoTabsVisit(browser) {
     check(!reloaded.has(first) && !reloaded.has(second), 'a tab without storage made the others reload');
     await go(first, '/profile');
     await bio(first).fill('Written while a third tab was open');
-    await first.getByRole('button', { name: 'Save', exact: true }).click();
-    await second.waitForEvent('load');
+    await followedBy(second, () => first.getByRole('button', { name: 'Save', exact: true }).click());
     await sleep(1200);
     check(!reloaded.has(alone), 'the tab without storage was reloaded, which costs it the demo it holds');
     // Its login was its own business too.
@@ -629,15 +633,14 @@ async function slowStorageVisit(browser) {
 
   const slow = watch(await context.newPage());
   await step('slow storage: a visit that cannot wait for it gets a demo of its own', slow, async () => {
-    const wait = 3500;
-    await slow.addInitScript(slowStorage, wait);
-    const opened = Date.now();
+    // Longer than the demo is willing to wait for storage before it starts without it.
+    await slow.addInitScript(slowStorage, 3500);
     await slow.goto(baseUrl);
     await waitForMap(slow);
     await slow.locator('.topbar__me').waitFor();
     check((await slow.evaluate(() => window.otsDemo.skippedHours())) === 0, 'this visit should have started afresh');
-    // By now storage has answered after all. What the visitor does from here on is exactly what must not land on the saved demo.
-    await sleep(Math.max(0, opened + wait + 1000 - Date.now()));
+    // Then storage answers after all. What the visitor does from here on is exactly what must not land on the saved demo.
+    await slow.waitForFunction(() => window.storageAnswered);
     await personaInGuide(slow, 'first');
     await slow.evaluate(() => window.otsDemo.skipTime(7));
     await slow.waitForTimeout(1200);
