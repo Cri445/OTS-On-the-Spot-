@@ -47,7 +47,7 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
   <img src="docs/screenshots/phone-guide.png" alt="The demo guide on a phone" width="260">
 </p>
 
-<sub>The pictures of venues and people are drawn by the app itself (see `server/art/`), and the map in these screenshots is the app's built-in sketch map, which takes over whenever real map tiles cannot be loaded.</sub>
+<sub>The venue photographs are sample content from [Unsplash](https://unsplash.com) (sources in [`server/art/photos`](server/art/photos/README.md)); the profile pictures are drawn by the app itself. The map in these screenshots is the app's built-in sketch map, which takes over whenever real map tiles cannot be loaded.</sub>
 
 ## What's in it
 
@@ -89,7 +89,7 @@ In demo mode a **Demo guide** button sits in the top bar. It offers:
 - **Four cities** with sample activities — New York, Zürich, Berlin and London — and a "Jump to a city" control on the map.
 - In the browser-only demo: **skip a day ahead** (activities end and earnings become payable) and **start over**.
 
-Every sample activity has drawn pictures of its venue and every sample member a drawn profile picture, so the demo shows what the app looks like with real content in it.
+Every sample activity comes with photographs of its venue and every sample member with a profile picture, so the demo shows what the app looks like with real content in it. The profile pictures are drawn by the app rather than taken from photographs, so that no real person's face stands in for a made-up member.
 
 ## How the money works
 
@@ -183,7 +183,7 @@ server/    Express API + SQLite (Node's built-in driver)
   twofactor.ts    two-step login (totp.ts holds the code maths)
   db.ts           schema and migrations — older databases upgrade themselves on start
   demo.ts         demo mode: sample activities in four cities, personas, helpers
-  art/            the drawn venue scenes and profile pictures used by demo mode
+  art/            demo mode's pictures: venue photographs (photos/), drawn scenes for the rest, drawn profile pictures
   test/           API tests
 src/       React web app (Vite)
   pages/          one file per screen

@@ -38,19 +38,22 @@ export function saveImage(ctx: Ctx, ownerId: number, kind: ImageKind, body: unkn
 }
 
 /**
- * Store a picture the app drew itself (a sample venue or profile picture) and
- * return its id. This is the only way an SVG gets into the table: an SVG from
- * a stranger can carry script, so uploads stay limited to the photo formats.
- * Saving the same drawing for the same person again reuses the stored one, so
- * sample content can be put on the map any number of times without piling up
- * copies.
+ * Store a picture that comes with the app (for a sample venue or person) and
+ * return its id: a drawing, given as SVG text, or a photograph, given as bytes.
+ * This is the only way an SVG gets into the table: an SVG from a stranger can
+ * carry script, so uploads stay limited to the photo formats. Saving the same
+ * picture for the same person again reuses the stored one, so sample content
+ * can be put on the map any number of times without piling up copies.
  */
-export function saveSeedImage(ctx: Ctx, ownerId: number, kind: ImageKind, svg: string): string {
-  const bytes = new TextEncoder().encode(svg);
-  const stored = ctx.db.get<{ id: string }>('SELECT id FROM images WHERE owner_id = ? AND kind = ? AND mime = ? AND bytes = ?', ownerId, kind, DRAWING_TYPE, bytes);
+export function saveSeedImage(ctx: Ctx, ownerId: number, kind: ImageKind, picture: string | Uint8Array): string {
+  const drawing = typeof picture === 'string';
+  const bytes = drawing ? new TextEncoder().encode(picture) : picture;
+  const mime = drawing ? DRAWING_TYPE : sniffImage(bytes);
+  if (!mime) throw new Error('A sample photograph has to be a JPEG, PNG or WebP image.');
+  const stored = ctx.db.get<{ id: string }>('SELECT id FROM images WHERE owner_id = ? AND kind = ? AND mime = ? AND bytes = ?', ownerId, kind, mime, bytes);
   if (stored) return stored.id;
   const id = randomBytes(16).toString('hex');
-  ctx.db.run('INSERT INTO images (id, owner_id, kind, mime, bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, ownerId, kind, DRAWING_TYPE, bytes, nowIso(ctx));
+  ctx.db.run('INSERT INTO images (id, owner_id, kind, mime, bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, ownerId, kind, mime, bytes, nowIso(ctx));
   return id;
 }
 

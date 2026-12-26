@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { createApp } from '../app';
+import { photosFromDisk } from '../art/photo-files';
 import { loadConfig, type Config } from '../config';
 import { Db } from '../db';
 import { DemoIdentityProvider } from '../identity';
@@ -65,7 +66,7 @@ export async function startTestApp(overrides: Partial<Config> = {}): Promise<Tes
   const config: Config = { ...loadConfig({}), rateLimit: false, ...overrides };
   let clock = new Date('2026-06-01T12:00:00.000Z');
   const payments = new DemoPaymentProvider();
-  const ctx: Ctx = { db: new Db(':memory:'), config, now: () => clock, payments, identity: new DemoIdentityProvider() };
+  const ctx: Ctx = { db: new Db(':memory:'), config, now: () => clock, payments, identity: new DemoIdentityProvider(), photos: photosFromDisk };
   const server = createApp(ctx).listen(0);
   await once(server, 'listening');
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;

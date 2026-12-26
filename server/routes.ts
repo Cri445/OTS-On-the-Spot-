@@ -177,7 +177,7 @@ export function buildRouter(ctx: Ctx): Router {
     res
       // Ids are random and an image never changes, so browsers may keep it for good.
       .set('Cache-Control', 'public, max-age=31536000, immutable')
-      // The drawings of the sample content are SVG, which can carry script. Opened on its own,
+      // Some pictures of the sample content are SVG drawings, which can carry script. Opened on its own,
       // an image gets a locked box: nothing in it runs, loads or is taken for another kind of file.
       .set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox")
       .set('X-Content-Type-Options', 'nosniff')

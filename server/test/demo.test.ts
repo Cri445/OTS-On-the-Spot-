@@ -370,7 +370,7 @@ scenario("refill: what has run out is back at the next start — the host person
 
 // ---------------------------------------------------------------- pictures
 
-scenario('pictures: every sample activity and person has a drawn one, served so that it can do no harm', async (t) => {
+scenario('pictures: every sample activity and person has one, served so that it can do no harm', async (t) => {
   const visitor = t.anonymous();
   const list = await activities(visitor);
   assert.ok(list.every((a) => a.coverUrl && a.host.avatarUrl));
@@ -386,11 +386,17 @@ scenario('pictures: every sample activity and person has a drawn one, served so 
   for (const url of pictures) {
     const picture = await visitor.download(url);
     assert.equal(picture.status, 200);
-    assert.equal(picture.type, 'image/svg+xml');
+    // A photograph where one comes with the app, a drawing otherwise.
+    assert.ok(picture.type === 'image/webp' || picture.type === 'image/svg+xml', `${picture.type}`);
     assert.equal(picture.headers.get('content-security-policy'), STRICT_POLICY);
     assert.equal(picture.headers.get('x-content-type-options'), 'nosniff');
-    assert.ok(picture.bytes.toString('utf8').includes('<svg'));
+    if (picture.type === 'image/svg+xml') assert.ok(picture.bytes.toString('utf8').includes('<svg'));
+    else assert.equal(picture.bytes.subarray(8, 12).toString('latin1'), 'WEBP');
   }
+  // Most covers are photographs; a scene without one keeps its drawing.
+  const coverTypes = await Promise.all(list.map(async (a) => (await visitor.download(a.coverUrl)).type));
+  assert.ok(coverTypes.filter((type) => type === 'image/webp').length >= list.length - 4, 'photograph covers');
+  assert.ok(coverTypes.includes('image/svg+xml'), 'a drawn cover where there is no photograph');
   // The demo guests were given their pictures too.
   const guestPictures = t.ctx.db.all<{ mime: string }>(`SELECT i.mime FROM users u JOIN images i ON i.id = u.avatar_image WHERE u.is_demo = 1`);
   assert.ok(guestPictures.length >= 30 && guestPictures.every((p) => p.mime === 'image/svg+xml'));

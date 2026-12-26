@@ -6,12 +6,17 @@ import type { PaymentProvider } from './payments';
 import type { IdentityProvider } from './identity';
 
 /** Everything a request handler needs. Passed around instead of using globals so tests can swap parts. */
+/** Where the photographs for the sample content come from: the bytes of the one with this name, if there is one. */
+export type PhotoSource = (name: string) => Uint8Array | undefined;
+
 export interface Ctx {
   db: Db;
   config: Config;
   now: () => Date;
   payments: PaymentProvider;
   identity: IdentityProvider;
+  /** Photographs for the sample content. Without it the samples show the app's own drawings. */
+  photos?: PhotoSource;
 }
 
 export class HttpError extends Error {
