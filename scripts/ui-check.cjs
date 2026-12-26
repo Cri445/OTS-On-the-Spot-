@@ -1,0 +1,816 @@
+#!/usr/bin/env node
+/*
+ * Looks at the app in a real browser the way a visitor with a laptop, with a
+ * phone, or with only a keyboard would: nothing may be wider than the screen,
+ * dialogs stay on top and keep the keyboard, forms take what is typed, and a
+ * screen never shows what belonged to the one before it.
+ *
+ *   npm run build:demo
+ *   (serve dist-demo/ with any static file server)
+ *   node scripts/ui-check.cjs http://localhost:5331/
+ *
+ * Every check runs twice: at a desktop size (1280x800) and at a phone size
+ * (390x844).
+ *
+ * A second address is optional: the same app behind the real server in demo
+ * mode (npm run build, then npm start). The static demo answers the app's
+ * calls inside the page, where nothing can be watched or held back; with a
+ * real server the script also checks what the app sends over the network.
+ *
+ * Needs Playwright (npm install --no-save playwright). Screenshots of a
+ * failure go to UI_CHECK_SHOTS, or the system's temp folder. Exits with 1 when
+ * anything fails.
+ */
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { chromium } = require('playwright');
+
+const [baseUrl, serverUrl] = process.argv.slice(2);
+if (!baseUrl) {
+  console.error('Usage: node scripts/ui-check.cjs <staticDemoUrl> [realServerUrl]');
+  process.exit(1);
+}
+
+const SHOTS = process.env.UI_CHECK_SHOTS || path.join(os.tmpdir(), 'ots-ui-check');
+const PASSWORD = 'correct horse battery';
+const DEMO_PASSWORD = 'demo1234';
+const SIZES = [
+  { name: 'desktop', viewport: { width: 1280, height: 800 } },
+  { name: 'phone', viewport: { width: 390, height: 844 } },
+];
+const BLANK_TILE = '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#eef0e6"/></svg>';
+// What the address service is made to answer for any pin, so the checks can tell its wording from a host's own.
+const LOOKED_UP = { display_name: '7 Geocoder Lane, Stubtown', address: { house_number: '7', road: 'Geocoder Lane' } };
+// The longest title the form takes, without a single place to break it.
+const LONG_TITLE = 'Supercalifragilisticexpialidocious'.repeat(3).slice(0, 80);
+const LONG_LINK = 'https://www.instagram.com/maximilian.hohenzollern.official.family.account';
+// Far from every sample city: the middle of the South Pacific.
+const NOWHERE = { latitude: -40, longitude: -140 };
+
+let failed = false;
+const problems = [];
+
+function check(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+/** Run one named check. A failure is reported with a screenshot; the checks after it still run. */
+async function step(name, page, run) {
+  const started = Date.now();
+  try {
+    await run();
+    console.log(`  ok    ${name} (${Date.now() - started} ms)`);
+  } catch (err) {
+    failed = true;
+    const shot = path.join(SHOTS, `${name.replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 90)}.png`);
+    await page.screenshot({ path: shot }).catch(() => {});
+    console.log(`  FAIL  ${name}\n        ${String(err.message || err).split('\n')[0]}\n        screenshot: ${shot}`);
+    // Leave nothing open that would be in the way of the next check.
+    for (let i = 0; i < 2; i++) await page.keyboard.press('Escape').catch(() => {});
+  }
+}
+
+/** A browser window of one size, with the outside world stubbed: map tiles and the address service. */
+async function openWindow(browser, size, label) {
+  const context = await browser.newContext({ viewport: size.viewport, geolocation: NOWHERE, permissions: ['geolocation'] });
+  context.setDefaultTimeout(15_000);
+  // The opening animation plays once per session; skip it here.
+  await context.addInitScript(() => {
+    try {
+      sessionStorage.setItem('ots:intro-played', '1');
+    } catch {
+      /* no storage, nothing to skip */
+    }
+  });
+  await context.route(/\/\/tile\.openstreetmap\.org\//, (route) => route.fulfill({ status: 200, contentType: 'image/svg+xml', body: BLANK_TILE }));
+  await context.route(/\/\/nominatim\.openstreetmap\.org\//, (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(route.request().url().includes('/reverse') ? LOOKED_UP : []) }),
+  );
+  const page = await context.newPage();
+  page.on('pageerror', (err) => problems.push(`${label}: page error: ${err.message}`));
+  return { context, page };
+}
+
+// ---- Things a visitor does ------------------------------------------------
+
+const pins = (page) => page.locator('.explore__map .leaflet-marker-icon');
+const toastSaying = (page, text) => page.locator('.toast', { hasText: text });
+const hasFocus = (locator) => locator.evaluate((el) => el === document.activeElement);
+
+/** How many pixels the page is wider than the screen. */
+const sideways = (page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+
+async function fitsScreen(page, what) {
+  const extra = await sideways(page);
+  check(extra <= 1, `${what} is ${extra} px wider than the screen`);
+}
+
+/** The whole element is on screen from left to right. */
+async function insideScreen(page, locator, what) {
+  const box = await locator.boundingBox();
+  const width = page.viewportSize().width;
+  check(box && box.x >= -1 && box.x + box.width <= width + 1, `${what} runs off the screen (from ${box && Math.round(box.x)} to ${box && Math.round(box.x + box.width)} of ${width} px)`);
+}
+
+/** The code an authenticator app would show for a key right now (RFC 6238). */
+function authenticatorCode(key) {
+  const bits = [...key.replace(/\s/g, '')].map((ch) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(ch).toString(2).padStart(5, '0')).join('');
+  const secret = Buffer.from(bits.match(/.{8}/g).map((byte) => parseInt(byte, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
+  const mac = crypto.createHmac('sha1', secret).update(counter).digest();
+  const at = mac[mac.length - 1] & 0x0f;
+  return String((mac.readUInt32BE(at) & 0x7fffffff) % 1_000_000).padStart(6, '0');
+}
+
+/**
+ * Press Tab and Shift+Tab more often than the dialog has controls: focus must
+ * never leave it. Then Escape closes it and focus is back where it came from.
+ */
+async function keepsTheKeyboard(page, dialog, opener, what) {
+  const inside = () => dialog.evaluate((el) => el.contains(document.activeElement));
+  for (let i = 1; i <= 12; i++) {
+    await page.keyboard.press('Tab');
+    check(await inside(), `${what}: Tab number ${i} took focus out of the dialog`);
+  }
+  for (let i = 1; i <= 14; i++) {
+    await page.keyboard.press('Shift+Tab');
+    check(await inside(), `${what}: Shift+Tab number ${i} took focus out of the dialog`);
+  }
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  check(await hasFocus(opener), `${what}: after closing, focus did not go back to what opened it`);
+}
+
+/** Everything one visit needs to know about the build it is looking at. */
+function visitor(page, size, origin, hashRouter) {
+  const phone = size.name === 'phone';
+
+  /** Go to a screen by its in-app path, without loading the page anew where the build allows it. */
+  const go = (appPath) => (hashRouter ? page.evaluate((to) => void (window.location.hash = to), appPath) : page.goto(new URL(appPath.replace(/^\//, ''), origin).href));
+  const here = () => (hashRouter ? new URL(page.url()).hash.slice(1) : new URL(page.url()).pathname + new URL(page.url()).search);
+
+  /** The map over the home city, with what is there loaded. An earlier check may have left it anywhere. */
+  async function openMap() {
+    await go('/');
+    await page.locator('.citypick select').selectOption({ index: 1 });
+    await page.locator('.explore__list .acard').first().waitFor({ state: 'attached', timeout: 30_000 });
+    await page.waitForTimeout(600);
+  }
+
+  /** The map with its list of activities showing. On a phone the list is behind a button. */
+  async function openList() {
+    await openMap();
+    if (phone && (await page.locator('.explore').getAttribute('data-view')) === 'map') await page.locator('.viewtoggle').click();
+  }
+
+  /** Open an activity from the list: one with a photo, a price and room left, that this visitor has nothing to do with yet. */
+  async function openSample(nth = 0) {
+    await openList();
+    const cards = page.locator('.explore__list .acard').filter({ has: page.locator('.acard__thumb') }).filter({ hasNot: page.locator('.spots.is-full') }).filter({ hasNot: page.locator('.price--free') }).filter({ hasNotText: 'Supercali' });
+    await cards.nth(nth).click();
+    await page.locator('.joinbox').waitFor();
+    return here();
+  }
+
+  async function become(name) {
+    await page.getByRole('button', { name: 'Demo guide' }).click();
+    const guide = page.getByRole('dialog', { name: 'Demo guide' });
+    await guide.locator('.persona', { hasText: name }).click();
+    await guide.locator('.persona.is-on', { hasText: name }).waitFor();
+    await page.keyboard.press('Escape');
+    await guide.waitFor({ state: 'detached' });
+  }
+
+  /** Fill in the host form and stop at the payment sheet. */
+  async function fillHostForm({ title, address = '12 Check Street, 4th floor', price = '5' }) {
+    await go('/host');
+    await page.getByLabel('Title', { exact: true }).fill(title);
+    await page.getByRole('radio', { name: 'Party', exact: true }).click();
+    await page.getByRole('radio', { name: /Lively/ }).click();
+    await page.locator('.map-canvas--picker').click({ position: { x: 150, y: 150 } });
+    await page.locator('.map-canvas--picker .pin-dot').waitFor();
+    await page.getByLabel('Address or meeting point').fill(address);
+    await page.locator('.moneyinput input').fill(price);
+    await page.getByRole('button', { name: /^Continue/ }).click();
+    const sheet = page.getByRole('dialog', { name: 'Put it on the map' });
+    await sheet.waitFor();
+    return sheet;
+  }
+
+  /** Host an activity and return its in-app path. */
+  async function host(details) {
+    const sheet = await fillHostForm(details);
+    await sheet.getByRole('button', { name: /Pay .* & publish/ }).click();
+    await page.getByRole('heading', { level: 1, name: details.title }).waitFor();
+    return here();
+  }
+
+  /** The main menu: across the top on a desktop, along the bottom on a phone. */
+  const menu = (name) => (phone ? page.locator('.tabbar').getByRole('link', { name }) : page.locator('.topnav').getByRole('link', { name, exact: true }));
+
+  return { phone, go, here, openMap, openList, openSample, become, fillHostForm, host, menu };
+}
+
+// ---- The static demo, once per screen size ---------------------------------
+
+async function demoVisit(browser, size) {
+  console.log(`Static demo at ${baseUrl}, ${size.name} ${size.viewport.width}x${size.viewport.height}`);
+  const { context, page } = await openWindow(browser, size, size.name);
+  const v = visitor(page, size, baseUrl, true);
+  const stamp = Date.now().toString(36);
+  let longPath = '';
+  let samplePath = '';
+
+  await step('the demo opens with the visitor logged in', page, async () => {
+    await page.goto(`${baseUrl}?nointro`);
+    await pins(page).first().waitFor({ state: 'attached', timeout: 30_000 });
+    await page.locator('.topbar__me').waitFor();
+    check(await page.evaluate(() => typeof window.otsDemo?.skipTime === 'function'), 'the demo controls are missing');
+  });
+
+  // ---- The host form ----
+
+  await step('host form: nothing is wider than the screen', page, async () => {
+    await v.go('/host');
+    await page.getByLabel('Title', { exact: true }).waitFor();
+    await fitsScreen(page, 'the host form');
+    for (const card of await page.locator('.hostform__main .card').all()) await insideScreen(page, card, 'a card of the host form');
+    await insideScreen(page, page.locator('.placesearch .search'), 'the address search field');
+  });
+
+  await step('host form: the spots field takes "25" after being emptied', page, async () => {
+    await v.go('/host');
+    const spots = page.locator('.stepper__input');
+    await spots.click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.press('Backspace');
+    check((await spots.inputValue()) === '', `an emptied field should stay empty while typing, but shows "${await spots.inputValue()}"`);
+    await page.keyboard.type('25');
+    check((await spots.inputValue()) === '25', `typing 25 into the emptied field gave "${await spots.inputValue()}"`);
+    await page.locator('.summary .tag', { hasText: '25 spots' }).waitFor();
+    // Left empty, the field goes back to the last number that counted, and the buttons carry on from there.
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Tab');
+    check((await spots.inputValue()) === '25', `leaving the field empty should bring back 25, got "${await spots.inputValue()}"`);
+    await page.getByRole('button', { name: 'More spots' }).click();
+    check((await spots.inputValue()) === '26', `one more than 25 should be 26, got "${await spots.inputValue()}"`);
+  });
+
+  await step('host form: the pin can be placed and nudged with the keyboard alone', page, async () => {
+    await v.go('/host');
+    const map = page.locator('.map-canvas--picker');
+    await map.waitFor();
+    check((await map.locator('.pin-dot').count()) === 0, 'a new form should start without a pin');
+    await map.focus();
+    await page.keyboard.press('Enter');
+    await map.locator('.pin-dot').waitFor();
+    check((await map.locator('.pin-dot').count()) === 1, 'Enter on the map should drop exactly one pin');
+    const pin = map.locator('.pin-anchor');
+    await pin.focus();
+    const before = await map.locator('.pin-dot').boundingBox();
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(150);
+    const after = await map.locator('.pin-dot').boundingBox();
+    check(Math.abs(after.x - before.x - 24) <= 3 && Math.abs(after.y - before.y) <= 1, `three presses of the right arrow should move the pin 24 px to the right, it moved ${Math.round(after.x - before.x)} px`);
+    check(await hasFocus(map.locator('.pin-anchor')), 'the pin should keep the keyboard after it was moved');
+  });
+
+  // ---- The map and its list ----
+
+  await step('map: only what is near is loaded, and "Take me there" still finds the rest', page, async () => {
+    await v.openMap();
+    const near = await pins(page).count();
+    // The visitor's "own location" is the middle of the ocean here.
+    await page.getByRole('button', { name: 'Go to my location' }).click();
+    const empty = page.locator('.explore__list .empty', { hasText: 'Nothing in this part of the map' });
+    await empty.waitFor({ state: 'attached' });
+    const elsewhere = Number(/(\d+) activit/.exec(await empty.textContent())?.[1]);
+    check(elsewhere >= 20, `far from everything the list should count what is elsewhere, it says ${elsewhere}`);
+    check(near >= 5 && near < elsewhere, `the map opened with ${near} pins while there are ${elsewhere} activities in the world: it should load the ones around it only`);
+    if (v.phone) await page.locator('.viewtoggle').click();
+    await empty.getByRole('button', { name: 'Take me there' }).click();
+    await page.locator('.explore__list .acard').first().waitFor({ state: 'attached' });
+  });
+
+  await step('filters: the sheet promises the number of activities the list then shows', page, async () => {
+    await v.openMap();
+    await page.getByRole('button', { name: /^Filters/ }).click();
+    const sheet = page.getByRole('dialog', { name: 'Filters' });
+    await sheet.getByRole('button', { name: 'Next 7 days' }).click();
+    await page.waitForTimeout(1000);
+    const promised = Number(/Show (\d+)/.exec(await sheet.getByRole('button', { name: /^Show / }).textContent())?.[1]);
+    await sheet.getByRole('button', { name: /^Show / }).click();
+    await sheet.waitFor({ state: 'detached' });
+    const shown = Number(/(\d+) activit/.exec(await page.locator('.listhead h1').textContent())?.[1]);
+    check(promised === shown && shown > 0, `the sheet said "Show ${promised}" and the list then showed ${shown}`);
+    await page.getByRole('button', { name: 'Clear filters' }).first().click();
+  });
+
+  // ---- Dialogs ----
+
+  await step('activity page: after scrolling down, the Pay button can be pressed', page, async () => {
+    samplePath = await v.openSample(0);
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await page.waitForTimeout(300);
+    await page.getByRole('button', { name: /^Join · / }).click();
+    const sheet = page.getByRole('dialog', { name: 'Get your spot' });
+    const pay = sheet.getByRole('button', { name: /^Pay / });
+    await pay.waitFor();
+    await page.waitForTimeout(300);
+    const box = await pay.boundingBox();
+    const at = (x, y) => page.evaluate(([px, py]) => { const el = document.elementFromPoint(px, py); return el?.closest('.modal') ? 'the dialog' : el?.closest('.modal-backdrop') ? 'the dimmed layer' : (el?.className || el?.tagName || 'nothing').toString().split(' ')[0]; }, [x, y]);
+    const onButton = await at(box.x + box.width / 4, box.y + box.height / 2);
+    check(onButton === 'the dialog', `the left part of the Pay button is covered by "${onButton}"`);
+    const onTopBar = await at(size.viewport.width / 2, 20);
+    check(onTopBar !== 'topbar' && !/^brand|^topnav|^demo-chip|^btn/.test(onTopBar), `the top bar is still on top of the open sheet (found "${onTopBar}")`);
+    await page.mouse.click(box.x + box.width / 4, box.y + box.height / 2);
+    await page.locator('.ticketcode').waitFor();
+  });
+
+  await step('dialogs keep the keyboard: payment sheet', page, async () => {
+    await v.openSample(1);
+    const join = page.getByRole('button', { name: /^Join · / });
+    await join.click();
+    const sheet = page.getByRole('dialog', { name: 'Get your spot' });
+    await sheet.waitFor();
+    await keepsTheKeyboard(page, sheet, join, 'payment sheet');
+  });
+
+  await step('dialogs keep the keyboard: photos', page, async () => {
+    const photo = page.locator('.hero__photo');
+    await photo.click();
+    const viewer = page.getByRole('dialog', { name: 'Photos' });
+    await viewer.waitFor();
+    await keepsTheKeyboard(page, viewer, photo, 'photo viewer');
+  });
+
+  await step('dialogs keep the keyboard: filters and the demo guide', page, async () => {
+    await v.openMap();
+    const filters = page.getByRole('button', { name: /^Filters/ });
+    await filters.click();
+    await page.getByRole('dialog', { name: 'Filters' }).waitFor();
+    await keepsTheKeyboard(page, page.getByRole('dialog', { name: 'Filters' }), filters, 'filters');
+    const chip = page.getByRole('button', { name: 'Demo guide' });
+    await chip.click();
+    await page.getByRole('dialog', { name: 'Demo guide' }).waitFor();
+    await keepsTheKeyboard(page, page.getByRole('dialog', { name: 'Demo guide' }), chip, 'demo guide');
+  });
+
+  await step('an address that cannot be loaded shows an error, not the screen before it', page, async () => {
+    await v.go(samplePath);
+    const title = await page.locator('.detail__head h1').textContent();
+    await v.go('/a/999999');
+    await page.getByRole('heading', { name: "That didn't load" }).waitFor();
+    check((await page.getByRole('heading', { level: 1, name: title }).count()) === 0, 'the activity that was open before is still on screen');
+  });
+
+  // ---- Long words ----
+
+  await step('long words: the publish sheet, the activity page and the list on the map fit the screen', page, async () => {
+    const sheet = await v.fillHostForm({ title: LONG_TITLE });
+    await insideScreen(page, sheet, 'the payment sheet');
+    await insideScreen(page, sheet.locator('.order li').first().locator('span').last(), 'the price in the payment sheet');
+    await insideScreen(page, sheet.getByRole('button', { name: 'Close' }), 'the close button of the payment sheet');
+    await sheet.getByRole('button', { name: /Pay .* & publish/ }).click();
+    await page.getByRole('heading', { level: 1, name: LONG_TITLE }).waitFor();
+    longPath = v.here();
+    await fitsScreen(page, 'the activity page');
+    await v.openList();
+    const card = page.locator('.explore__list .acard', { hasText: LONG_TITLE });
+    await card.waitFor();
+    const list = page.locator('.explore__list');
+    const wider = await list.evaluate((el) => el.scrollWidth - el.clientWidth);
+    check(wider <= 1, `the list on the map is ${wider} px wider than its column`);
+    for (const price of await list.locator('.acard .price').all()) await insideScreen(page, price, 'a price in the list');
+    await fitsScreen(page, 'the map screen');
+  });
+
+  await step('long words: hosting, the door list and a profile with a link in the bio fit the screen', page, async () => {
+    check(longPath, 'needs the activity with the long title');
+    await v.go('/hosting');
+    await page.locator('.hostrow', { hasText: LONG_TITLE }).waitFor();
+    await fitsScreen(page, 'the hosting page');
+    await v.go(`${longPath}/door`);
+    await page.getByRole('heading', { level: 1, name: LONG_TITLE }).waitFor();
+    await fitsScreen(page, 'the door list');
+    await v.go('/profile');
+    await page.getByLabel(/^Bio/).fill(LONG_LINK);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await toastSaying(page, 'Profile saved.').waitFor();
+    await page.getByRole('link', { name: 'View public profile' }).click();
+    await page.getByText(LONG_LINK).waitFor();
+    await fitsScreen(page, 'the public profile');
+  });
+
+  // ---- Editing ----
+
+  await step('host form: moving the pin leaves a hand-written address alone', page, async () => {
+    check(longPath, 'needs the activity hosted earlier');
+    await v.go(`${longPath}/edit`);
+    const address = page.getByLabel('Address or meeting point');
+    await address.waitFor();
+    const written = await address.inputValue();
+    check(written === '12 Check Street, 4th floor', `the form should open with the saved address, got "${written}"`);
+    const pin = await page.locator('.map-canvas--picker .pin-dot').boundingBox();
+    await page.locator('.map-canvas--picker').click({ position: { x: 60, y: 60 } });
+    // Time enough for the address service (stubbed here) to answer, if it was asked.
+    await page.waitForTimeout(700);
+    const moved = await page.locator('.map-canvas--picker .pin-dot').boundingBox();
+    check(Math.abs(moved.x - pin.x) + Math.abs(moved.y - pin.y) > 20, 'the pin did not move');
+    check((await address.inputValue()) === written, `moving the pin replaced the address with "${await address.inputValue()}"`);
+  });
+
+  await step('"Host an activity" opened from the edit screen is an empty form', page, async () => {
+    check(longPath, 'needs the activity hosted earlier');
+    await v.go(`${longPath}/edit`);
+    await page.getByRole('heading', { name: 'Edit your activity' }).waitFor();
+    await (v.phone ? page.locator('.tabbar').getByRole('link', { name: 'Host' }) : page.locator('.topbar').getByRole('link', { name: /Host an activity/ })).click();
+    await page.getByRole('heading', { name: 'Host an activity' }).waitFor();
+    check((await page.getByLabel('Title', { exact: true }).inputValue()) === '', 'the new form still carries the title of the activity that was being edited');
+    check((await page.getByLabel('Address or meeting point').inputValue()) === '', 'the new form still carries the address of the activity that was being edited');
+    check((await page.locator('.map-canvas--picker .pin-dot').count()) === 0, 'the new form still carries the pin of the activity that was being edited');
+    check((await page.getByText('Guests have already joined').count()) === 0, 'the new form says guests have already joined');
+    await page.getByRole('button', { name: 'Continue · $1' }).waitFor();
+  });
+
+  await step('dialogs keep the keyboard: cancelling an activity', page, async () => {
+    check(longPath, 'needs the activity hosted earlier');
+    await v.go(longPath);
+    const cancel = page.getByRole('button', { name: 'Cancel this activity' });
+    await cancel.click();
+    const dialog = page.getByRole('dialog', { name: 'Cancel this activity?' });
+    await dialog.waitFor();
+    await keepsTheKeyboard(page, dialog, cancel, 'cancel confirmation');
+  });
+
+  // ---- As a guest who has not verified her ID ----
+
+  await step('long words: the payment sheet of a guest fits the screen', page, async () => {
+    check(longPath, 'needs the activity with the long title');
+    await v.become('Lia');
+    await v.go(longPath);
+    await page.getByRole('button', { name: /^Join · / }).click();
+    const sheet = page.getByRole('dialog', { name: 'Get your spot' });
+    await sheet.waitFor();
+    await insideScreen(page, sheet, 'the payment sheet');
+    await insideScreen(page, sheet.locator('.order__total span').last(), 'the total in the payment sheet');
+    await insideScreen(page, sheet.getByRole('button', { name: 'Close' }), 'the close button of the payment sheet');
+    await insideScreen(page, sheet.getByRole('button', { name: /^Pay / }), 'the Pay button');
+    await page.keyboard.press('Escape');
+  });
+
+  await step('group lobby: fits the screen, says its link stays in this browser, and words a group of one properly', page, async () => {
+    check(longPath, 'needs the activity with the long title');
+    await v.go(longPath);
+    check((await page.locator('.pagebar').getByRole('button', { name: 'Share' }).count()) === 0, 'the demo offers to share an activity that only exists in this browser');
+    await page.getByRole('button', { name: /Party up with friends/ }).click();
+    const invite = page.locator('.invite');
+    await invite.waitFor();
+    await fitsScreen(page, 'the group lobby');
+    check(/opens only here/.test(await invite.textContent()), 'the lobby should say that the invite link opens in this browser only');
+    check(!/Send them this link/.test(await invite.textContent()), 'the lobby still says to send the link to friends');
+    check((await invite.getByRole('button', { name: 'Share' }).count()) === 0, 'the lobby offers to share a link that only works in this browser');
+    check((await invite.getByLabel('Invite link').inputValue()).includes('#/g/'), 'the invite link should still be shown, to open in another tab');
+    const fine = await page.locator('.lobby__action .fineprint').textContent();
+    check(/Everyone in the group gets a spot, or nobody does/.test(fine) && !/All 1 of you/.test(fine), `a group of one reads "${fine}"`);
+  });
+
+  await step('group lobby: a wrong link shows an error with a way out, and "Try again" does not reload the page', page, async () => {
+    const title = await page.locator('.lobby__activity h1').textContent();
+    await v.go('/g/NOPE1234');
+    await page.getByText('That group link is not valid.').waitFor();
+    check((await page.getByText(title).count()) === 0, 'the group that was open before is still on screen');
+    await page.getByRole('link', { name: 'Go to the map' }).waitFor();
+    await page.evaluate(() => void (window.stillTheSamePage = true));
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await page.getByText('That group link is not valid.').waitFor();
+    check(await page.evaluate(() => window.stillTheSamePage === true), '"Try again" loaded the whole page anew');
+  });
+
+  await step('dialogs keep the keyboard: the ID check opens on its first field', page, async () => {
+    await v.go('/profile');
+    const verify = page.getByRole('button', { name: 'Verify my ID' });
+    await verify.click();
+    const dialog = page.getByRole('dialog', { name: 'Verify your ID' });
+    await dialog.waitFor();
+    check(await hasFocus(dialog.getByLabel('Full legal name')), 'the name field asks for focus when the ID check opens, and did not get it');
+    await keepsTheKeyboard(page, dialog, verify, 'ID check');
+  });
+
+  // ---- A finished group, seen from outside ----
+
+  await step('group lobby: someone outside a finished group is not told they are in', page, async () => {
+    await v.become('Demo');
+    await page.getByRole('button', { name: 'Demo guide' }).click();
+    await page.getByRole('dialog', { name: 'Demo guide' }).getByRole('button', { name: /Start a group/ }).click();
+    await page.locator('.members li').nth(2).waitFor();
+    await page.getByRole('button', { name: /I'll pay for everyone/ }).click();
+    await page.getByRole('dialog', { name: 'Pay for the group' }).getByRole('button', { name: /^Pay / }).click();
+    await page.getByRole('heading', { name: "You're all in" }).waitFor();
+    const lobby = v.here();
+    // Demo is rightly told so; let that message pass before somebody else looks.
+    await toastSaying(page, "You're all in!").waitFor({ state: 'detached' });
+    await v.become('Tim');
+    await v.go(lobby);
+    await page.getByRole('heading', { name: 'This group is complete' }).waitFor();
+    check((await page.getByText("You're all in").count()) === 0, 'a visitor without a ticket is told "You\'re all in"');
+    await page.getByRole('link', { name: 'See the activity' }).waitFor();
+  });
+
+  // ---- Logging in ----
+
+  await step('a failed login leaves no error on the sign-up form', page, async () => {
+    await v.go('/profile');
+    await page.getByRole('button', { name: 'Log out' }).click();
+    await v.go('/login');
+    await page.getByLabel('E-mail').fill('nobody@example.com');
+    await page.getByLabel(/^Password/).fill('not the password');
+    await page.getByRole('button', { name: 'Log in', exact: true }).click();
+    await page.getByRole('alert').filter({ hasText: 'Wrong e-mail or password.' }).waitFor();
+    await page.getByRole('link', { name: 'Create an account' }).click();
+    await page.getByRole('heading', { name: 'Join OTS' }).waitFor();
+    check((await page.getByRole('alert').count()) === 0, 'the sign-up form opens with the error of the failed login');
+  });
+
+  await step('two-step login: the password comes first, the recovery codes stay until their own button, "copied" only when copied', page, async () => {
+    await v.go('/signup');
+    await page.getByLabel('What should people call you?').fill('Tess Tester');
+    await page.getByLabel('E-mail').fill(`tess-${stamp}@example.com`);
+    await page.getByLabel(/^Password/).fill(PASSWORD);
+    await page.getByLabel(/or older/).check();
+    await page.getByRole('button', { name: 'Create my account' }).click();
+    await page.locator('.topbar__me').waitFor();
+    await v.go('/profile');
+    const turnOn = page.getByRole('button', { name: 'Turn on' });
+    await turnOn.click();
+    const setup = page.getByRole('dialog', { name: 'Turn on two-step login' });
+    const password = setup.getByLabel('Password');
+    await password.waitFor();
+    check(await hasFocus(password), 'the password field asks for focus when the dialog opens, and did not get it');
+    check((await setup.locator('code.secret').count()) === 0, 'the key for the authenticator app is shown before the password was given');
+    await password.fill(PASSWORD);
+    await setup.getByRole('button', { name: 'Continue' }).click();
+    const key = await setup.locator('code.secret').innerText();
+    await setup.getByLabel('The 6-digit code the app shows').fill(authenticatorCode(key));
+    await setup.getByRole('button', { name: 'Turn on' }).click();
+    const codes = page.getByRole('dialog', { name: 'Save your recovery codes' });
+    await codes.locator('.recovery li').first().waitFor();
+    // Shown this once: neither Escape nor a press beside the dialog may take them away.
+    await page.keyboard.press('Escape');
+    await page.mouse.click(4, 4);
+    await page.waitForTimeout(300);
+    check((await codes.locator('.recovery li').count()) === 8, 'Escape or a press beside the dialog closed the recovery codes');
+    check((await codes.getByRole('button', { name: 'Close' }).count()) === 0, 'the recovery codes dialog has a close button besides "I\'ve saved them"');
+    // A browser that refuses the clipboard: nothing was copied, so nothing may say so.
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.reject(new Error('refused')) } }));
+    await codes.getByRole('button', { name: 'Copy' }).click();
+    await toastSaying(page, "Couldn't copy").waitFor();
+    check((await toastSaying(page, 'Recovery codes copied.').count()) === 0, '"Recovery codes copied." was announced although nothing was copied');
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text) => Promise.resolve(void (window.copied = text)) } }));
+    await codes.getByRole('button', { name: 'Copy' }).click();
+    await toastSaying(page, 'Recovery codes copied.').waitFor();
+    check((await page.evaluate(() => window.copied.split('\n').length)) === 8, 'the copy should hold all eight codes');
+    await codes.getByRole('button', { name: "I've saved them" }).click();
+    await codes.waitFor({ state: 'detached' });
+  });
+
+  // ---- Checks that move the demo's clock come last ----
+
+  await step('an activity that is already under way can still be edited', page, async () => {
+    const started = await v.host({ title: `Under way ${stamp}` });
+    // It was set to start within the next hour and a half and to last two hours.
+    await page.evaluate(() => window.otsDemo.skipTime(2));
+    await v.go(`${started}/edit`);
+    await page.getByLabel(/^Description/).fill('Bring a friend.');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await toastSaying(page, 'Changes saved.').waitFor();
+    await page.getByText('Bring a friend.').waitFor();
+  });
+
+  await step('a session that ended behind the app leads to the login screen, and from there back', page, async () => {
+    await v.go('/hosting');
+    await page.getByRole('heading', { name: 'Hosting' }).waitFor();
+    // Every session is good for 30 days; five weeks later this one is gone, and the app has not been told.
+    await page.evaluate(() => window.otsDemo.skipTime(24 * 36));
+    await v.menu('Wallet').click();
+    await page.getByRole('heading', { name: 'Welcome back' }).waitFor();
+    check(v.here() === '/login?next=%2Fwallet', `the login screen should remember where the visitor was going, the address is "${v.here()}"`);
+    await page.getByRole('button', { name: 'Log in as Demo' }).click();
+    await page.getByRole('heading', { name: 'Wallet' }).waitFor();
+    check(v.here() === '/wallet', `after logging in the visitor should be back on the wallet, the address is "${v.here()}"`);
+  });
+
+  await step('looking at the tab again notices that somebody logged out elsewhere', page, async () => {
+    await page.evaluate(() => window.otsDemo.skipTime(24 * 36));
+    await page.evaluate(() => void window.dispatchEvent(new Event('focus')));
+    await page.getByRole('heading', { name: 'Welcome back' }).waitFor();
+  });
+
+  await context.close();
+}
+
+// ---- The real server: what the app sends ------------------------------------
+
+async function serverVisit(browser) {
+  console.log(`Real server at ${serverUrl}`);
+  const size = SIZES[0];
+  const { context, page } = await openWindow(browser, size, 'server');
+  const v = visitor(page, size, serverUrl, false);
+  const api = (suffix) => (url) => url.pathname.startsWith('/api') && suffix.test(url.pathname);
+  const stamp = Date.now().toString(36);
+
+  /** Remember every request to one kind of address from now on. */
+  function watch(matches) {
+    const seen = [];
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (matches(url)) seen.push({ method: request.method(), url, body: request.postDataJSON?.() ?? null });
+    });
+    return seen;
+  }
+
+  const lists = watch((url) => url.pathname === '/api/activities');
+
+  await step('server: log in as Demo', page, async () => {
+    await page.goto(new URL('login?nointro', serverUrl).href);
+    await page.getByRole('button', { name: 'Log in as Demo' }).click();
+    await page.locator('.topbar__me').waitFor();
+  });
+
+  await step('server: the map asks for the area it shows, and again when it moves', page, async () => {
+    await v.go('/');
+    await pins(page).first().waitFor({ state: 'attached', timeout: 30_000 });
+    await page.waitForTimeout(600);
+    const box = (request) => (request.url.searchParams.get('bbox') ?? '').split(',').map(Number);
+    const asked = lists.filter((r) => r.method === 'GET');
+    check(asked.length >= 1, 'the map did not ask for any activities');
+    for (const request of asked) check(box(request).length === 4 && box(request).every(Number.isFinite), `the map asked for activities without saying where: ${request.url.search || '(no query)'}`);
+    const [south, west, north, east] = box(asked[asked.length - 1]);
+    check(south < north && west < east && north - south < 5, `the area asked for should be the part of the world on screen, got ${[south, west, north, east]}`);
+    const before = asked.length;
+    await page.locator('.citypick select').selectOption('berlin');
+    await page.waitForFunction(() => /^[1-9]\d* activit/.test(document.querySelector('.listhead h1')?.textContent ?? ''));
+    const moved = lists.filter((r) => r.method === 'GET').slice(before);
+    const there = moved.map(box).some(([s, w, n, e]) => s < 52.52 && n > 52.52 && w < 13.405 && e > 13.405);
+    check(there, 'after jumping to Berlin the map should ask for the area around Berlin');
+    // Moving the map is one question once it has come to rest, not one per frame of the flight.
+    check(moved.length <= 3, `one jump to another city caused ${moved.length} requests`);
+    await page.locator('.citypick select').selectOption('new-york');
+    await page.waitForFunction(() => /^[1-9]\d* activit/.test(document.querySelector('.listhead h1')?.textContent ?? ''));
+  });
+
+  let activityId = 0;
+  await step('server: joining says which price and guest rules were on screen, and a change of them reloads the page', page, async () => {
+    const at = await v.openSample(0);
+    activityId = Number(/\/a\/(\d+)/.exec(at)[1]);
+    const shown = (await (await context.request.get(new URL(`api/activities/${activityId}`, serverUrl).href)).json()).activity;
+    let sent = null;
+    await page.route(`**/api/activities/${activityId}/join`, async (route) => {
+      sent = route.request().postDataJSON();
+      // As the server answers when the host changed the terms meanwhile. Nothing is charged.
+      await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'terms_changed', message: 'The host changed the price or the guest rules. Have another look before you pay.' } }) });
+    });
+    const reads = watch(api(new RegExp(`/activities/${activityId}$`)));
+    await page.getByRole('button', { name: /^Join · / }).click();
+    const sheet = page.getByRole('dialog', { name: 'Get your spot' });
+    await sheet.getByRole('button', { name: /^Pay / }).click();
+    await toastSaying(page, 'The host changed the price or the guest rules.').waitFor();
+    await sheet.waitFor({ state: 'detached' });
+    await page.unroute(`**/api/activities/${activityId}/join`);
+    check(sent && sent.expected, `the join request carries no "expected" terms: ${JSON.stringify(sent)}`);
+    check(sent.expected.priceCents === shown.priceCents && sent.expected.security === shown.security && sent.expected.minAge === shown.minAge, `the terms sent ${JSON.stringify(sent.expected)} are not the ones shown ${JSON.stringify({ priceCents: shown.priceCents, security: shown.security, minAge: shown.minAge })}`);
+    await page.waitForTimeout(300);
+    check(reads.some((r) => r.method === 'GET'), 'after "terms changed" the activity was not loaded again');
+    check((await page.locator('.ticketcode').count()) === 0, 'the guest holds a ticket although the purchase was refused');
+  });
+
+  let lobby = '';
+  await step('server: the lobby drops an answer that is older than its own change, and locking in sends the terms', page, async () => {
+    await v.go(`/a/${activityId}`);
+    await page.getByRole('button', { name: /Party up with friends/ }).click();
+    await page.locator('.invite').waitFor();
+    lobby = v.here();
+    const code = lobby.split('/').pop();
+    check((await page.locator('.invite').getByText('Send them this link.').count()) === 1, 'on a real server the invite link is one to send');
+    await page.getByRole('button', { name: 'Add sample friends' }).click();
+    await page.locator('.members li').nth(2).waitFor();
+    const locks = watch(api(new RegExp(`/groups/${code}/lock$`)));
+
+    // Hold back the answer to one refresh: the server has answered "still open", the browser has not heard it yet.
+    let held = null;
+    let holdNext = true;
+    await page.route(`**/api/groups/${code}`, async (route) => {
+      if (!holdNext || route.request().method() !== 'GET') return route.continue();
+      holdNext = false;
+      const response = await route.fetch();
+      held = { route, response };
+    });
+    await page.waitForFunction(() => true);
+    for (let i = 0; i < 60 && !held; i++) await page.waitForTimeout(100);
+    check(held, 'the lobby did not refresh itself within six seconds');
+    await page.getByRole('button', { name: /Everyone pays their own/ }).click();
+    await page.locator('.holdclock').waitFor();
+    // Now the old answer arrives, after the newer one.
+    await held.route.fulfill({ response: held.response });
+    await page.waitForTimeout(500);
+    check((await page.locator('.holdclock').count()) === 1, 'an answer from before the lock put the lobby back to "open"');
+    check((await toastSaying(page, 'The hold was released').count()) === 0, 'the lobby announced a released hold that was never released');
+    await page.unroute(`**/api/groups/${code}`);
+    const lock = locks.find((r) => r.method === 'POST');
+    check(lock && lock.body && lock.body.expected && Number.isInteger(lock.body.expected.priceCents) && 'security' in lock.body.expected && 'minAge' in lock.body.expected, `locking in carries no "expected" terms: ${JSON.stringify(lock && lock.body)}`);
+    await page.getByRole('button', { name: 'Release the hold' }).click();
+    await page.locator('.invite').waitFor();
+  });
+
+  await step('server: a wrong group link is asked for once, not for ever', page, async () => {
+    const asked = watch(api(/\/groups\/NOPE1234$/));
+    await v.go('/g/NOPE1234');
+    await page.getByText('That group link is not valid.').waitFor();
+    await page.waitForTimeout(6000);
+    check(asked.length === 1, `the wrong link was asked for ${asked.length} times in six seconds`);
+  });
+
+  await step('server: two-step set-up sends the password, and a wrong one is not taken for a lost session', page, async () => {
+    await v.go('/profile');
+    await page.getByRole('button', { name: 'Turn on' }).click();
+    const setup = page.getByRole('dialog', { name: 'Turn on two-step login' });
+    let sent = null;
+    await page.route('**/api/me/2fa/setup', async (route) => {
+      sent = route.request().postDataJSON();
+      await route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: { code: 'bad_credentials', message: 'That password is not right.' } }) });
+    });
+    await setup.getByLabel('Password').fill('not my password');
+    await setup.getByRole('button', { name: 'Continue' }).click();
+    await setup.getByRole('alert').filter({ hasText: 'That password is not right.' }).waitFor();
+    await page.unroute('**/api/me/2fa/setup');
+    check(sent && sent.password === 'not my password', `the set-up request should carry the password, it carried ${JSON.stringify(sent)}`);
+    check(v.here() === '/profile' && (await page.locator('.topbar__me').count()) === 1, 'a wrong password sent the visitor to the login screen');
+    await setup.getByLabel('Password').fill(DEMO_PASSWORD);
+    await setup.getByRole('button', { name: 'Continue' }).click();
+    await setup.locator('code.secret').waitFor();
+    await page.keyboard.press('Escape');
+  });
+
+  await step('server: hosting sends how far the local clock is from UTC at the start', page, async () => {
+    const posts = watch((url) => url.pathname === '/api/activities');
+    const before = posts.length;
+    await v.host({ title: `Offset check ${stamp}` });
+    const sent = posts.slice(before).find((r) => r.method === 'POST')?.body;
+    check(sent, 'no activity was sent');
+    const local = await page.evaluate((startsAt) => -new Date(startsAt).getTimezoneOffset(), sent.startsAt);
+    check(sent.utcOffsetMinutes === local, `utcOffsetMinutes should be ${local} for a start at ${sent.startsAt}, got ${sent.utcOffsetMinutes}`);
+  });
+
+  await step('server: a session ended elsewhere leads to the login screen and back', page, async () => {
+    await v.go('/hosting');
+    await page.getByRole('heading', { name: 'Hosting' }).waitFor();
+    await page.evaluate(() => fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }));
+    await v.menu('Wallet').click();
+    await page.getByRole('heading', { name: 'Welcome back' }).waitFor();
+    check(v.here() === '/login?next=%2Fwallet', `the login screen should remember where the visitor was going, the address is "${v.here()}"`);
+    await page.getByRole('button', { name: 'Log in as Demo' }).click();
+    await page.getByRole('heading', { name: 'Wallet' }).waitFor();
+    check(v.here() === '/wallet', `after logging in the visitor should be back on the wallet, the address is "${v.here()}"`);
+  });
+
+  await step('server: a login in another tab is noticed when this tab is looked at again', page, async () => {
+    // Another tab of the same browser becomes Maya; this tab still believes it is Demo.
+    const other = await context.newPage();
+    await other.goto(new URL('login?nointro', serverUrl).href);
+    await other.evaluate(() => fetch('/api/demo/login-as', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ persona: 'host' }) }).then((res) => res.json()));
+    await other.close();
+    await page.bringToFront();
+    await page.evaluate(() => void window.dispatchEvent(new Event('focus')));
+    await page.waitForTimeout(600);
+    await page.locator('.topbar__me').click();
+    await page.getByRole('heading', { level: 1, name: 'Maya' }).waitFor();
+  });
+
+  await context.close();
+}
+
+(async () => {
+  fs.mkdirSync(SHOTS, { recursive: true });
+  const browser = await chromium.launch();
+  try {
+    for (const size of SIZES) await demoVisit(browser, size);
+    if (serverUrl) await serverVisit(browser);
+    else console.log('  skip  what the app sends over the network (give the address of a real server as the second argument)');
+  } finally {
+    await browser.close();
+  }
+  for (const problem of problems) console.log(`  FAIL  ${problem}`);
+  if (failed || problems.length) {
+    console.log('\nThe interface has problems.');
+    process.exit(1);
+  }
+  console.log('\nThe interface checks out.');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
