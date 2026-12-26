@@ -169,6 +169,7 @@ Copy `.env.example` to `.env`. Everything is optional; the file lists the defaul
 - `MIN_ACCOUNT_AGE` — the youngest age allowed on OTS (default 16). Hosts can set a higher limit per activity, never a lower one.
 - `TILE_URL` — map tiles. The default is OpenStreetMap's public tile server, which is fine for development but [not meant for heavy production use](https://operations.osmfoundation.org/policies/tiles/); switch to a tile provider before launch. Set it to `sketch` to always use the built-in sketch map.
 - `GEOCODER_URL` — address search on the host form (OpenStreetMap Nominatim by default; set it empty to turn search off).
+- `TRUST_PROXY` — set it to `1` behind a reverse proxy or on a hosting platform, so the server sees each visitor's own address and knows the page is served over HTTPS. Leave it empty when visitors reach the server directly. A production start without it prints a warning.
 
 ## Project layout
 

@@ -9,6 +9,17 @@ function num(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
 }
 
 /**
+ * A switch that is off unless it is set to 1 or true. Anything else is refused
+ * instead of guessed at: read loosely, "false" and "0" used to switch it on.
+ */
+function flag(env: NodeJS.ProcessEnv, name: string): boolean {
+  const raw = (env[name] ?? '').trim().toLowerCase();
+  if (raw === '' || raw === '0' || raw === 'false') return false;
+  if (raw === '1' || raw === 'true') return true;
+  throw new Error(`Environment variable ${name} must be 1 or left empty, got "${env[name]}"`);
+}
+
+/**
  * Where demo mode has sample activities to show. Each centre sits where the
  * pins scattered around it stay on dry land: clear of Zürich's lake and of
  * the Thames.
@@ -81,9 +92,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean),
-    trustProxy: Boolean(env.TRUST_PROXY),
+    trustProxy: flag(env, 'TRUST_PROXY'),
     rateLimit: env.RATE_LIMIT !== 'false',
   };
+}
+
+/**
+ * What whoever starts the server should be told, one line each. Nothing here
+ * stops the server: these are set-ups that work, but not the way they look.
+ */
+export function startupWarnings(c: Config, opts: { production: boolean }): string[] {
+  const warnings: string[] = [];
+  if (opts.production && !c.trustProxy) {
+    warnings.push(
+      'TRUST_PROXY is not set. If a reverse proxy or hosting platform sits in front of this server, set TRUST_PROXY=1: ' +
+        'without it the login cookie is sent without the Secure flag and all visitors share one rate limit.',
+    );
+  }
+  return warnings;
 }
 
 /** What the web app is told about the set-up. The demo extras stay empty outside demo mode. */
