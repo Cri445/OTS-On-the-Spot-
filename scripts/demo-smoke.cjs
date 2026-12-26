@@ -507,6 +507,33 @@ async function memoryVisit(browser, frameUrl) {
     check(page.url() === address, `the address changed from ${address} to ${page.url()}`);
   });
 
+  if (framed) {
+    // Hosts that reload the frame under the visitor hand the page a little state from before (see demo/main.tsx).
+    const reloaded = await context.newPage();
+    await step('sandboxed frame: after a reload by the host, a screen the new demo lacks gives way to the map', reloaded, async () => {
+      await reloaded.addInitScript(() => {
+        window.claude = { hot: { data: { path: '/g/NOPE22' }, snapshot: (take) => (window.carriedOver = take) } };
+      });
+      await reloaded.setContent(`<body style="margin:0"><iframe sandbox="allow-scripts" src="${frameUrl}" style="border:0;width:100vw;height:100vh"></iframe>`);
+      const again = reloaded.frameLocator('iframe');
+      await again.locator('.leaflet-marker-icon, .empty').first().waitFor({ state: 'attached', timeout: 30_000 });
+      if ((await pins(again).count()) === 0) {
+        throw new Error(`expected the map, got "${(await again.locator('.empty').first().innerText()).replace(/\s+/g, ' ')}"`);
+      }
+      const carriedOver = () => again.locator('body').evaluate(() => window.carriedOver().path);
+      await nav(again, 'Wallet').click();
+      await stat(again, 'Pending').waitFor();
+      let path = await carriedOver();
+      check(path === '/wallet', `the wallet is in every demo and should be carried, got "${path}"`);
+      await nav(again, 'Explore').click();
+      await again.locator('.acard').first().click();
+      await again.getByRole('button', { name: /Party up with friends/ }).click();
+      await again.getByLabel('Invite link').waitFor();
+      path = await carriedOver();
+      check(path === '/', `a group only exists in this visit and should not be carried, got "${path}"`);
+    });
+  }
+
   await context.close();
 }
 
