@@ -272,22 +272,30 @@ export async function refundTicket(ctx: Ctx, t: TicketRow, a: ActivityRow): Prom
     addLedger(ctx, { userId: payment.user_id, kind: 'refund', amountCents: t.price_cents, activityId: a.id, ticketId: t.id, memo: `Refund · ${a.title}` });
     reverseSale(ctx, t, a);
   };
+  // After a refund that failed: make the ticket live again, so the refund can be asked for once more.
+  const putBack = (): boolean => {
+    // While the refund was tried the spot was free, and someone else may have taken the last one.
+    const now = getActivityView(ctx, a.id);
+    if (now.status === 'active' && now.capacity - now.taken < 1) return false;
+    try {
+      ctx.db.run(`UPDATE tickets SET status = 'active', cancelled_at = NULL WHERE id = ?`, t.id);
+      return true;
+    } catch {
+      // The guest has booked this activity again in the meantime, and nobody holds two tickets for one activity.
+      return false;
+    }
+  };
   try {
     await ctx.payments.refund(payment.provider_ref, t.price_cents);
   } catch (err) {
     console.error(`Refund failed for ticket ${t.id}`, err);
-    try {
-      ctx.db.run(`UPDATE tickets SET status = 'active', cancelled_at = NULL WHERE id = ?`, t.id);
-    } catch {
-      // The guest has booked this activity again in the meantime, so the ticket can't be put back to be
-      // tried again. It stays cancelled, and its money is written down as owed so it is still sent.
-      ctx.db.tx(() => {
-        bookRefund();
-        noteOwed(ctx, { userId: payment.user_id, purpose: 'ticket', amountCents: t.price_cents, ref: payment.provider_ref, activityId: a.id, groupId: t.group_id });
-      });
-      return;
-    }
-    throw new HttpError(502, 'The refund could not be processed. Please try again.', 'refund_failed');
+    if (putBack()) throw new HttpError(502, 'The refund could not be processed. Please try again.', 'refund_failed');
+    // The ticket can't come back, so it stays cancelled and its money is written down as owed. It is still sent.
+    ctx.db.tx(() => {
+      bookRefund();
+      noteOwed(ctx, { userId: payment.user_id, purpose: 'ticket', amountCents: t.price_cents, ref: payment.provider_ref, activityId: a.id, groupId: t.group_id });
+    });
+    return;
   }
 
   ctx.db.tx(bookRefund);
@@ -310,10 +318,14 @@ export async function cancelTicket(ctx: Ctx, user: UserRow, ticketId: number): P
   if (!t) throw new HttpError(404, 'That ticket does not exist.', 'not_found');
   if (t.status !== 'active') throw new HttpError(409, 'This ticket is no longer active.', 'not_active');
   const a = getActivityView(ctx, t.activity_id, user.id);
-  if (t.checked_in_at !== null) throw new HttpError(409, 'This ticket was checked in at the door, so it can no longer be cancelled.', 'checked_in');
-  if (!isRefundable(ctx, t, a)) {
-    const hours = ctx.config.refundCutoffMinutes / 60;
-    throw new HttpError(409, `Refunds close ${hours} hours before the start, so this ticket can no longer be cancelled.`, 'refund_closed');
+  // Once the host has called the activity off, a ticket that is still live is one whose refund could not
+  // be sent yet. Its guest is owed that money whatever the clock or the door list says, and may ask for it.
+  if (a.status === 'active') {
+    if (t.checked_in_at !== null) throw new HttpError(409, 'This ticket was checked in at the door, so it can no longer be cancelled.', 'checked_in');
+    if (!isRefundable(ctx, t, a)) {
+      const hours = ctx.config.refundCutoffMinutes / 60;
+      throw new HttpError(409, `Refunds close ${hours} hours before the start, so this ticket can no longer be cancelled.`, 'refund_closed');
+    }
   }
   await refundTicket(ctx, t, a);
 }
