@@ -7,7 +7,7 @@ import { HttpError, iso, nowIso, randomCode, type Ctx } from './util';
 /*
  * Two-step login with an authenticator app.
  *
- *   password ok ──▶ challenge (5 minutes, 5 tries) ──code ok──▶ session
+ *   password ok ──> challenge (5 minutes, 5 tries) ──code ok──> session
  *
  * A challenge is only proof that the password was right; it cannot be used
  * for anything except finishing the login with a code.

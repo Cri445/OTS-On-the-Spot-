@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, EyeOff, LocateFixed, Lock, Minus, Plus, Search, ShieldCheck, Star, Users } from 'lucide-react';
+import { ArrowLeft, EyeOff, LocateFixed, Lock, MapPin, Minus, Plus, Search, ShieldCheck, Star, Users } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { CATEGORIES, TAGS, VIBES, categoryOf, type CategoryId, type TagId, type VibeId } from '../../shared/catalog';
 import { commissionCents } from '../../shared/money';
@@ -9,6 +9,7 @@ import { useApp } from '../app-context';
 import { PinMap } from '../components/maps';
 import { PaymentSheet } from '../components/PaymentSheet';
 import { MAX_PHOTOS, PhotoPicker } from '../components/Photos';
+import { CategoryGlyph, VibeGlyph } from '../components/glyphs';
 import { LoadState, Spinner, VibeChip, cx } from '../components/ui';
 import { dayLabel, formatTime, plural, type LatLng } from '../lib/format';
 import { sandboxed } from '../lib/app-url';
@@ -207,7 +208,7 @@ export function HostForm() {
 
   async function publish(paymentMethod: string) {
     const res = await post<{ id: number }>('/activities', { ...body(), featured: d.featured, paymentMethod });
-    toast("You're on the map! 📍");
+    toast("You're on the map!");
     navigate(`/a/${res.id}`);
   }
 
@@ -255,7 +256,7 @@ export function HostForm() {
               <div className="tiles" role="radiogroup" aria-labelledby="cat-label">
                 {CATEGORIES.map((c) => (
                   <button type="button" key={c.id} role="radio" aria-checked={d.category === c.id} className={cx('tile', d.category === c.id && 'is-on')} onClick={() => set({ category: c.id })}>
-                    <span aria-hidden>{c.emoji}</span>
+                    <CategoryGlyph id={c.id} size={22} />
                     {c.label}
                   </button>
                 ))}
@@ -283,8 +284,8 @@ export function HostForm() {
             <div className="vibes" role="radiogroup" aria-label="Vibe">
               {VIBES.map((v) => (
                 <button type="button" key={v.id} role="radio" aria-checked={d.vibe === v.id} className={cx('vibe', `vibe--${v.id}`, d.vibe === v.id && 'is-on')} onClick={() => set({ vibe: v.id })}>
-                  <span className="vibe__emoji" aria-hidden>
-                    {v.emoji}
+                  <span className="vibe__icon" aria-hidden>
+                    <VibeGlyph id={v.id} size={24} />
                   </span>
                   <strong>{v.label}</strong>
                   <span>{v.blurb}</span>
@@ -503,7 +504,7 @@ export function HostForm() {
                 </span>
               ) : (
                 <span className={cx('caticon', `caticon--${d.vibe || 'none'}`)} aria-hidden>
-                  {category?.emoji ?? '📍'}
+                  {category ? <CategoryGlyph id={category.id} size={24} /> : <MapPin size={24} />}
                 </span>
               )}
               <div>

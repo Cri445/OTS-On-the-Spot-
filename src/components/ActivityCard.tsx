@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import type { ActivitySummary } from '../../shared/types';
 import { useApp } from '../app-context';
 import { dayLabel, formatDistance, formatDuration, formatTime, phaseOf } from '../lib/format';
-import { categoryOf } from '../../shared/catalog';
+import { CategoryGlyph } from './glyphs';
 import { ActivityTags, CategoryIcon, SpotsBar, cx } from './ui';
 
 interface Props {
@@ -40,8 +40,8 @@ export function ActivityCard({ a, now, distanceKm, active, onHover }: Props) {
       {a.coverUrl ? (
         <span className="acard__thumb">
           <img src={a.coverUrl} alt="" loading="lazy" />
-          <span className="acard__emoji" aria-hidden>
-            {categoryOf(a.category).emoji}
+          <span className={`acard__badge acard__badge--${a.vibe}`} aria-hidden>
+            <CategoryGlyph id={a.category} size={15} />
           </span>
         </span>
       ) : (

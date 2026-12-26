@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CalendarClock, MapPin, Navigation, Users } from 'lucide-react';
+import { CalendarClock, MapPin, Navigation, Ticket, Users } from 'lucide-react';
 import QRCode from 'qrcode';
 import { Link } from 'react-router';
 import type { GroupListItem, TicketDTO } from '../../shared/types';
@@ -86,7 +86,7 @@ export function Tickets() {
       )}
 
       {current.length === 0 && past.length === 0 && data.groups.length === 0 && (
-        <Empty emoji="🎟️" title="No tickets yet">
+        <Empty icon={Ticket} title="No tickets yet">
           <p>Find something happening near you and you'll have one in two taps.</p>
           <Link to="/" className="btn btn--primary">
             Explore the map

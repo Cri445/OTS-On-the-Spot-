@@ -1,3 +1,4 @@
+import { TrendingUp } from 'lucide-react';
 import type { AdminStats } from '../../shared/types';
 import { api } from '../api';
 import { useApp } from '../app-context';
@@ -38,7 +39,7 @@ export function Admin() {
       <section>
         <h2>Latest revenue</h2>
         {s.recent.length === 0 ? (
-          <Empty emoji="📈" title="No revenue yet">
+          <Empty icon={TrendingUp} title="No revenue yet">
             <p>Host an activity or buy a ticket and it shows up here.</p>
           </Empty>
         ) : (

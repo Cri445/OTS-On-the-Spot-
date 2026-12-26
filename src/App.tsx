@@ -104,7 +104,7 @@ function Private({ children }: { children: ReactNode }) {
 function NotFound() {
   return (
     <div className="page">
-      <Empty emoji="🧭" title="Nothing on this spot">
+      <Empty icon={Compass} title="Nothing on this spot">
         <p>That page doesn't exist — it may have moved or the link is wrong.</p>
         <Link to="/" className="btn btn--primary">
           Back to the map

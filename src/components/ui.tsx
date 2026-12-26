@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
-import { BadgeCheck, LoaderCircle, ShieldCheck, X } from 'lucide-react';
-import { categoryOf, tagLabel, vibeOf } from '../../shared/catalog';
+import { BadgeCheck, CloudOff, LoaderCircle, ShieldCheck, X, type LucideIcon } from 'lucide-react';
+import { tagLabel, vibeOf } from '../../shared/catalog';
+import { CategoryGlyph, VibeGlyph } from './glyphs';
 import type { ActivitySummary } from '../../shared/types';
 import { plural } from '../lib/format';
 
@@ -47,7 +48,7 @@ export function VibeChip({ vibe }: { vibe: string }) {
   const v = vibeOf(vibe);
   return (
     <span className={`tag tag--${v.id}`}>
-      <span aria-hidden>{v.emoji}</span> {v.label}
+      <VibeGlyph id={v.id} size={13} /> {v.label}
     </span>
   );
 }
@@ -75,7 +76,7 @@ export function ActivityTags({ a, max = 3 }: { a: ActivitySummary; max?: number 
 export function CategoryIcon({ a, size = 'md' }: { a: Pick<ActivitySummary, 'category' | 'vibe'>; size?: 'md' | 'lg' }) {
   return (
     <span className={`caticon caticon--${a.vibe} caticon--${size}`} aria-hidden>
-      {categoryOf(a.category).emoji}
+      <CategoryGlyph id={a.category} size={size === 'lg' ? 38 : 24} />
     </span>
   );
 }
@@ -94,11 +95,11 @@ export function SpotsBar({ a }: { a: Pick<ActivitySummary, 'capacity' | 'spotsLe
   );
 }
 
-export function Empty({ emoji, title, children }: { emoji: string; title: string; children?: ReactNode }) {
+export function Empty({ icon: Icon, title, children }: { icon: LucideIcon; title: string; children?: ReactNode }) {
   return (
     <div className="empty">
-      <div className="empty__emoji" aria-hidden>
-        {emoji}
+      <div className="empty__icon" aria-hidden>
+        <Icon size={28} />
       </div>
       <h3>{title}</h3>
       {children}
@@ -110,7 +111,7 @@ export function Empty({ emoji, title, children }: { emoji: string; title: string
 export function LoadState({ loading, error, onRetry }: { loading: boolean; error: string | null; onRetry: () => void }) {
   if (error) {
     return (
-      <Empty emoji="🛰️" title="That didn't load">
+      <Empty icon={CloudOff} title="That didn't load">
         <p>{error}</p>
         <button className="btn btn--primary" onClick={onRetry}>
           Try again

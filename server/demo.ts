@@ -378,7 +378,7 @@ const SAMPLES: Sample[] = [
     scenes: ['run-club'], host: 'Aiko',
   },
   {
-    title: 'Language exchange: Spanish ↔ English',
+    title: 'Language exchange: Spanish and English',
     description: 'Half an hour in each language, small tables, no teachers. Come to practise, stay for the churros.',
     place: 'Café Palabra, upstairs',
     category: 'learning', vibe: 'calm', tags: ['indoor', 'alcohol-free', 'beginner-friendly'], price: 0, capacity: 15,

@@ -7,8 +7,8 @@ import { HttpError, iso, nowIso, randomCode, type Ctx } from './util';
 /*
  * "Party up": friends gather in a group, then get in together or not at all.
  *
- *   open ──lock──▶ holding ──everyone paid──▶ confirmed
- *     ▲               │
+ *   open ──lock──> holding ──everyone paid──> confirmed
+ *     ^               │
  *     └──hold expired / released (payments voided)
  *
  * While a group is `holding`, its spots are reserved so nobody else can take

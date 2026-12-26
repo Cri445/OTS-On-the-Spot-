@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Check, CircleAlert, Copy, Crown, Hourglass, Share2, Ticket, UserMinus, Users } from 'lucide-react';
+import { ArrowLeft, Check, CircleAlert, Copy, Crown, Ghost, Hourglass, PartyPopper, Share2, Ticket, UserMinus, Users } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router';
 import type { GroupDTO, PayMode } from '../../shared/types';
 import { api, errorMessage, post } from '../api';
@@ -59,7 +59,7 @@ export function GroupLobby() {
     lastStatus.current = group?.status;
     if (!previous || !group || previous === group.status) return;
     if (previous === 'holding' && group.status === 'open') toast('The hold was released. Nobody has been charged.', 'info');
-    if (group.status === 'confirmed') toast("You're all in! 🎉");
+    if (group.status === 'confirmed') toast("You're all in!");
   }, [group, toast]);
 
   if (!group) {
@@ -133,7 +133,7 @@ export function GroupLobby() {
   let action;
   if (group.status === 'cancelled') {
     action = (
-      <Empty emoji="🫥" title="This group was dissolved">
+      <Empty icon={Ghost} title="This group was dissolved">
         <p>You can still join on your own, or start a new group.</p>
         <Link to={`/a/${a.id}`} className="btn btn--primary">
           Back to the activity
@@ -144,7 +144,7 @@ export function GroupLobby() {
     action = (
       <div className="lobby__done">
         <div className="lobby__confetti" aria-hidden>
-          🎉
+          <PartyPopper size={34} />
         </div>
         <h2>You're all in</h2>
         <p>{plural(members.length, 'ticket')} — one for each of you.</p>
