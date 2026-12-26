@@ -61,8 +61,31 @@ async function step(name, page, run) {
   }
 }
 
-/** A browser window with the outside world stubbed: map tiles and address search are the demo's only network calls. */
-async function openWindow(browser) {
+/** Report what goes wrong in a page: errors in its console, and requests to anywhere it has no business going. */
+function watch(page, { tilesUnreachable = false } = {}) {
+  page.on('console', (message) => {
+    if (message.type() !== 'error') return;
+    // With the tile server out of reach the browser reports every tile; that is the point of that visit.
+    if (tilesUnreachable && /Failed to load resource/.test(message.text())) return;
+    problems.push(`console error: ${message.text()}`);
+  });
+  page.on('pageerror', (err) => problems.push(`page error: ${err.message}`));
+  page.on('request', (request) => {
+    // The demo's own files, map tiles and the address search are all the network it may use. There is no API to call.
+    const url = new URL(request.url());
+    const ownFile = demoOrigins.has(url.origin) && !url.pathname.includes('/api/');
+    const inPage = ['blob:', 'data:', 'about:'].includes(url.protocol);
+    if (!ownFile && !inPage && !OUTSIDE_WORLD.test(url.hostname)) problems.push(`unexpected request: ${request.method()} ${request.url()}`);
+  });
+  return page;
+}
+
+/**
+ * A browser window with the outside world stubbed: map tiles and address
+ * search are the demo's only network calls. With `tilesUnreachable` the tile
+ * server cannot be reached at all, so the demo falls back to its sketch map.
+ */
+async function openWindow(browser, { tilesUnreachable = false } = {}) {
   visitBroken = false;
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   context.setDefaultTimeout(15_000);
@@ -74,18 +97,11 @@ async function openWindow(browser) {
       /* sandboxed frames have no storage */
     }
   });
-  await context.route(/\/\/tile\.openstreetmap\.org\//, (route) => route.fulfill({ status: 200, contentType: 'image/svg+xml', body: BLANK_TILE }));
+  await context.route(/\/\/tile\.openstreetmap\.org\//, (route) =>
+    tilesUnreachable ? route.abort() : route.fulfill({ status: 200, contentType: 'image/svg+xml', body: BLANK_TILE }),
+  );
   await context.route(/\/\/nominatim\.openstreetmap\.org\//, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));
-  const page = await context.newPage();
-  page.on('console', (message) => message.type() === 'error' && problems.push(`console error: ${message.text()}`));
-  page.on('pageerror', (err) => problems.push(`page error: ${err.message}`));
-  page.on('request', (request) => {
-    // The demo's own files, map tiles and the address search are all the network it may use. There is no API to call.
-    const url = new URL(request.url());
-    const ownFile = demoOrigins.has(url.origin) && !url.pathname.includes('/api/');
-    const inPage = ['blob:', 'data:', 'about:'].includes(url.protocol);
-    if (!ownFile && !inPage && !OUTSIDE_WORLD.test(url.hostname)) problems.push(`unexpected request: ${request.method()} ${request.url()}`);
-  });
+  const page = watch(await context.newPage(), { tilesUnreachable });
   return { context, page };
 }
 
@@ -127,6 +143,21 @@ async function logOut(page) {
 }
 
 const pictureLoaded = (image) => image.evaluate((img) => img.complete && img.naturalWidth > 0);
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The longest the page may go without answering before it counts as frozen. */
+const FROZEN_MS = 2000;
+
+/** Keep asking the page for a sign of life while something plays out in it. Every answer has to come quickly. */
+async function staysResponsive(page, after, watchFor = 1500) {
+  const until = Date.now() + watchFor;
+  do {
+    const answer = page.evaluate(() => true).catch(() => false);
+    check(await Promise.race([answer, sleep(FROZEN_MS).then(() => false)]), `the page stopped answering for over ${FROZEN_MS} ms after ${after}`);
+    await sleep(100);
+  } while (Date.now() < until);
+}
 
 /** The code an authenticator app would show for a key right now (RFC 6238). */
 function authenticatorCode(key) {
@@ -332,6 +363,61 @@ async function fullVisit(browser) {
   await context.close();
 }
 
+/**
+ * No map tiles at all, as when the page is opened offline: the demo draws its
+ * own sketch map. Looking around on it must never freeze the page.
+ */
+async function sketchMapVisit(browser) {
+  console.log('Without a tile server: the sketch map');
+  const { context, page } = await openWindow(browser, { tilesUnreachable: true });
+
+  await step('sketch map: it takes over when tiles cannot load', page, async () => {
+    await page.goto(baseUrl);
+    await waitForMap(page);
+    await page.locator('.leaflet-control-attribution', { hasText: 'Sketch map' }).waitFor();
+  });
+
+  await step('sketch map: jumping between the demo cities keeps the page answering', page, async () => {
+    const jump = page.getByLabel('Jump to a demo city');
+    const cities = await jump.locator('option:not([disabled])').evaluateAll((options) => options.map((option) => option.value));
+    check(cities.length >= 2, 'expected several demo cities to jump between');
+    // Round the world and back home, so every leg is flown, the long ones included.
+    for (const city of [...cities, cities[0]]) {
+      await jump.selectOption(city);
+      await staysResponsive(page, `jumping to ${city}`, 2500);
+    }
+  });
+
+  await step('sketch map: zooming all the way out keeps the page answering', page, async () => {
+    const zoomOut = page.locator('.leaflet-control-zoom-out');
+    let clicks = 0;
+    while (!(await zoomOut.evaluate((button) => button.classList.contains('leaflet-disabled')))) {
+      check(++clicks <= 25, 'the zoom-out button never ran out');
+      await zoomOut.click();
+      await staysResponsive(page, `zooming out ${clicks} times`, 700);
+    }
+    check(clicks >= 8, `expected to zoom out at least 8 times from the opening view, managed ${clicks}`);
+  });
+
+  await step('sketch map: "Take me there" brings the pins back', page, async () => {
+    // Drag the map sideways until no pin is left in view; the list then offers the way back.
+    const box = await page.locator('.map-canvas').first().boundingBox();
+    const takeMeThere = page.getByRole('button', { name: 'Take me there' });
+    for (let drags = 0; drags < 4 && !(await takeMeThere.isVisible()); drags++) {
+      await page.mouse.move(box.x + box.width * 0.15, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.9, box.y + box.height / 2, { steps: 8 });
+      await page.mouse.up();
+      await sleep(500);
+    }
+    await takeMeThere.click();
+    await staysResponsive(page, 'pressing "Take me there"', 2500);
+    await page.locator('.acard').first().waitFor();
+  });
+
+  await context.close();
+}
+
 /** The build that keeps the current screen in memory: moving around must leave the address alone. */
 async function memoryVisit(browser, frameUrl) {
   const framed = Boolean(frameUrl);
@@ -371,6 +457,7 @@ async function memoryVisit(browser, frameUrl) {
   const browser = await chromium.launch();
   try {
     await fullVisit(browser);
+    await sketchMapVisit(browser);
     if (memoryUrl) {
       await memoryVisit(browser);
       const cors = await fetch(memoryUrl).then((res) => res.headers.get('access-control-allow-origin'), () => null);
