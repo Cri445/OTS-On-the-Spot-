@@ -75,7 +75,8 @@ export function createApp(ctx: Ctx, opts: { staticDir?: string } = {}) {
     app.use(express.static(staticDir, { index: false, maxAge: '1h' }));
     app.use((req, res, next) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') return next();
-      res.sendFile(join(staticDir, 'index.html'));
+      // With `root`, only the file name is checked for dotfiles, not the folders the checkout lives in.
+      res.sendFile('index.html', { root: staticDir });
     });
   }
 
