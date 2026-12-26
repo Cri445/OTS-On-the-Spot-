@@ -3591,10 +3591,27 @@ a.hostline:hover strong {
     bottom: 30px;
   }
 
+  /* On a phone the city picker is a round button; the list of cities opens from it. */
   .citypick {
     top: auto;
     left: 12px;
     bottom: 30px;
+    justify-content: center;
+    width: 46px;
+    height: 46px;
+    padding: 0;
+  }
+
+  .citypick svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .citypick select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    opacity: 0;
   }
 
   .preview {

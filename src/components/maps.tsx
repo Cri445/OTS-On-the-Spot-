@@ -56,10 +56,11 @@ function addBaseLayer(map: L.Map, tileUrl: string, attribution: string): void {
   const tiles = L.tileLayer(tileUrl, { attribution, maxZoom: 19 }).addTo(map);
   let loaded = 0;
   let failed = 0;
+  let swapped = false;
   tiles.on('tileload', () => loaded++);
   tiles.on('tileerror', () => {
-    if (loaded > 0 || ++failed < 2) return;
-    tiles.off();
+    if (swapped || loaded > 0 || ++failed < 2) return;
+    swapped = true;
     tiles.remove();
     sketchLayer().addTo(map);
   });

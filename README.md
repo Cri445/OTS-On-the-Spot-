@@ -1,28 +1,53 @@
-# OTS — On the Spot
+<p align="center">
+  <img src="docs/ots-logo.svg" alt="OTS — On the Spot" width="720">
+</p>
 
-Find something happening near you, party up with friends and get in — or put your own plans on the map and fill the room.
+<p align="center">
+  <strong>Find something happening near you, party up with friends and get in —<br>or put your own plans on the map and fill the room.</strong>
+</p>
 
-A host who is short on people (a party, a tennis court with a free slot, a table with empty chairs) pins the activity on the map and sets a price to join. Guests browse the map, filter by mood, pay and get a ticket. OTS earns a small listing fee from the host and 5% of every ticket.
+<p align="center">
+  <a href="https://cri445.github.io/OTS-On-the-Spot-/"><strong>▶ Open the live demo</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/Cri445/OTS-On-the-Spot-/raw/gh-pages/OTS.html">Download it as one file</a>
+  &nbsp;·&nbsp;
+  <a href="#run-it">Run it yourself</a>
+</p>
 
-## Run it
+<p align="center">
+  <a href="https://github.com/Cri445/OTS-On-the-Spot-/actions/workflows/ci.yml"><img src="https://github.com/Cri445/OTS-On-the-Spot-/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+</p>
 
-You need [Node.js](https://nodejs.org) 22.13 or newer.
+![The map: price pins coloured by vibe, with the list of activities beside it](docs/screenshots/map.png)
 
-```bash
-npm install
-npm run dev
-```
+A host who is short on people — a party, a tennis court with a free slot, a table with empty chairs — pins the activity on the map and sets a price to join. Guests browse the map, filter by mood, pay and get a ticket. OTS earns a small listing fee from the host and 5% of every ticket.
 
-Open <http://localhost:5173>. The map starts with sample activities, and the log-in page has a **Log in as Demo** button (`demo@ots.app` / `demo1234`, already ID-verified).
+## Try it
 
-To see both sides of a booking, host an activity in one browser and join it from a private window with a second account. On your own activity's door list, **Add sample guests** makes a few demo guests buy tickets.
+**In your browser, nothing to install.** The [live demo](https://cri445.github.io/OTS-On-the-Spot-/) is the complete app running inside the page: there is no server behind it, no real money moves, and everything you do stays in your browser. You arrive logged in; press **Demo guide** in the top bar and it walks you through every side of the app.
 
-| Command | What it does |
+**As a single file.** [`OTS.html`](https://github.com/Cri445/OTS-On-the-Spot-/raw/gh-pages/OTS.html) is the same demo packed into one self-contained file (about 2 MB). Double-click it, e-mail it, or upload it to any web host — it needs nothing else.
+
+**On your machine, with the real server.** See [Run it](#run-it).
+
+## A look around
+
+| | |
 | --- | --- |
-| `npm run dev` | Web app on :5173 and API on :3001, both reloading on change |
-| `npm test` | API test suite (fees, commission, ID rules, refunds, groups …) |
-| `npm run typecheck` | Type-check the web app and the server |
-| `npm run build` then `npm start` | Production build, served by one process on :3001 |
+| ![An activity page with venue pictures, an 18+ limit and the join box](docs/screenshots/activity.png) **An activity** — pictures of the venue, who can join, and one button to get in. | ![The demo guide: five people to become and things to try](docs/screenshots/guide.png) **Demo guide** — become a guest, a host, a friend or a 16-year-old with one tap. |
+| ![A group of three with their spots held while everyone pays](docs/screenshots/group.png) **Party up** — the whole group gets in, or nobody is charged. | ![A 16-year-old turned away from an 18+ activity](docs/screenshots/age-limit.png) **Age limits** — checked against the guest's scanned ID. |
+| ![A host's door list with guests checked in](docs/screenshots/door-list.png) **Door list** — check guests in by name, code or QR. | ![A ticket with its QR code](docs/screenshots/ticket.png) **Ticket** — a QR code and a door code. |
+| ![The host form](docs/screenshots/host.png) **Hosting** — title, photos, price, who can join. | ![The platform's revenue page](docs/screenshots/admin.png) **Revenue** — listing fees plus 5% of every ticket. |
+
+<p align="center">
+  <img src="docs/screenshots/phone-map.png" alt="The map on a phone" width="260">
+  &nbsp;
+  <img src="docs/screenshots/phone-activity.png" alt="An activity on a phone" width="260">
+  &nbsp;
+  <img src="docs/screenshots/phone-guide.png" alt="The demo guide on a phone" width="260">
+</p>
+
+<sub>The pictures of venues and people are drawn by the app itself (see `server/art/`), and the map in these screenshots is the app's built-in sketch map, which takes over whenever real map tiles cannot be loaded.</sub>
 
 ## What's in it
 
@@ -53,7 +78,18 @@ To see both sides of a booking, host an activity in one browser and join it from
 **The look**
 
 - The logo is drawn in code (`src/components/Logo.tsx`): an **O** with a trapezoid slice out of the bottom, a **T** and an **S** each with a piece sliced off and nudged outwards.
-- On the first visit of a session the O arrives in five pieces from random spots across the screen and locks together. Add `?intro` to any address to watch it again.
+- On the first visit of a session the O arrives in five pieces from random spots across the screen and locks together. The demo guide can replay it.
+
+## The demo guide
+
+In demo mode a **Demo guide** button sits in the top bar. It offers:
+
+- **Five people to become**, each with one tap: *Demo* (a verified adult who can also see the platform's revenue), *Maya* (a host with guests on her door list), *Sam* (a verified friend), *Lia* (not ID-verified, so ID-only doors stay shut) and *Tim* (verified and 16, so he is let into 16+ activities and turned away from anything older).
+- **Things to try**, each one tap away: join an activity, party up with sample friends, see an age limit at work, run a host's door, host your own, and follow the money from a ticket to the host's wallet and the platform's books.
+- **Four cities** with sample activities — New York, Zürich, Berlin and London — and a "Jump to a city" control on the map.
+- In the browser-only demo: **skip a day ahead** (activities end and earnings become payable) and **start over**.
+
+Every sample activity has drawn pictures of its venue and every sample member a drawn profile picture, so the demo shows what the app looks like with real content in it.
 
 ## How the money works
 
@@ -81,27 +117,55 @@ Because the ID check is simulated, **age limits are only as trustworthy as what 
 
 Two-step login and photo uploads are real, not simulated. Photos are shrunk in the browser before upload (which also strips location data from the file), checked by content on the server, and stored in the database.
 
-Before taking real payments you will also want e-mail verification and password reset, terms of service and a privacy policy, a way for members to report an activity or a photo, and legal advice on letting under-18s join and pay — the rules differ by country.
+Before taking real payments you will also want e-mail verification and password reset, terms of service and a privacy policy, a way for members to report an activity or a photo, and legal advice on letting under-18s join and pay — the rules differ by country. Set `DEMO_MODE=false` to switch off the demo guide, the personas and the sample content.
 
-## Configuration
+## Run it
 
-Copy `.env.example` to `.env`. Everything is optional; the file lists the defaults. The most useful ones:
+You need [Node.js](https://nodejs.org) 22.13 or newer.
 
-- `MAP_CENTER_LAT`, `MAP_CENTER_LNG`, `MAP_ZOOM` — where the map opens (and where sample activities are placed).
-- `CURRENCY` — ISO code used for all prices.
-- `ADMIN_EMAILS` — who can open `/admin`.
-- `MIN_ACCOUNT_AGE` — the youngest age allowed on OTS (default 16). Hosts can set a higher limit per activity, never a lower one.
-- `TILE_URL` — map tiles. The default is OpenStreetMap's public tile server, which is fine for development but [not meant for heavy production use](https://operations.osmfoundation.org/policies/tiles/); switch to a tile provider before launch.
-- `GEOCODER_URL` — address search on the host form (OpenStreetMap Nominatim by default; set it empty to turn search off).
+```bash
+npm install
+npm run dev
+```
 
-## Deploying
+Open <http://localhost:5173>. The map starts with sample activities in four cities; press **Demo guide**, or use **Log in as Demo** on the log-in page (`demo@ots.app` / `demo1234`).
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Web app on :5173 and API on :3001, both reloading on change |
+| `npm test` | API test suite (fees, commission, ID rules, refunds, groups, demo …) |
+| `npm run typecheck` | Type-check the web app, the server and the browser-only demo |
+| `npm run build` then `npm start` | Production build, served by one process on :3001 |
+| `npm run build:demo` | The browser-only demo, as a folder of static files in `dist-demo/` |
+| `npm run build:file` | The same demo as one self-contained file, `dist-file/OTS.html` |
+
+## Publishing
+
+There are three ways to put OTS in front of people.
+
+**1. The browser-only demo on GitHub Pages.** `npm run build:demo` writes plain static files that run the whole app — server logic included — inside the visitor's browser, with their data kept in that browser. The workflow in `.github/workflows/demo.yml` rebuilds it on every push to `main` and publishes it to the `gh-pages` branch. If the live demo link shows "404", switch Pages on once: repository **Settings → Pages → Build and deployment → Deploy from a branch → `gh-pages` / root**.
+
+**2. One file, anywhere.** `npm run build:file` writes `dist-file/OTS.html`. Upload it to any web host, attach it to an e-mail, or open it from disk.
+
+**3. The real thing, with a server.**
 
 ```bash
 npm run build
 NODE_ENV=production npm start
 ```
 
-One Node process serves both the API and the built web app on `PORT`. Data lives in a single SQLite file (`DATABASE_PATH`, default `data/ots.db`) — put it on a persistent disk and back it up. Behind a reverse proxy or on a platform like Render or Fly, set `TRUST_PROXY=1` and serve over HTTPS.
+One Node process serves both the API and the built web app on `PORT`. Data lives in a single SQLite file (`DATABASE_PATH`, default `data/ots.db`) — put it on a persistent disk and back it up. Behind a reverse proxy or on a platform like Render or Fly, set `TRUST_PROXY=1` and serve over HTTPS. This is the version to build on when real payments and ID checks are connected; the browser-only demo is for showing the product, not for running it.
+
+## Configuration
+
+Copy `.env.example` to `.env`. Everything is optional; the file lists the defaults. The most useful ones:
+
+- `MAP_CENTER_LAT`, `MAP_CENTER_LNG`, `MAP_ZOOM` — where the map opens.
+- `CURRENCY` — ISO code used for all prices.
+- `ADMIN_EMAILS` — who can open `/admin`.
+- `MIN_ACCOUNT_AGE` — the youngest age allowed on OTS (default 16). Hosts can set a higher limit per activity, never a lower one.
+- `TILE_URL` — map tiles. The default is OpenStreetMap's public tile server, which is fine for development but [not meant for heavy production use](https://operations.osmfoundation.org/policies/tiles/); switch to a tile provider before launch. Set it to `sketch` to always use the built-in sketch map.
+- `GEOCODER_URL` — address search on the host form (OpenStreetMap Nominatim by default; set it empty to turn search off).
 
 ## Project layout
 
@@ -117,9 +181,14 @@ server/    Express API + SQLite (Node's built-in driver)
   images.ts       profile pictures and venue photos
   twofactor.ts    two-step login (totp.ts holds the code maths)
   db.ts           schema and migrations — older databases upgrade themselves on start
-  demo.ts         sample activities and guests
+  demo.ts         demo mode: sample activities in four cities, personas, helpers
+  art/            the drawn venue scenes and profile pictures used by demo mode
   test/           API tests
 src/       React web app (Vite)
   pages/          one file per screen
-  components/     map, cards, checkout sheet, ID verification, logo and opening animation
+  components/     map, cards, checkout sheet, ID verification, demo guide, logo and opening animation
+  lib/            formatting, the sketch map, small helpers
+demo/      The browser-only demo: runs server/ inside the page on an in-browser database
+scripts/   demo-smoke.cjs (drives the demo in a real browser), screenshots.cjs, single-file.cjs
+docs/      README pictures
 ```

@@ -292,7 +292,7 @@ export function Explore() {
           activities={activities ?? []}
           selectedId={selectedId}
           hoverId={hoverId}
-          initialView={arriveAt ? { ...arriveAt, zoom: 14 } : (memory.view ?? { ...config.mapCenter, zoom: config.mapCenter.zoom - (window.innerWidth < 700 ? 1 : 0) })}
+          initialView={arriveAt ? { ...arriveAt, zoom: 14 } : (memory.view ?? config.mapCenter)}
           userPos={userPos}
           now={now}
           onSelect={select}
