@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://cri445.github.io/OTS-On-the-Spot-/"><strong>▶ Open the live demo</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/Cri445/OTS-On-the-Spot-/raw/gh-pages/OTS.html">Download it as one file</a>
+  <a href="https://cri445.github.io/OTS-On-the-Spot-/OTS.html">Get it as one file</a>
   &nbsp;·&nbsp;
   <a href="#run-it">Run it yourself</a>
 </p>
@@ -26,7 +26,7 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
 
 **In your browser, nothing to install.** The [live demo](https://cri445.github.io/OTS-On-the-Spot-/) is the complete app running inside the page: there is no server behind it, no real money moves, and everything you do stays in your browser. You arrive logged in; press **Demo guide** in the top bar and it walks you through every side of the app.
 
-**As a single file.** [`OTS.html`](https://github.com/Cri445/OTS-On-the-Spot-/raw/gh-pages/OTS.html) is the same demo packed into one self-contained file (about 2 MB). Double-click it, e-mail it, or upload it to any web host — it needs nothing else.
+**As a single file.** [`OTS.html`](https://cri445.github.io/OTS-On-the-Spot-/OTS.html) is the same demo packed into one self-contained file (about 2 MB). Open the link and save the page, or take the file from the [`gh-pages` branch](https://github.com/Cri445/OTS-On-the-Spot-/tree/gh-pages). Double-click it, e-mail it, or upload it to any web host — it needs nothing else.
 
 **On your machine, with the real server.** See [Run it](#run-it).
 
