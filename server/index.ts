@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { createApp } from './app';
 import { loadConfig } from './config';
 import { Db } from './db';
+import { photosFromDisk } from './art/photo-files';
 import { ensureDemoData, DEMO_EMAIL, DEMO_PASSWORD } from './demo';
 import { settleExpiredHolds } from './groups';
 import { DemoIdentityProvider } from './identity';
@@ -23,6 +24,7 @@ const ctx: Ctx = {
   now: () => new Date(),
   payments: new DemoPaymentProvider(),
   identity: new DemoIdentityProvider(),
+  photos: photosFromDisk,
 };
 
 await ensureDemoData(ctx, { allCities: true });

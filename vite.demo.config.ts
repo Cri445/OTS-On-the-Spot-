@@ -24,14 +24,14 @@ if (router !== 'hash' && router !== 'memory') {
   throw new Error(`VITE_DEMO_ROUTER must be "hash" or "memory", got "${router}"`);
 }
 
-/** Every source file under a folder, in a stable order. Tests don't end up in the demo, so they don't count. */
+/** Every source file and sample photograph under a folder, in a stable order. Tests don't end up in the demo, so they don't count. */
 function sourcesIn(folder: string): string[] {
   return readdirSync(folder, { withFileTypes: true })
     .sort((a, b) => (a.name < b.name ? -1 : 1))
     .flatMap((entry) => {
       const path = join(folder, entry.name);
       if (entry.isDirectory()) return entry.name === 'test' ? [] : sourcesIn(path);
-      return /\.(ts|json)$/.test(entry.name) ? [path] : [];
+      return /\.(ts|json|webp)$/.test(entry.name) ? [path] : [];
     });
 }
 

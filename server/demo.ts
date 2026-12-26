@@ -13,7 +13,7 @@ import { HttpError, iso, nowIso, type Ctx } from './util';
  * Sample content for demo mode, so there is something to see — and someone to
  * be — the first time the app is opened:
  *
- *  - sample activities scattered over the map, with drawn pictures and guests
+ *  - sample activities scattered over the map, with pictures and guests
  *    already going. Their hosts and guests are flagged is_demo and cannot log in;
  *  - personas: a few ready-made accounts a visitor can step into with one tap,
  *    to see the app as a host, as a friend, without a verified ID or under 18;
@@ -281,7 +281,11 @@ interface Sample {
   hours: number;
   /** Roughly how full it already is, 0–1. */
   fill: number;
-  /** Drawn pictures of the venue (see server/art). The first is the cover. */
+  /**
+   * Pictures of the venue, the first being the cover. Each is a photograph
+   * where one comes with the app (server/art/photos), and otherwise the
+   * drawing of that name (server/art).
+   */
   scenes: SceneId[];
   host: HostName;
   /**
@@ -645,8 +649,8 @@ function plantSamples(ctx: Ctx, lat: number, lng: number, tzOffsetMinutes: numbe
           priceCents: s.price,
           security: s.security ?? 'open',
           minAge: s.minAge ?? null,
-          // A set, because a page never shows the same picture twice — should two scenes ever be drawn alike.
-          photos: [...new Set(s.scenes.map((sceneId) => saveSeedImage(ctx, hostId, 'venue', scene(sceneId))))],
+          // A set, because a page never shows the same picture twice — should two scenes ever look alike.
+          photos: [...new Set(s.scenes.map((sceneId) => saveSeedImage(ctx, hostId, 'venue', ctx.photos?.(sceneId) ?? scene(sceneId))))],
         },
         s.featured ?? false,
       );

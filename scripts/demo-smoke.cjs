@@ -180,7 +180,7 @@ async function fullVisit(browser) {
     await page.getByRole('heading', { name: "You're all in" }).waitFor();
   });
 
-  await step('the cover of a sample activity is a drawn picture', page, async () => {
+  await step('the cover of a sample activity is a picture that loads', page, async () => {
     await go(page, '/');
     const cover = page.locator('.acard__thumb img').first();
     await cover.waitFor();

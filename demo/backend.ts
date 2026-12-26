@@ -2,6 +2,7 @@ import { PENDING_TTL_MS } from '../server/activities';
 import { loadConfig } from '../server/config';
 import { Db } from '../server/db';
 import { ensureDemoData } from '../server/demo';
+import { bundledPhoto } from './photos';
 import { settleExpiredHolds } from '../server/groups';
 import { DemoIdentityProvider } from '../server/identity';
 import { sweepOrphanImages } from '../server/images';
@@ -87,6 +88,7 @@ async function startOn(save: SavedDemo | null): Promise<Backend> {
     now: () => new Date(),
     payments: new DemoPaymentProvider(),
     identity: new DemoIdentityProvider(),
+    photos: bundledPhoto,
   };
   // As on a server start: a first visit gets the demo logins and a full map; a
   // returning one only gets what is missing by now.
