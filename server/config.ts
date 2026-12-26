@@ -56,6 +56,8 @@ export interface Config {
   tileAttribution: string;
   geocoderUrl: string;
   adminEmails: string[];
+  /** What it takes to sign up with one of the admin addresses. Empty: they cannot be signed up with at all. */
+  adminSetupCode: string;
   trustProxy: boolean;
   /** Turn off request rate limiting (used by the test suite). */
   rateLimit: boolean;
@@ -92,6 +94,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean),
+    adminSetupCode: (env.ADMIN_SETUP_CODE ?? '').trim(),
     trustProxy: flag(env, 'TRUST_PROXY'),
     rateLimit: env.RATE_LIMIT !== 'false',
   };

@@ -168,7 +168,8 @@ scenario("personas: an account someone made under a persona's address stays thei
 
 scenario('personas: a database from before they existed is brought up to date, pictures included', async (t) => {
   // As an earlier version left it: a Demo account and sample people — one of them called Maya — with neither picture nor bio.
-  await t.anonymous().post('/auth/register', { email: 'demo@ots.app', password: 'demo1234', displayName: 'Demo', ageConfirmed: true });
+  const early = await t.anonymous().post('/auth/register', { email: 'demo@ots.app', password: 'demo1234', displayName: 'Demo', ageConfirmed: true, adminSetupCode: 'first-run' });
+  assert.equal(early.status, 201, JSON.stringify(early.body));
   for (const name of ['Jonas', 'Maya']) {
     t.ctx.db.run(`INSERT INTO users (email, password_hash, display_name, avatar_color, is_demo, created_at) VALUES (?, '!', ?, '#0e9aa7', 1, ?)`, `${name.toLowerCase()}@demo.ots.app`, name, t.ctx.now().toISOString());
   }
@@ -185,7 +186,7 @@ scenario('personas: a database from before they existed is brought up to date, p
   await (await as(t, 'you')).delete('/me/avatar');
   await ensureDemoData(t.ctx);
   assert.equal((await you()).avatarUrl, null);
-}, {}, false);
+}, { adminSetupCode: 'first-run' }, false);
 
 // -------------------------------------------------------------------- host
 

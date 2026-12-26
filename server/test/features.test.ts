@@ -291,9 +291,9 @@ scenario('two-step login: turning it off needs the password', async (t) => {
 
   assert.equal((await t.anonymous().post('/me/2fa/setup')).status, 401);
   const demo = t.anonymous();
-  await demo.post('/auth/register', { email: 'demo@ots.app', password: 'demo1234', displayName: 'Demo', ageConfirmed: true });
+  await demo.post('/auth/register', { email: 'demo@ots.app', password: 'demo1234', displayName: 'Demo', ageConfirmed: true, adminSetupCode: 'first-run' });
   assert.equal((await demo.post('/me/2fa/setup')).status, 403, 'the shared demo login stays open to everyone');
-});
+}, { adminSetupCode: 'first-run' });
 
 // --------------------------------------------------------- public profile
 

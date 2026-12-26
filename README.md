@@ -165,7 +165,7 @@ Copy `.env.example` to `.env`. Everything is optional; the file lists the defaul
 
 - `MAP_CENTER_LAT`, `MAP_CENTER_LNG`, `MAP_ZOOM` — where the map opens.
 - `CURRENCY` — ISO code used for all prices.
-- `ADMIN_EMAILS` — who can open `/admin`.
+- `ADMIN_EMAILS` — who can open `/admin`. Signing up does not prove who owns an address, so a listed address cannot be signed up with from the app. Sign up first and list your address afterwards, or set `ADMIN_SETUP_CODE` and send it along as `adminSetupCode` when creating that one account (`.env.example` shows the command).
 - `MIN_ACCOUNT_AGE` — the youngest age allowed on OTS (default 16). Hosts can set a higher limit per activity, never a lower one.
 - `TILE_URL` — map tiles. The default is OpenStreetMap's public tile server, which is fine for development but [not meant for heavy production use](https://operations.osmfoundation.org/policies/tiles/); switch to a tile provider before launch. Set it to `sketch` to always use the built-in sketch map.
 - `GEOCODER_URL` — address search on the host form (OpenStreetMap Nominatim by default; set it empty to turn search off).

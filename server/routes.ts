@@ -2,7 +2,7 @@ import express, { Router, type Request } from 'express';
 import { z } from 'zod';
 import { CATEGORY_IDS, TAG_IDS, VIBE_IDS } from '../shared/catalog';
 import { createActivity, listActivities, updateActivity, type ActivityFilters } from './activities';
-import { endSession, hashPassword, isAdmin, loadUser, pickAvatarColor, requireUser, startSession, toMe, verifyPassword, type UserRow } from './auth';
+import { endSession, hashPassword, isAdmin, loadUser, pickAvatarColor, requireUser, sameSecret, startSession, toMe, verifyPassword, type UserRow } from './auth';
 import { cancelTicket, joinSolo, listMyTickets } from './booking';
 import { publicConfig } from './config';
 import { addDemoFriends, addSampleGuests, DEMO_PERSONA_IDS, demoPersonaUser, listDemoPersonas, populateAround, requireDemoMode, settleDemoShares } from './demo';
@@ -60,6 +60,7 @@ export function buildRouter(ctx: Ctx): Router {
     password: z.string().min(8, 'Use a password with at least 8 characters.').max(200),
     displayName: z.string().trim().min(2, 'Tell us what to call you (at least 2 characters).').max(40),
     ageConfirmed: z.literal(true, `You need to be ${ctx.config.minAccountAge} or older to use OTS.`),
+    adminSetupCode: z.string().max(200).optional(),
   });
 
   // Uploads arrive as the raw bytes of the image.
@@ -73,6 +74,12 @@ export function buildRouter(ctx: Ctx): Router {
 
   r.post('/auth/register', async (req, res) => {
     const input = parse(registerSchema, req.body);
+    // An admin address opens the revenue page, and signing up proves nothing about who owns an address.
+    // So the first to claim one has to know the set-up code as well.
+    if (ctx.config.adminEmails.includes(input.email.toLowerCase())) {
+      const code = ctx.config.adminSetupCode;
+      if (!code || !sameSecret(input.adminSetupCode ?? '', code)) throw new HttpError(403, 'This address is reserved.', 'reserved');
+    }
     if (db.get('SELECT 1 FROM users WHERE email = ?', input.email)) {
       throw new HttpError(409, 'There is already an account with that e-mail. Try logging in.', 'email_taken');
     }

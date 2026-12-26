@@ -58,6 +58,12 @@ export async function verifyPassword(password: string, stored: string): Promise<
 // Only a hash of the session token is stored, so a leaked database can't be used to log in.
 export const hashToken = (token: string): string => createHash('sha256').update(token).digest('hex');
 
+/** Is what was typed the secret? Compared by their hashes, so the time it takes gives nothing away about either. */
+export function sameSecret(typed: string, secret: string): boolean {
+  const digest = (text: string) => createHash('sha256').update(text).digest();
+  return timingSafeEqual(digest(typed), digest(secret));
+}
+
 export function startSession(ctx: Ctx, req: Request, res: Response, userId: number): void {
   const token = randomBytes(32).toString('base64url');
   const now = ctx.now();
