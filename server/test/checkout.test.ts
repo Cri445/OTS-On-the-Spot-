@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { mock, test } from 'node:test';
 import { getActivityView, PENDING_TTL_MS } from '../activities';
 import { refundTicket, type TicketRow } from '../booking';
+import { BASE_SCHEMA, Db } from '../db';
 import { retryOwedRefunds } from '../hosting';
 import { DemoPaymentProvider, type PaymentProvider } from '../payments';
 import { HOUR, MINUTE, hostActivity, startTestApp, type Client, type TestApp } from './helpers';
@@ -244,14 +249,14 @@ scenario('checkout: a group is not locked in on terms that changed since the lob
 // --------------------------------------------------------- holding spots
 
 scenario('groups: spots cannot be held again and again without anyone paying', async (t) => {
-  const { host, id } = await hostActivity(t, { capacity: 4 });
+  const { host, id } = await hostActivity(t, { capacity: 6 });
   const { leader: lia, friends: [max, noa], code } = await formGroup(t, id, ['Lia', 'Max', 'Noa']);
   const guest = await t.person('Gus');
   const hold = (c: Client, group: string) => c.post(`/groups/${group}/lock`, { payMode: 'split' });
 
   // The first hold is given back by the leader, the second is left to run out. Nobody pays.
   assert.equal((await hold(lia, code)).body.group.status, 'holding');
-  assert.equal(await spotsLeft(t, id), 1);
+  assert.equal(await spotsLeft(t, id), 3);
   await lia.post(`/groups/${code}/release`);
   assert.equal((await hold(lia, code)).body.group.status, 'holding');
   t.advance(11 * MINUTE);
@@ -259,25 +264,33 @@ scenario('groups: spots cannot be held again and again without anyone paying', a
   const third = await hold(lia, code);
   assert.equal(third.status, 409);
   assert.equal(third.body.error.code, 'hold_limit');
-  assert.equal(await spotsLeft(t, id), 4, 'nothing is held');
+  assert.equal(await spotsLeft(t, id), 6, 'nothing is held');
 
-  // It counts per person, so a new group of the same people does not start from zero...
+  // It counts per person. Noa stepping out and starting over with someone new does not wipe it...
+  await noa.post(`/groups/${code}/leave`);
+  const pia = await t.person('Pia');
+  const fresh: string = (await noa.post(`/activities/${id}/groups`)).body.code;
+  await pia.post(`/groups/${fresh}/join`);
+  assert.equal((await hold(noa, fresh)).body.error.code, 'hold_limit');
+  // ...and neither does a new group of the same people with someone else leading.
   await lia.post(`/groups/${code}/leave`);
   const again: string = (await max.post(`/activities/${id}/groups`)).body.code;
-  await lia.post(`/groups/${again}/join`);
-  assert.equal((await hold(max, again)).body.error.code, 'hold_limit');
-  // ...and neither does stepping out of the group and back in.
-  await lia.post(`/groups/${again}/leave`);
   await lia.post(`/groups/${again}/join`);
   assert.equal((await hold(max, again)).body.error.code, 'hold_limit');
 
   // Everyone else can book, each of them can still join alone, and one of them can pay for the group.
   assert.equal((await guest.post(`/activities/${id}/join`, PAY)).status, 201);
+  await noa.post(`/groups/${fresh}/leave`);
   assert.equal((await noa.post(`/activities/${id}/join`, PAY)).status, 201);
   assert.equal((await max.post(`/groups/${again}/lock`, { payMode: 'leader', ...PAY })).body.group.status, 'confirmed');
-  assert.equal(await spotsLeft(t, id), 0);
+  assert.equal(await spotsLeft(t, id), 2);
 
-  // The count is kept per activity: the same friends can hold spots somewhere else.
+  // Pia was only ever in a group that got no hold, so nothing counts against her.
+  const { leader: quin, code: clean } = await formGroup(t, id, ['Quin']);
+  await pia.post(`/groups/${clean}/join`);
+  assert.equal((await hold(quin, clean)).body.group.status, 'holding');
+
+  // And the count is kept per activity: the same friends can hold spots somewhere else.
   const other = (await host.post('/activities', t.activity({ title: 'Another party' }))).body.id;
   const elsewhere: string = (await lia.post(`/activities/${other}/groups`)).body.code;
   await max.post(`/groups/${elsewhere}/join`);
@@ -312,20 +325,20 @@ scenario('age limits: the age is counted on the calendar day of the activity whe
     assert.equal(res.status, 201, JSON.stringify(res.body));
     return res.body.id as number;
   };
-  const join = async (c: Client, id: number) => {
+  const tryToJoin = async (c: Client, id: number) => {
     const res = await c.post(`/activities/${id}/join`, PAY);
     return res.status === 201 ? 'in' : res.body.error.code;
   };
 
   // New York, Wednesday 10 June, 9 pm: for the clock in London it is already the 11th.
   const newYork = await make({ ...evening, minAge: 21, utcOffsetMinutes: -240 });
-  assert.equal(await join(await born('Dee', '2005-06-11'), newYork), 'too_young', 'still 20 that evening');
-  assert.equal(await join(await born('Eve', '2005-06-10'), newYork), 'in', 'turning 21 on the day counts');
+  assert.equal(await tryToJoin(await born('Dee', '2005-06-11'), newYork), 'too_young', 'still 20 that evening');
+  assert.equal(await tryToJoin(await born('Eve', '2005-06-10'), newYork), 'in', 'turning 21 on the day counts');
 
   // Zürich, half past midnight on 11 June: for the clock in London it is still the 10th.
   const zurich = await make({ ...night, minAge: 18, utcOffsetMinutes: 120 });
-  assert.equal(await join(await born('Finn', '2008-06-11'), zurich), 'in', '18 since midnight');
-  assert.equal(await join(await born('Gil', '2008-06-12'), zurich), 'too_young');
+  assert.equal(await tryToJoin(await born('Finn', '2008-06-11'), zurich), 'in', '18 since midnight');
+  assert.equal(await tryToJoin(await born('Gil', '2008-06-12'), zurich), 'too_young');
 
   // The lobby of a group uses the same day.
   const code = (await (await born('Hal', '2000-01-01')).post(`/activities/${newYork}/groups`)).body.code;
@@ -335,10 +348,33 @@ scenario('age limits: the age is counted on the calendar day of the activity whe
 
   // Without a time zone the day is the UTC one, as for activities listed before time zones were kept.
   const plain = await make({ ...evening, minAge: 21 });
-  assert.equal(await join(await born('Jo', '2005-06-11'), plain), 'in');
+  assert.equal(await tryToJoin(await born('Jo', '2005-06-11'), plain), 'in');
 
   assert.equal((await host.post('/activities', t.activity({ utcOffsetMinutes: 900 }))).status, 400);
   assert.equal((await host.post('/activities', t.activity({ utcOffsetMinutes: 90.5 }))).status, 400);
+});
+
+test('database: an activity listed before time zones were kept counts ages on the UTC day, as it always did', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ots-'));
+  const path = join(dir, 'old.db');
+  try {
+    const old = new DatabaseSync(path);
+    old.exec(BASE_SCHEMA);
+    old.exec(`INSERT INTO users (email, password_hash, display_name, avatar_color, created_at) VALUES ('old@example.com', 'x', 'Old', '#000', '2026-01-01T00:00:00.000Z')`);
+    old.exec(
+      `INSERT INTO activities (host_id, title, category, vibe, lat, lng, public_lat, public_lng, address, starts_at, ends_at, capacity, price_cents, created_at)
+       VALUES (1, 'Old party', 'party', 'lively', 0, 0, 0, 0, 'Somewhere', '2026-06-11T01:00:00.000Z', '2026-06-11T04:00:00.000Z', 5, 0, '2026-01-01T00:00:00.000Z')`,
+    );
+    old.close();
+
+    const db = new Db(path);
+    assert.equal(db.get<{ n: number }>('SELECT utc_offset_minutes AS n FROM activities')!.n, 0);
+    assert.equal(db.get<{ n: number }>('SELECT COUNT(*) AS n FROM unpaid_holds')!.n, 0);
+    db.close();
+    new Db(path).close(); // opening it again changes nothing
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 scenario('age limits: the time zone follows the host until someone has a spot, then it stays', async (t) => {
