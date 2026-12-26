@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, type Ref } from 'react';
 import L from 'leaflet';
-import { categoryOf } from '../../shared/catalog';
+import { categoryGlyphMarkup } from './glyphs';
 import type { ActivitySummary } from '../../shared/types';
 import { useApp } from '../app-context';
 import { phaseOf, type LatLng } from '../lib/format';
@@ -84,7 +84,7 @@ function pinHtml(a: ActivitySummary, price: string, now: number): string {
   ]
     .filter(Boolean)
     .join(' ');
-  return `<div class="${classes}"><span class="pin__emoji">${categoryOf(a.category).emoji}</span><span class="pin__price">${escapeHtml(price)}</span></div>`;
+  return `<div class="${classes}"><span class="pin__icon">${categoryGlyphMarkup(a.category)}</span><span class="pin__price">${escapeHtml(price)}</span></div>`;
 }
 
 const pinIcon = (html: string) => L.divIcon({ className: 'pin-anchor', html, iconSize: [0, 0] });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Globe, List, LocateFixed, Map as MapIcon, Minus, Plus, Search, SlidersHorizontal, X } from 'lucide-react';
+import { CloudOff, Globe, List, LocateFixed, Map as MapIcon, MapPin, Minus, Plus, Search, SearchX, SlidersHorizontal, X } from 'lucide-react';
 import { Link, useNavigate } from 'react-router';
 import { CATEGORIES, TAGS, VIBES, type CategoryId, type TagId, type VibeId } from '../../shared/catalog';
 import type { ActivitySummary } from '../../shared/types';
@@ -7,6 +7,7 @@ import { api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
 import { ActivityCard } from '../components/ActivityCard';
 import { ExploreMap, type Bounds, type ExploreMapHandle, type MapView } from '../components/maps';
+import { CategoryGlyph, VibeGlyph } from '../components/glyphs';
 import { Empty, Modal, Spinner, cx } from '../components/ui';
 import { distanceKm, plural, type LatLng } from '../lib/format';
 import { sandboxed } from '../lib/app-url';
@@ -173,7 +174,7 @@ export function Explore() {
   let listBody;
   if (error && !activities) {
     listBody = (
-      <Empty emoji="🛰️" title="The map didn't load">
+      <Empty icon={CloudOff} title="The map didn't load">
         <p>{error}</p>
         <button className="btn btn--primary" onClick={load}>
           Try again
@@ -190,14 +191,14 @@ export function Explore() {
     );
   } else if (activities.length === 0) {
     listBody = filtered ? (
-      <Empty emoji="🔍" title="Nothing matches those filters">
+      <Empty icon={SearchX} title="Nothing matches those filters">
         <p>Loosen them up a little — or be the one who makes it happen.</p>
         <button className="btn btn--primary" onClick={() => setFilters(NO_FILTERS)}>
           Clear filters
         </button>
       </Empty>
     ) : (
-      <Empty emoji="📍" title="Nothing on the map yet">
+      <Empty icon={MapPin} title="Nothing on the map yet">
         <p>Be the first to put something on it.</p>
         <Link to="/host" className="btn btn--primary">
           Host an activity
@@ -207,7 +208,7 @@ export function Explore() {
     );
   } else if (inView.length === 0) {
     listBody = (
-      <Empty emoji="🗺️" title="Nothing in this part of the map">
+      <Empty icon={MapIcon} title="Nothing in this part of the map">
         <p>{plural(activities.length, 'activity', 'activities')} elsewhere.</p>
         <button className="btn btn--primary" onClick={() => map.current?.fit(activities)}>
           Take me there
@@ -243,13 +244,13 @@ export function Explore() {
           <div className="chiprow" role="group" aria-label="Filter by vibe and category">
             {VIBES.map((v) => (
               <button key={v.id} className={cx('chip', `chip--${v.id}`, filters.vibes.includes(v.id) && 'is-on')} aria-pressed={filters.vibes.includes(v.id)} onClick={() => setFilters({ vibes: toggle(filters.vibes, v.id) })}>
-                <span aria-hidden>{v.emoji}</span> {v.label}
+                <VibeGlyph id={v.id} /> {v.label}
               </button>
             ))}
             <span className="chiprow__sep" aria-hidden />
             {CATEGORIES.map((c) => (
               <button key={c.id} className={cx('chip', filters.categories.includes(c.id) && 'is-on')} aria-pressed={filters.categories.includes(c.id)} onClick={() => setFilters({ categories: toggle(filters.categories, c.id) })}>
-                <span aria-hidden>{c.emoji}</span> {c.label}
+                <CategoryGlyph id={c.id} /> {c.label}
               </button>
             ))}
           </div>

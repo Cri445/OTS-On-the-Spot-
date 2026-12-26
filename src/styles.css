@@ -568,20 +568,22 @@ small {
   height: 48px;
   border-radius: 20px;
   background: #efede6;
-  font-size: 24px;
-  line-height: 1;
+  color: var(--ink-soft);
 }
 
 .caticon--calm {
   background: var(--calm-wash);
+  color: var(--calm-text);
 }
 
 .caticon--lively {
   background: var(--lively-wash);
+  color: var(--lively-text);
 }
 
 .caticon--active {
   background: var(--active-wash);
+  color: var(--active-text);
 }
 
 .caticon--lg {
@@ -590,7 +592,6 @@ small {
   border-radius: 32px;
   background: #fff;
   box-shadow: var(--shadow);
-  font-size: 40px;
 }
 
 .price {
@@ -651,9 +652,14 @@ small {
   color: var(--ink-soft);
 }
 
-.empty__emoji {
-  font-size: 44px;
-  line-height: 1;
+.empty__icon {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: #efede6;
+  color: var(--ink-soft);
 }
 
 .empty h3 {
@@ -863,10 +869,31 @@ textarea.input {
   cursor: not-allowed;
 }
 
+.chip svg {
+  flex: none;
+  color: var(--ink-soft);
+}
+
+.chip--calm svg {
+  color: var(--calm-text);
+}
+
+.chip--lively svg {
+  color: var(--lively-text);
+}
+
+.chip--active svg {
+  color: var(--active-text);
+}
+
 .chip.is-on {
   border-color: var(--ink);
   background: var(--ink);
   color: #fff;
+}
+
+.chip.is-on svg {
+  color: inherit;
 }
 
 .chip--calm.is-on {
@@ -1751,24 +1778,33 @@ textarea.input {
   transform: translateX(-50%) rotate(45deg);
 }
 
-.pin__emoji {
-  font-size: 16px;
+.pin__icon {
+  display: grid;
+  color: var(--pin-ink, var(--ink));
 }
 
 .pin--calm {
   --pin: var(--calm);
+  --pin-ink: var(--calm-text);
 }
 
 .pin--lively {
   --pin: var(--lively);
+  --pin-ink: var(--lively-text);
 }
 
 .pin--active {
   --pin: var(--active);
+  --pin-ink: var(--active-text);
 }
 
 .pin.is-featured {
   background: var(--spot);
+}
+
+.pin.is-featured .pin__icon,
+.pin.is-full .pin__icon {
+  color: inherit;
 }
 
 .pin.is-approx {
@@ -2163,8 +2199,13 @@ textarea.input {
 }
 
 .lobby__confetti {
-  font-size: 56px;
-  line-height: 1;
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: var(--spot);
+  color: var(--ink);
 }
 
 .holdclock {
@@ -2294,9 +2335,12 @@ textarea.input {
   font: 600 13px/1.2 var(--font-display);
 }
 
-.tile span {
-  font-size: 24px;
-  line-height: 1;
+.tile svg {
+  color: var(--ink-soft);
+}
+
+.tile.is-on svg {
+  color: inherit;
 }
 
 .tile:hover {
@@ -2326,9 +2370,29 @@ textarea.input {
   text-align: left;
 }
 
-.vibe__emoji {
-  font-size: 26px;
-  line-height: 1;
+.vibe__icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 4px;
+  border-radius: 14px;
+  background: #efede6;
+}
+
+.vibe--calm .vibe__icon {
+  background: var(--calm-wash);
+  color: var(--calm-text);
+}
+
+.vibe--lively .vibe__icon {
+  background: var(--lively-wash);
+  color: var(--lively-text);
+}
+
+.vibe--active .vibe__icon {
+  background: var(--active-wash);
+  color: var(--active-text);
 }
 
 .vibe strong {
@@ -2966,7 +3030,7 @@ textarea.input {
   object-fit: cover;
 }
 
-.acard__emoji {
+.acard__badge {
   position: absolute;
   right: -6px;
   bottom: -6px;
@@ -2977,8 +3041,19 @@ textarea.input {
   border-radius: 50%;
   background: var(--card);
   box-shadow: var(--shadow-sm);
-  font-size: 15px;
-  line-height: 1;
+  color: var(--ink-soft);
+}
+
+.acard__badge--calm {
+  color: var(--calm-text);
+}
+
+.acard__badge--lively {
+  color: var(--lively-text);
+}
+
+.acard__badge--active {
+  color: var(--active-text);
 }
 
 .photogrid {
@@ -3384,10 +3459,15 @@ a.hostline:hover strong {
   background: var(--paper);
 }
 
-.try__emoji {
+.try__icon {
+  display: grid;
+  place-items: center;
   flex: none;
-  font-size: 26px;
-  line-height: 1.1;
+  width: 40px;
+  height: 40px;
+  border-radius: 14px;
+  background: var(--spot-wash, #fff3c4);
+  color: var(--ink);
 }
 
 .try__text {

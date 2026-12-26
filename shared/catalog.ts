@@ -1,22 +1,22 @@
 // The vocabulary hosts use to describe an activity and guests use to filter the map.
-// Shared by the API (validation) and the web app (labels, colours, emoji).
+// Shared by the API (validation) and the web app (labels, colours; the icons are in src/components/glyphs.tsx).
 
 export const VIBES = [
-  { id: 'calm', label: 'Calm', emoji: '🌿', blurb: 'Easy-going. Bowling, board games, picnics.' },
-  { id: 'lively', label: 'Lively', emoji: '🥂', blurb: 'Buzzing. Parties, karaoke, bar nights.' },
-  { id: 'active', label: 'Active', emoji: '⚡', blurb: 'Get moving. Tennis, football, runs.' },
+  { id: 'calm', label: 'Calm', blurb: 'Easy-going. Bowling, board games, picnics.' },
+  { id: 'lively', label: 'Lively', blurb: 'Buzzing. Parties, karaoke, bar nights.' },
+  { id: 'active', label: 'Active', blurb: 'Get moving. Tennis, football, runs.' },
 ] as const;
 
 export const CATEGORIES = [
-  { id: 'party', label: 'Party', emoji: '🎉' },
-  { id: 'sports', label: 'Sports', emoji: '🎾' },
-  { id: 'games', label: 'Games', emoji: '🎳' },
-  { id: 'food', label: 'Food & drinks', emoji: '🍻' },
-  { id: 'music', label: 'Music', emoji: '🎶' },
-  { id: 'outdoors', label: 'Outdoors', emoji: '🌳' },
-  { id: 'arts', label: 'Arts & culture', emoji: '🎨' },
-  { id: 'learning', label: 'Learning', emoji: '🧠' },
-  { id: 'other', label: 'Something else', emoji: '✨' },
+  { id: 'party', label: 'Party' },
+  { id: 'sports', label: 'Sports' },
+  { id: 'games', label: 'Games' },
+  { id: 'food', label: 'Food & drinks' },
+  { id: 'music', label: 'Music' },
+  { id: 'outdoors', label: 'Outdoors' },
+  { id: 'arts', label: 'Arts & culture' },
+  { id: 'learning', label: 'Learning' },
+  { id: 'other', label: 'Something else' },
 ] as const;
 
 export const TAGS = [

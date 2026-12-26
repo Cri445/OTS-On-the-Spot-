@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://cri445.github.io/OTS-On-the-Spot-/"><strong>▶ Open the live demo</strong></a>
+  <a href="https://cri445.github.io/OTS-On-the-Spot-/"><strong>Open the live demo</strong></a>
   &nbsp;·&nbsp;
   <a href="https://cri445.github.io/OTS-On-the-Spot-/OTS.html">Get it as one file</a>
   &nbsp;·&nbsp;

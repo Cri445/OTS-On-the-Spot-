@@ -1,4 +1,4 @@
-import { DoorOpen, Pencil, Plus } from 'lucide-react';
+import { CalendarPlus, DoorOpen, Pencil, Plus } from 'lucide-react';
 import { Link } from 'react-router';
 import type { HostingItem, WalletDTO } from '../../shared/types';
 import { api } from '../api';
@@ -91,7 +91,7 @@ export function Hosting() {
       </div>
 
       {items.length === 0 ? (
-        <Empty emoji="🎈" title="You're not hosting anything yet">
+        <Empty icon={CalendarPlus} title="You're not hosting anything yet">
           <p>A party that needs more people, a tennis court with a free slot, a table with empty chairs — put it on the map.</p>
           <Link to="/host" className="btn btn--primary">
             Host your first activity

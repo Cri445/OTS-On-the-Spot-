@@ -9,6 +9,7 @@ import { PinMap } from '../components/maps';
 import { PaymentSheet } from '../components/PaymentSheet';
 import { Lightbox } from '../components/Photos';
 import { VerifyIdModal } from '../components/VerifyIdModal';
+import { CategoryGlyph } from '../components/glyphs';
 import { Avatar, CategoryIcon, LoadState, Modal, SpotsBar, Spinner, UserAvatar, VerifiedBadge, VibeChip, cx } from '../components/ui';
 import { appUrl } from '../lib/app-url';
 import { formatDateTime, formatWhen, phaseOf, plural, prettyCode, timingLabel } from '../lib/format';
@@ -74,7 +75,7 @@ export function ActivityPage() {
             <div className="hero__chips">
               <VibeChip vibe={a.vibe} />
               <span className="tag">
-                {cover && <span aria-hidden>{category.emoji} </span>}
+                {cover && <CategoryGlyph id={a.category} size={13} />}
                 {category.label}
               </span>
               {a.minAge !== null && <span className="tag tag--age">{a.minAge}+</span>}
@@ -293,7 +294,7 @@ function JoinPanel({ a, now, onChange, reload }: { a: ActivityDetail; now: numbe
   if (a.viewer.ticket) {
     return (
       <div className="joinbox joinbox--in">
-        <span className="eyebrow">You're in 🎟️</span>
+        <span className="eyebrow">You're in</span>
         <h2>See you there</h2>
         <p className="muted">Show this code at the door.</p>
         <div className="ticketcode">{prettyCode(a.viewer.ticket.code)}</div>

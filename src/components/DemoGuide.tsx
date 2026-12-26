@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ArrowRight, FastForward, Play, RotateCcw } from 'lucide-react';
+import { ArrowRight, Banknote, DoorOpen, FastForward, IdCard, MapPin, Play, RotateCcw, Ticket, Users, type LucideIcon } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import type { ActivitySummary, DemoPersonaId, HostingItem, Me } from '../../shared/types';
 import { api, errorMessage, post } from '../api';
@@ -90,10 +90,10 @@ export function DemoGuide({ onClose }: { onClose: () => void }) {
     onClose();
   }
 
-  const Try = ({ id, emoji, title, children, actions }: { id: string; emoji: string; title: string; children: ReactNode; actions: ReactNode }) => (
+  const Try = ({ id, icon: Icon, title, children, actions }: { id: string; icon: LucideIcon; title: string; children: ReactNode; actions: ReactNode }) => (
     <li className="try" key={id}>
-      <span className="try__emoji" aria-hidden>
-        {emoji}
+      <span className="try__icon" aria-hidden>
+        <Icon size={20} />
       </span>
       <div className="try__text">
         <strong>{title}</strong>
@@ -142,21 +142,21 @@ export function DemoGuide({ onClose }: { onClose: () => void }) {
         <ul className="tries">
           {Try({
             id: 'join',
-            emoji: '🎟️',
+            icon: Ticket,
             title: 'Join an activity',
             children: 'Pick a spot on the map, pay with the demo card and get a ticket with a QR code.',
             actions: go('join', toJoin ? `Open “${toJoin.title}”` : 'Open one', 'you', () => (toJoin ? `/a/${toJoin.id}` : '/'), Boolean(toJoin)),
           })}
           {Try({
             id: 'group',
-            emoji: '🧑‍🤝‍🧑',
+            icon: Users,
             title: 'Party up with friends',
             children: 'Start a group with two sample friends, then lock in: everyone gets a spot, or nobody is charged.',
             actions: go('group', 'Start a group', 'you', startGroupWithFriends, Boolean(toGroup)),
           })}
           {Try({
             id: 'age',
-            emoji: '🪪',
+            icon: IdCard,
             title: 'See an age limit at work',
             children: `Become ${nameOf('teen')}, who is 16 and ID-verified. The 16+ door opens for him; the 18+ door does not.`,
             actions: (
@@ -168,21 +168,21 @@ export function DemoGuide({ onClose }: { onClose: () => void }) {
           })}
           {Try({
             id: 'host',
-            emoji: '🚪',
+            icon: DoorOpen,
             title: 'Run the door as a host',
             children: `Become ${nameOf('host')}. Her activities already have guests: check them in by name, code or QR, and download the list.`,
             actions: go('host', 'Open her door list', 'host', mayasDoor),
           })}
           {Try({
             id: 'new',
-            emoji: '📍',
+            icon: MapPin,
             title: 'Put your own plans on the map',
             children: `Title, photos, price, who can join. A pin costs ${money(config.listingFeeCents.standard)} — of demo money.`,
             actions: go('new', 'Host an activity', current ? null : 'you', () => '/host'),
           })}
           {Try({
             id: 'money',
-            emoji: '💸',
+            icon: Banknote,
             title: 'Follow the money',
             children: `Hosts keep ${100 - config.commissionBps / 100}% of each ticket once their activity is over; OTS keeps ${config.commissionBps / 100}% plus the listing fees.`,
             actions: (

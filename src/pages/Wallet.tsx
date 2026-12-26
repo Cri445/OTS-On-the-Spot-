@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, Banknote } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, Banknote, Wallet as WalletIcon } from 'lucide-react';
 import { Link } from 'react-router';
 import type { LedgerEntry, WalletDTO } from '../../shared/types';
 import { api, errorMessage, post } from '../api';
@@ -118,7 +118,7 @@ export function Wallet() {
       <section>
         <h2>Activity</h2>
         {wallet.entries.length === 0 ? (
-          <Empty emoji="💸" title="Nothing here yet">
+          <Empty icon={WalletIcon} title="Nothing here yet">
             <p>Ticket purchases, listing fees, earnings and refunds will show up here.</p>
             <Link to="/host" className="btn btn--primary">
               Host an activity

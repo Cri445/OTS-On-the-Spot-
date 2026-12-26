@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowLeft, Check, Download, ScanLine, Search, UserPlus } from 'lucide-react';
+import { ArrowLeft, Check, DoorOpen, Download, ScanLine, Search, UserPlus } from 'lucide-react';
 import { Link, useParams } from 'react-router';
 import type { ActivityDetail, Attendee } from '../../shared/types';
 import { api, errorMessage, post } from '../api';
@@ -145,7 +145,7 @@ export function DoorList() {
       <p className="fineprint">Type the code from a guest's ticket, or scan its QR code with your phone's camera — it opens the check-in for you. You can also just tap a name below.</p>
 
       {attendees.length === 0 ? (
-        <Empty emoji="🚪" title="Nobody on the list yet">
+        <Empty icon={DoorOpen} title="Nobody on the list yet">
           <p>Guests show up here the moment they join.</p>
           {config.demoMode && (
             <button className="btn btn--ghost" onClick={addSampleGuests} disabled={busy}>
