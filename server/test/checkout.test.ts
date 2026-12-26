@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { DemoPaymentProvider } from '../payments';
+import { getActivityView } from '../activities';
+import { refundTicket, type TicketRow } from '../booking';
+import { retryOwedRefunds } from '../hosting';
+import { DemoPaymentProvider, type PaymentProvider } from '../payments';
 import { MINUTE, hostActivity, startTestApp, type Client, type TestApp } from './helpers';
 
 const PAY = { paymentMethod: 'demo_card_ok' };
@@ -38,6 +41,52 @@ async function quietly<T>(fn: (errors: () => number) => Promise<T>): Promise<T> 
     spy.mock.restore();
   }
 }
+
+/** The demo provider with some of its answers replaced, to stand in for a processor that is slow or failing. */
+function providerWith(inner: PaymentProvider, over: Partial<PaymentProvider>): PaymentProvider {
+  return {
+    name: inner.name,
+    methods: () => inner.methods(),
+    authorize: (req) => inner.authorize(req),
+    capture: (ref) => inner.capture(ref),
+    void: (ref) => inner.void(ref),
+    refund: (ref, amountCents) => inner.refund(ref, amountCents),
+    ...over,
+  };
+}
+
+/**
+ * Make the next refund wait, the way a real processor takes its time. `reached` resolves once the
+ * server is waiting for it and `carryOn` lets it finish. Every other payment goes straight through.
+ */
+function pauseNextRefund(t: TestApp) {
+  let arrive!: () => void;
+  let carryOn!: () => void;
+  const reached = new Promise<void>((resolve) => (arrive = resolve));
+  const gate = new Promise<void>((resolve) => (carryOn = resolve));
+  t.ctx.payments = providerWith(t.payments, {
+    refund: async (ref, amountCents) => {
+      t.ctx.payments = t.payments;
+      arrive();
+      await gate;
+      return t.payments.refund(ref, amountCents);
+    },
+  });
+  return { reached, carryOn };
+}
+
+/** The processor is out of reach for the next `times` refunds. */
+function failRefunds(t: TestApp, times: number): void {
+  t.ctx.payments = providerWith(t.payments, {
+    refund: async (ref, amountCents) => {
+      if (times-- > 0) throw new Error('The processor is not answering.');
+      return t.payments.refund(ref, amountCents);
+    },
+  });
+}
+
+const walletOf = async (c: Client) => (await c.get('/wallet')).body.wallet;
+const refundedCents = (t: TestApp) => [...t.payments.charges.values()].reduce((sum, c) => sum + c.refundedCents, 0);
 
 // ------------------------------------------------------------ demo payments
 
@@ -303,4 +352,127 @@ scenario('age limits: the time zone follows the host until someone has a spot, t
   assert.equal(edit.status, 200);
   assert.equal(edit.body.activity.title, 'Renamed again');
   assert.equal(offset(), -300, 'the day ages are counted on is part of what the guest agreed to');
+});
+
+// ------------------------------------------------------------------ wallet
+
+scenario('wallet: the money of an activity that is being cancelled cannot be paid out while the refunds go out', async (t) => {
+  const { host, id } = await hostActivity(t, { priceCents: 2000 });
+  for (const name of ['Ana', 'Ben', 'Cy']) await (await t.person(name)).post(`/activities/${id}/join`, PAY);
+  assert.equal((await walletOf(host)).pendingCents, 5700);
+
+  const refund = pauseNextRefund(t);
+  const cancelling = host.post(`/activities/${id}/cancel`);
+  await refund.reached;
+  // The activity is off the map already, and none of the three refunds has been written down yet.
+  const during = await walletOf(host);
+  assert.deepEqual([during.availableCents, during.pendingCents], [0, 5700]);
+  assert.equal((await host.post('/wallet/payout')).status, 409);
+  refund.carryOn();
+  assert.equal((await cancelling).status, 200);
+
+  const after = await walletOf(host);
+  assert.deepEqual([after.availableCents, after.pendingCents, after.paidOutCents, after.earnedCents], [0, 0, 0, 0]);
+  assert.equal(refundedCents(t), 6000);
+});
+
+scenario('refunds: one that fails while the host cancels is owed, kept away from the host, and tried again', async (t) => {
+  const { host, id } = await hostActivity(t, { priceCents: 2000 });
+  const ana = await t.person('Ana');
+  const ben = await t.person('Ben');
+  await ana.post(`/activities/${id}/join`, PAY);
+  await ben.post(`/activities/${id}/join`, PAY);
+
+  failRefunds(t, 1);
+  await quietly(async () => {
+    const cancelled = await host.post(`/activities/${id}/cancel`);
+    assert.equal(cancelled.status, 502);
+    assert.equal(cancelled.body.error.code, 'refund_failed');
+  });
+  assert.deepEqual([(await ticketOf(ana)).status, (await ticketOf(ben)).status], ['active', 'cancelled'], "Ana's refund is the one still owed");
+  assert.equal(refundedCents(t), 2000);
+
+  // Until Ana has her money back it is not the host's to take.
+  const owing = await walletOf(host);
+  assert.deepEqual([owing.availableCents, owing.pendingCents], [0, 1900]);
+  assert.equal((await host.post('/wallet/payout')).status, 409);
+
+  // The housekeeping round tries again, and this time the processor answers.
+  await retryOwedRefunds(t.ctx);
+  assert.equal((await ticketOf(ana)).status, 'cancelled');
+  assert.equal(refundedCents(t), 4000);
+  assert.equal((await walletOf(ana)).entries.find((e: any) => e.kind === 'refund').amountCents, 2000);
+  const settled = await walletOf(host);
+  assert.deepEqual([settled.availableCents, settled.pendingCents, settled.earnedCents], [0, 0, 0]);
+  assert.equal(t.platform('commission') + t.platform('commission_reversal'), 0);
+
+  await retryOwedRefunds(t.ctx);
+  assert.equal(refundedCents(t), 4000, 'nothing is refunded twice');
+});
+
+scenario('refunds: the host can cancel again while refunds are still owed, and only then is told it is done', async (t) => {
+  const { host, id } = await hostActivity(t, { priceCents: 2000 });
+  const ana = await t.person('Ana');
+  await ana.post(`/activities/${id}/join`, PAY);
+
+  failRefunds(t, 2);
+  await quietly(async () => {
+    assert.equal((await host.post(`/activities/${id}/cancel`)).status, 502);
+    assert.equal((await host.post(`/activities/${id}/cancel`)).status, 502, 'still out of reach');
+    await retryOwedRefunds(t.ctx);
+  });
+  // Tried three times by now; the third went through.
+  assert.equal((await ticketOf(ana)).status, 'cancelled');
+  assert.equal(refundedCents(t), 2000);
+
+  const again = await host.post(`/activities/${id}/cancel`);
+  assert.equal(again.status, 409);
+  assert.equal(again.body.error.code, 'cancelled');
+});
+
+scenario('refunds: the host pressing cancel again sends out a refund that failed the first time', async (t) => {
+  const { host, id } = await hostActivity(t, { priceCents: 2000 });
+  const ana = await t.person('Ana');
+  await ana.post(`/activities/${id}/join`, PAY);
+  const cancelledAt = () => t.ctx.db.get<{ at: string }>('SELECT cancelled_at AS at FROM activities WHERE id = ?', id)!.at;
+
+  failRefunds(t, 1);
+  await quietly(async () => {
+    assert.equal((await host.post(`/activities/${id}/cancel`)).status, 502);
+  });
+  const first = cancelledAt();
+  t.advance(5 * MINUTE);
+  assert.equal((await host.post(`/activities/${id}/cancel`)).status, 200);
+  assert.equal((await ticketOf(ana)).status, 'cancelled');
+  assert.equal(refundedCents(t), 2000);
+  assert.equal(cancelledAt(), first, 'it was called off the first time');
+});
+
+scenario('demo: sample guests leave no money behind when the host cancels', async (t) => {
+  const { host, id } = await hostActivity(t, { priceCents: 2000 });
+  const commission = () => t.platform('commission') + t.platform('commission_reversal');
+  assert.equal((await host.post(`/demo/activities/${id}/guests`)).body.added, 3);
+  assert.equal((await walletOf(host)).pendingCents, 5700);
+  assert.equal(commission(), 300);
+
+  assert.equal((await host.post(`/activities/${id}/cancel`)).status, 200);
+  const wallet = await walletOf(host);
+  assert.deepEqual([wallet.availableCents, wallet.pendingCents, wallet.earnedCents], [0, 0, 0]);
+  assert.equal((await host.post('/wallet/payout')).status, 409);
+  assert.equal(commission(), 0);
+  // Nothing was paid for these tickets, so nothing is sent back either.
+  assert.equal(refundedCents(t), 0);
+  assert.equal(t.ctx.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM ledger WHERE kind = 'refund'`)!.n, 0);
+});
+
+scenario('demo: a sample ticket whose sale was never booked is cancelled without touching the books', async (t) => {
+  const me = await t.person('Me', { verified: true });
+  await me.post('/demo/populate', { lat: 52.52, lng: 13.4 });
+  const ticket = t.ctx.db.get<TicketRow>(`SELECT * FROM tickets WHERE status = 'active' AND price_cents > 0 AND payment_id IS NULL LIMIT 1`)!;
+  const ledgerRows = () => t.ctx.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM ledger')!.n;
+  const before = ledgerRows();
+
+  await refundTicket(t.ctx, ticket, getActivityView(t.ctx, ticket.activity_id));
+  assert.equal(t.ctx.db.get<{ status: string }>('SELECT status FROM tickets WHERE id = ?', ticket.id)!.status, 'cancelled');
+  assert.equal(ledgerRows(), before);
 });

@@ -158,13 +158,28 @@ export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, meth
   return ticketId;
 }
 
+/** Undo what recordSale booked: the host's earning and the platform's cut. Call inside a transaction. */
+function reverseSale(ctx: Ctx, t: TicketRow, a: ActivityRow): void {
+  const host = t.price_cents - t.fee_cents;
+  addLedger(ctx, { userId: a.host_id, kind: 'earning_reversal', amountCents: -host, affectsBalance: true, activityId: a.id, ticketId: t.id, memo: `Ticket refunded · ${a.title}` });
+  addLedger(ctx, { userId: null, kind: 'commission_reversal', amountCents: -t.fee_cents, activityId: a.id, ticketId: t.id, memo: `Commission returned · ${a.title}` });
+}
+
 /**
  * Cancel one confirmed ticket and send the money back to whoever paid for it.
  * The ticket is flipped first so two simultaneous requests can't both refund it.
  */
 export async function refundTicket(ctx: Ctx, t: TicketRow, a: ActivityRow): Promise<void> {
   const claimed = ctx.db.run(`UPDATE tickets SET status = 'cancelled', cancelled_at = ? WHERE id = ? AND status = 'active'`, nowIso(ctx), t.id).changes === 1;
-  if (!claimed || t.price_cents === 0 || t.payment_id === null) return;
+  if (!claimed || t.price_cents === 0) return;
+
+  if (t.payment_id === null) {
+    // A ticket handed out without a payment (the demo's sample guests) has no money to send back. But if its
+    // sale was booked, the host's earning and the platform's cut have to come off the books all the same.
+    const sold = ctx.db.get(`SELECT 1 FROM ledger WHERE user_id = ? AND ticket_id = ? AND kind = 'earning'`, a.host_id, t.id);
+    if (sold) ctx.db.tx(() => reverseSale(ctx, t, a));
+    return;
+  }
 
   const payment = ctx.db.get<PaymentRow>('SELECT id, user_id, amount_cents, provider_ref FROM payments WHERE id = ?', t.payment_id)!;
   try {
@@ -181,10 +196,8 @@ export async function refundTicket(ctx: Ctx, t: TicketRow, a: ActivityRow): Prom
 
   ctx.db.tx(() => {
     ctx.db.run('UPDATE payments SET refunded_cents = refunded_cents + ? WHERE id = ?', t.price_cents, payment.id);
-    const host = t.price_cents - t.fee_cents;
     addLedger(ctx, { userId: payment.user_id, kind: 'refund', amountCents: t.price_cents, activityId: a.id, ticketId: t.id, memo: `Refund · ${a.title}` });
-    addLedger(ctx, { userId: a.host_id, kind: 'earning_reversal', amountCents: -host, affectsBalance: true, activityId: a.id, ticketId: t.id, memo: `Ticket refunded · ${a.title}` });
-    addLedger(ctx, { userId: null, kind: 'commission_reversal', amountCents: -t.fee_cents, activityId: a.id, ticketId: t.id, memo: `Commission returned · ${a.title}` });
+    reverseSale(ctx, t, a);
   });
 }
 
