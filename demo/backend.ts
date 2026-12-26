@@ -8,9 +8,9 @@ import { DemoIdentityProvider } from '../server/identity';
 import { sweepOrphanImages } from '../server/images';
 import { DemoPaymentProvider } from '../server/payments';
 import { iso, type Ctx } from '../server/util';
-import { forgetDemoWelcome } from '../src/lib/demo-welcome';
+import { forgetDemoWelcome, welcomeThisVisitOnly } from '../src/lib/demo-welcome';
 import { createAdapter, type Handle } from './adapter';
-import { clearAllCookies } from './cookies';
+import { clearAllCookies, setStoredCookiesAside } from './cookies';
 import { createPictureLinker, type LinkPictures } from './pictures';
 import { clearSave, loadSave, writeSave, type SavedDemo } from './save';
 import { exportDatabase, loadSqlite, onDatabaseWrite, restoreOnNextOpen } from './shims/sqlite';
@@ -118,7 +118,7 @@ export async function startBackend(): Promise<Backend> {
   await loadSqlite();
   let backend: Backend | undefined;
   const save = await loadSave();
-  if (save) {
+  if (typeof save === 'object') {
     try {
       backend = await startOn(save);
     } catch (err) {
@@ -128,9 +128,16 @@ export async function startBackend(): Promise<Backend> {
     }
   }
   if (!backend) {
-    // A new database knows none of the sessions an earlier one handed out, and nobody has been greeted on it yet.
-    clearAllCookies();
-    forgetDemoWelcome();
+    if (save === 'unreachable') {
+      // Storage did not answer; it may hold a good save all the same. This visit gets a demo of its own and
+      // leaves alone what belongs to the saved one: the save itself (see save.ts), its login and its greeting.
+      setStoredCookiesAside();
+      welcomeThisVisitOnly();
+    } else {
+      // A new database knows none of the sessions an earlier one handed out, and nobody has been greeted on it yet.
+      clearAllCookies();
+      forgetDemoWelcome();
+    }
     backend = await startOn(null);
   }
 

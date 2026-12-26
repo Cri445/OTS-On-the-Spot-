@@ -461,6 +461,90 @@ async function sketchMapVisit(browser) {
   await context.close();
 }
 
+/** Runs in a page before its own scripts: from then on IndexedDB takes `delay` ms longer to open, as on a busy disk. */
+function slowStorage(delay) {
+  const open = IDBFactory.prototype.open;
+  IDBFactory.prototype.open = function (...args) {
+    const real = open.apply(this, args);
+    const late = { result: undefined, error: null, onsuccess: null, onerror: null, onupgradeneeded: null };
+    real.onupgradeneeded = (event) => {
+      late.result = real.result;
+      late.onupgradeneeded?.(event);
+    };
+    real.onsuccess = (event) =>
+      setTimeout(() => {
+        late.result = real.result;
+        late.onsuccess?.(event);
+      }, delay);
+    real.onerror = (event) => {
+      late.error = real.error;
+      late.onerror?.(event);
+    };
+    return late;
+  };
+}
+
+/** Who the demo guide says the visitor is right now. */
+async function personaInGuide(page) {
+  await page.getByRole('button', { name: 'Demo guide' }).click();
+  const guide = page.getByRole('dialog', { name: 'Demo guide' });
+  const name = await guide.locator('.persona[aria-pressed=true] strong').innerText();
+  return { guide, name };
+}
+
+/**
+ * The demo waits two seconds for the browser's storage. A visit on which that
+ * is not enough starts on a demo of its own, and must leave the saved one, and
+ * its login, as they were.
+ */
+async function slowStorageVisit(browser) {
+  console.log('When the browser is slow to hand over the saved demo');
+  const { context, page } = await openWindow(browser);
+  let visitor = '';
+
+  await step('slow storage: an ordinary visit leaves a saved demo behind', page, async () => {
+    await page.goto(baseUrl);
+    await waitForMap(page);
+    await page.locator('.topbar__me').waitFor();
+    visitor = (await personaInGuide(page)).name;
+    await page.evaluate(() => window.otsDemo.skipTime(5));
+    await page.waitForTimeout(1200);
+    await page.close();
+  });
+
+  const slow = watch(await context.newPage());
+  await step('slow storage: a visit that cannot wait for it gets a demo of its own', slow, async () => {
+    const wait = 3500;
+    await slow.addInitScript(slowStorage, wait);
+    const opened = Date.now();
+    await slow.goto(baseUrl);
+    await waitForMap(slow);
+    await slow.locator('.topbar__me').waitFor();
+    check((await slow.evaluate(() => window.otsDemo.skippedHours())) === 0, 'this visit should have started afresh');
+    // By now storage has answered after all. What the visitor does from here on is exactly what must not land on the saved demo.
+    await sleep(Math.max(0, opened + wait + 1000 - Date.now()));
+    const { guide } = await personaInGuide(slow);
+    await guide.locator('.persona[aria-pressed=false]').first().click();
+    await slow.getByText(/^You're now /).waitFor();
+    await slow.evaluate(() => window.otsDemo.skipTime(7));
+    await slow.waitForTimeout(1200);
+    await slow.close();
+  });
+
+  const back = watch(await context.newPage());
+  await step('slow storage: the next visit finds the saved demo and its login untouched', back, async () => {
+    await back.goto(baseUrl);
+    await waitForMap(back);
+    const hours = await back.evaluate(() => window.otsDemo.skippedHours());
+    check(hours === 5, `the saved demo had skipped 5 hours; this one says ${hours}`);
+    await back.locator('.topbar__me').waitFor();
+    const { name } = await personaInGuide(back);
+    check(name === visitor, `the visitor was ${visitor} in the saved demo and is now ${name}`);
+  });
+
+  await context.close();
+}
+
 /**
  * A browser that cannot run the app's script must not be left with an empty
  * page. `url` is the demo as a folder or as one file.
@@ -577,6 +661,7 @@ async function memoryVisit(browser, frameUrl) {
 const VISITS = {
   full: fullVisit,
   sketch: sketchMapVisit,
+  'slow-storage': slowStorageVisit,
   'cannot-start': async (browser) => {
     await cannotStartVisit(browser, baseUrl, 'folder');
     if (singleFileUrl) await cannotStartVisit(browser, singleFileUrl, 'one file');

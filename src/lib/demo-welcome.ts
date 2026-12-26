@@ -12,8 +12,16 @@
 // stores (see demo/storage-scope.ts), the note is kept per copy.
 const noteKey = (): string => `ots:demo-welcomed:${location.pathname.replace(/[^/]*$/, '')}`;
 
+/** For a visit that leaves the stored note alone: whether its one greeting is still to come. */
+let owedThisVisit: boolean | null = null;
+
 /** Whether to greet the visitor now. Asking counts: the next call says no. */
 export function takeDemoWelcome(): boolean {
+  if (owedThisVisit !== null) {
+    const owed = owedThisVisit;
+    owedThisVisit = false;
+    return owed;
+  }
   try {
     if (localStorage.getItem(noteKey())) return false;
     localStorage.setItem(noteKey(), '1');
@@ -21,6 +29,14 @@ export function takeDemoWelcome(): boolean {
     /* no storage: greet them anyway, every time */
   }
   return true;
+}
+
+/**
+ * Greet the visitor on this visit whatever the note says, and leave the note
+ * as it is. For a demo that runs beside its saved database instead of on it.
+ */
+export function welcomeThisVisitOnly(): void {
+  owedThisVisit = true;
 }
 
 /** Greet the visitor (and log them in as Demo) again the next time the demo starts. */

@@ -37,6 +37,13 @@ const PATIENCE_MS = 2000;
 
 let connecting: Promise<IDBDatabase> | undefined;
 let connection: IDBDatabase | undefined;
+/*
+ * Set when storage failed to hand over the save as the page started. From then
+ * on this page writes nothing: storage may only have been slow, and its answer
+ * can still arrive, but by then the demo runs on a new database that must not
+ * take the place of the saved one.
+ */
+let givenUp = false;
 
 function connect(): Promise<IDBDatabase> {
   connecting ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -80,24 +87,30 @@ function isCurrentSave(value: unknown): value is StoredSave {
   );
 }
 
-/** The demo as it was left on the last visit, or null to start afresh. */
-export async function loadSave(): Promise<SavedDemo | null> {
+/**
+ * The demo as it was left on the last visit. 'none' means there is nothing to
+ * continue from; 'unreachable' means storage did not say, so whatever it holds
+ * has to be left as it is.
+ */
+export async function loadSave(): Promise<SavedDemo | 'none' | 'unreachable'> {
   try {
     const stored: unknown = await patiently(connect().then((db) => inStore(db, 'readonly', (store) => store.get(KEY))));
     if (isCurrentSave(stored)) return { database: stored.database, skippedHours: stored.skippedHours };
     // Left behind by an older build: clear it out rather than keep megabytes nobody will read.
     if (stored !== undefined) await clearSave();
+    return 'none';
   } catch {
-    /* no storage here */
+    // No storage here, or none that answered in time.
+    givenUp = true;
+    return 'unreachable';
   }
-  return null;
 }
 
 let warned = false;
 
 export async function writeSave(save: SavedDemo): Promise<void> {
   // No storage here (loadSave found that out when the page started): nothing to do, nothing to report.
-  if (!connection) return;
+  if (!connection || givenUp) return;
   try {
     const stored: StoredSave = { ...save, format: SAVE_FORMAT, build: BUILD };
     // Handed to storage before this function first pauses, so a save made as the page closes still gets through.
