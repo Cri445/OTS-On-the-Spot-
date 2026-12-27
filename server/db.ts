@@ -198,9 +198,10 @@ export interface RunResult {
   lastId: number;
 }
 
-/** A thin, synchronous wrapper over Node's built-in SQLite. */
+/** The first release's tables, for tests that build a database the way an earlier release left it. */
 export const BASE_SCHEMA = SCHEMA;
 
+/** A thin, synchronous wrapper over Node's built-in SQLite. */
 export class Db {
   private readonly raw: DatabaseSync;
   private readonly cache = new Map<string, StatementSync>();
