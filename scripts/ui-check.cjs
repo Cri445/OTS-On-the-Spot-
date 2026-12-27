@@ -160,6 +160,119 @@ async function keepsTheKeyboard(page, dialog, opener, what) {
   check(await hasFocus(opener), `${what}: after closing, focus did not go back to what opened it`);
 }
 
+/** Wait until no message is left on screen, so that the ones counted next are new. */
+const noToasts = (page) => page.waitForFunction(() => !document.querySelector('.toast'));
+
+/** After the session ended behind a form, sending it must lead to the login screen and say so once, not twice in different words. */
+async function sentToLogIn(page, v, from) {
+  await page.getByRole('heading', { name: 'Welcome back' }).waitFor();
+  check(v.here() === `/login?next=${encodeURIComponent(from)}`, `the login screen should remember where the visitor was, the address is "${v.here()}"`);
+  await page.waitForTimeout(300);
+  const said = await page.locator('.toast').allInnerTexts();
+  check(said.length === 1 && said[0].startsWith('You were logged out.'), `the visitor should be told once that they were logged out, and was told ${JSON.stringify(said)}`);
+}
+
+/**
+ * The host form is filled in, then the session ends (`endSession` sees to that). After logging in again the
+ * form is back as it was typed. Sending it lets go of what was kept, and so does "Start over".
+ */
+async function hostFormKeepsWhatWasTyped(page, v, stamp, endSession) {
+  const typed = { title: `Typed before the session ended ${stamp}`, description: 'Bring your own cup.', address: '3 Draft Lane', price: '7' };
+  const fields = { title: page.getByLabel('Title', { exact: true }), description: page.getByLabel(/^Description/), address: page.getByLabel('Address or meeting point'), price: page.locator('.moneyinput input') };
+  const onScreen = async () => JSON.stringify({ title: await fields.title.inputValue(), description: await fields.description.inputValue(), address: await fields.address.inputValue(), price: await fields.price.inputValue() });
+  const note = page.getByText('Picking up where you left off');
+  const pay = () => page.getByRole('dialog', { name: 'Put it on the map' }).getByRole('button', { name: /Pay .* & publish/ });
+
+  await v.go('/host');
+  await fields.description.fill(typed.description);
+  await v.fillHostForm(typed);
+  await noToasts(page);
+  await endSession();
+  await pay().click();
+  await sentToLogIn(page, v, '/host');
+  await page.getByRole('button', { name: 'Log in as Demo' }).click();
+  await fields.title.waitFor();
+  check((await onScreen()) === JSON.stringify(typed), `after logging in again the form should hold ${JSON.stringify(typed)}, it holds ${await onScreen()}`);
+  check((await page.locator('.map-canvas--picker .pin-dot').count()) === 1, 'the pin that was dropped is gone');
+  check((await page.getByRole('radio', { name: 'Party', exact: true }).getAttribute('aria-checked')) === 'true' && (await page.getByRole('radio', { name: /Lively/ }).getAttribute('aria-checked')) === 'true', 'the category or the vibe that was picked is gone');
+  await note.waitFor();
+
+  // Sent, there is nothing left to bring back.
+  await page.getByRole('button', { name: /^Continue/ }).click();
+  await pay().click();
+  await page.getByRole('heading', { level: 1, name: typed.title }).waitFor();
+  const published = v.here();
+
+  // Changes to an activity that is on the map are kept the same way, and discarding them shows it as it is saved.
+  const changes = page.getByText('Your changes from earlier are back');
+  await v.go(`${published}/edit`);
+  await fields.description.fill('Changed and not saved');
+  // The static demo saves a moment after a change; a reload before that would not find the new activity.
+  await page.waitForTimeout(1200);
+  await page.reload();
+  await changes.waitFor({ timeout: 30_000 });
+  check((await fields.description.inputValue()) === 'Changed and not saved', `after a reload the changed description should still be there, the field holds "${await fields.description.inputValue()}"`);
+  await page.getByRole('button', { name: 'Discard my changes' }).click();
+  check((await fields.description.inputValue()) === typed.description && (await changes.count()) === 0, `"Discard my changes" should show the description as saved, the field holds "${await fields.description.inputValue()}"`);
+
+  await v.go('/host');
+  await fields.title.waitFor();
+  check((await fields.title.inputValue()) === '' && (await note.count()) === 0, 'the form that was sent came back as if it had not been');
+
+  // A page that loads anew brings back what was typed, until the visitor throws it away.
+  await fields.title.fill('Typed and then thrown away');
+  await page.reload();
+  await note.waitFor({ timeout: 30_000 });
+  check((await fields.title.inputValue()) === 'Typed and then thrown away', `after a reload the title should still be there, the field holds "${await fields.title.inputValue()}"`);
+  await page.getByRole('button', { name: 'Start over' }).click();
+  check((await fields.title.inputValue()) === '' && (await note.count()) === 0, '"Start over" should leave an empty form');
+  await page.reload();
+  await fields.title.waitFor({ timeout: 30_000 });
+  check((await fields.title.inputValue()) === '' && (await note.count()) === 0, 'what was thrown away came back with the next reload');
+}
+
+/** The same for the profile form: back after logging in again, let go of once it is saved or discarded. */
+async function profileKeepsWhatWasTyped(page, v, endSession) {
+  const bio = page.getByLabel(/^Bio/);
+  const discard = page.getByRole('button', { name: 'Discard it' });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+
+  await v.go('/profile');
+  await bio.waitFor();
+  const before = await bio.inputValue();
+  await bio.fill('Typed before the session ended');
+  await noToasts(page);
+  await endSession();
+  await save.click();
+  await sentToLogIn(page, v, '/profile');
+  await page.getByRole('button', { name: 'Log in as Demo' }).click();
+  await bio.waitFor();
+  check((await bio.inputValue()) === 'Typed before the session ended', `after logging in again the bio should be as it was typed, the field holds "${await bio.inputValue()}"`);
+
+  await discard.click();
+  check((await bio.inputValue()) === before && (await discard.count()) === 0, `"Discard it" should bring back the saved bio, the field holds "${await bio.inputValue()}"`);
+  await page.waitForTimeout(1200);
+  await page.reload();
+  await bio.waitFor({ timeout: 30_000 });
+  check((await bio.inputValue()) === before && (await discard.count()) === 0, 'what was discarded came back with the next reload');
+
+  await bio.fill('Typed, kept over a reload, then saved');
+  await page.reload();
+  await discard.waitFor({ timeout: 30_000 });
+  check((await bio.inputValue()) === 'Typed, kept over a reload, then saved', `after a reload the bio should still be as typed, the field holds "${await bio.inputValue()}"`);
+  await save.click();
+  await toastSaying(page, 'Profile saved.').waitFor();
+  check((await discard.count()) === 0, 'a saved profile still offers to discard what was typed');
+  await page.waitForTimeout(1200);
+  await page.reload();
+  await bio.waitFor({ timeout: 30_000 });
+  check((await bio.inputValue()) === 'Typed, kept over a reload, then saved' && (await discard.count()) === 0, 'the saved profile came back as something still to be saved');
+  // Leave the bio as it was found, so the script can be run against the same server again.
+  await bio.fill(before);
+  await save.click();
+  await toastSaying(page, 'Profile saved.').waitFor({ state: 'detached' });
+}
+
 /** Everything one visit needs to know about the build it is looking at. */
 function visitor(page, size, origin, hashRouter) {
   const phone = size.name === 'phone';
@@ -787,6 +900,19 @@ async function demoVisit(browser, size) {
     await page.getByRole('heading', { name: 'Welcome back' }).waitFor();
   });
 
+  // Five weeks on, every session has run out (see above).
+  const fiveWeeksPass = () => page.evaluate(() => window.otsDemo.skipTime(24 * 36));
+
+  await step('host form: what was typed is back after the session ended and the visitor logged in again, until it is sent or thrown away', page, async () => {
+    await page.getByRole('button', { name: 'Log in as Demo' }).click();
+    await page.locator('.topbar__me').waitFor();
+    await hostFormKeepsWhatWasTyped(page, v, stamp, fiveWeeksPass);
+  });
+
+  await step('profile: what was typed is back after the session ended and the visitor logged in again, until it is saved or discarded', page, async () => {
+    await profileKeepsWhatWasTyped(page, v, fiveWeeksPass);
+  });
+
   await context.close();
 }
 
@@ -1071,6 +1197,16 @@ async function serverVisit(browser) {
     await page.getByRole('button', { name: 'Log in as Demo' }).click();
     await page.getByRole('heading', { name: 'Wallet' }).waitFor();
     check(v.here() === '/wallet', `after logging in the visitor should be back on the wallet, the address is "${v.here()}"`);
+  });
+
+  const loggedOutElsewhere = () => page.evaluate(() => fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }));
+
+  await step('server: what was typed into the host form is back after the session ended and the visitor logged in again', page, async () => {
+    await hostFormKeepsWhatWasTyped(page, v, stamp, loggedOutElsewhere);
+  });
+
+  await step('server: the same for the profile', page, async () => {
+    await profileKeepsWhatWasTyped(page, v, loggedOutElsewhere);
   });
 
   await step('server: a login in another tab is noticed when this tab is looked at again', page, async () => {

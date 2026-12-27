@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BadgeCheck, Camera, KeyRound, LogOut, ShieldCheck } from 'lucide-react';
 import { Link, useNavigate } from 'react-router';
 import type { Me } from '../../shared/types';
@@ -7,25 +7,41 @@ import { useApp } from '../app-context';
 import { TwoFactorDisable, TwoFactorSetup } from '../components/TwoFactor';
 import { VerifyIdModal } from '../components/VerifyIdModal';
 import { Form, Spinner, UserAvatar, cx } from '../components/ui';
+import { dropDraft, readDraft, writeDraft } from '../lib/drafts';
 import { shrinkImage } from '../lib/images';
 
 export function Profile() {
   const { user, setUser, logout, toast } = useApp();
   const navigate = useNavigate();
   const me = user!;
-  const [displayName, setDisplayName] = useState(me.displayName);
-  const [bio, setBio] = useState(me.bio);
+  // What was typed here earlier in this tab and never saved (see src/lib/drafts.ts).
+  const [kept, setKept] = useState(() => readDraft<{ displayName: string; bio: string }>(me.id, 'profile'));
+  const [displayName, setDisplayName] = useState(kept?.displayName ?? me.displayName);
+  const [bio, setBio] = useState(kept?.bio ?? me.bio);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [sheet, setSheet] = useState<'verify' | '2fa-on' | '2fa-off' | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const dirty = displayName.trim() !== me.displayName || bio.trim() !== me.bio;
 
+  // Kept for as long as it differs from what is saved: saving it or putting it back by hand lets go of the draft.
+  useEffect(() => {
+    if (dirty) writeDraft(me.id, 'profile', { displayName, bio });
+    else dropDraft(me.id, 'profile');
+  }, [dirty, displayName, bio, me.id]);
+
+  function discard() {
+    setDisplayName(me.displayName);
+    setBio(me.bio);
+    setKept(null);
+  }
+
   async function save() {
     setSaving(true);
     try {
       const res = await api<{ user: Me }>('/me', { method: 'PATCH', body: { displayName, bio } });
       setUser(res.user);
+      setKept(null);
       toast('Profile saved.');
     } catch (err) {
       toast(errorMessage(err), 'error');
@@ -155,6 +171,14 @@ export function Profile() {
           </span>
           <textarea className="input" rows={3} value={bio} onChange={(e) => setBio(e.target.value)} maxLength={280} placeholder="A line about you" />
         </label>
+        {kept && dirty && (
+          <p className="fineprint" role="status">
+            This is what you typed earlier and did not save.{' '}
+            <button type="button" className="link" onClick={discard}>
+              Discard it
+            </button>
+          </p>
+        )}
         <button className="btn btn--primary" disabled={!dirty || saving}>
           {saving && <Spinner />} Save
         </button>

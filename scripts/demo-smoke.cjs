@@ -995,6 +995,26 @@ async function twoTabsVisit(browser) {
     await bioReads(first, 'Written while one tab was still not listening');
   });
 
+  await step('two tabs: what is being typed into a form is still there after the reload another tab brings on', first, async () => {
+    await go(first, '/host');
+    const title = first.getByLabel('Title', { exact: true });
+    const price = first.locator('.moneyinput input');
+    await title.fill('Typed while another tab was busy');
+    await price.fill('9');
+    await go(second, '/profile');
+    await bio(second).fill('Saved while a form was being filled in next door');
+    await followedBy(first, () => save(second).click());
+    await first.getByText('Picking up where you left off').waitFor({ timeout: 30_000 });
+    check((await title.inputValue()) === 'Typed while another tab was busy', `the title typed before the reload is gone, the field holds "${await title.inputValue()}"`);
+    check((await price.inputValue()) === '9', `the price typed before the reload is gone, the field holds "${await price.inputValue()}"`);
+    // The same on the profile, where the other tab has just saved something else.
+    await go(first, '/profile');
+    await bio(first).fill('Typed and not saved yet');
+    await bio(second).fill('Saved next door once more');
+    await followedBy(first, () => save(second).click());
+    await bioReads(first, 'Typed and not saved yet');
+  });
+
   await context.close();
 }
 

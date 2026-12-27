@@ -10,6 +10,7 @@ import { sweepOrphanImages } from '../server/images';
 import { DemoPaymentProvider } from '../server/payments';
 import { iso, type Ctx } from '../server/util';
 import { forgetDemoWelcome, welcomeThisVisitOnly } from '../src/lib/demo-welcome';
+import { dropAllDrafts } from '../src/lib/drafts';
 import { createAdapter, type Handle } from './adapter';
 import { clearAllCookies, setStoredCookiesAside } from './cookies';
 import { hearOtherTabs, tellOtherTabs } from './other-tabs';
@@ -214,8 +215,10 @@ export async function startBackend(): Promise<Backend> {
       welcomeThisVisitOnly();
     } else {
       // A new database knows none of the sessions an earlier one handed out, and nobody has been greeted on it yet.
+      // What was half typed into a form belonged to people and activities of the old one.
       clearAllCookies();
       forgetDemoWelcome();
+      dropAllDrafts();
     }
     backend = await startOn(null);
     startedOnNewDatabase = true;
