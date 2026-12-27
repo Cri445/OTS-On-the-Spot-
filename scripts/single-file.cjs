@@ -60,7 +60,7 @@ if (option === '--embed') {
   const about =
     'OTS (On the Spot) is a demo of an app where hosts pin activities such as parties, sports and game nights on a map and guests pay to join. ' +
     'Browse the map, open an activity, join it or party up with friends, or host your own; a demo guide lets you become a guest, a host or a 16-year-old at an 18+ door. ' +
-    'Light screens with a dark top bar, yellow accents and photos of venues. Everything is simulated and stays in the browser.';
+    'Light cards on a deep blue galaxy that fades from baby blue into the darkest navy, with photos of venues. Everything is simulated and stays in the browser.';
   html = html
     .replace(/<title>[^<]*<\/title>/, `<title>OTS On the Spot</title>\n    <meta name="claude:search" content="${about}" />`)
     .replace(', viewport-fit=cover', '')

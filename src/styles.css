@@ -1,5 +1,9 @@
 /* OTS — On the Spot
-   Baby blue fading into the darkest navy for the brand; teal, violet and coral for the three vibes. */
+   Baby blue fading into the darkest navy for the brand; teal, violet and coral for the three vibes.
+   The page behind everything is that fade's dark end, a galaxy of deep blues, with light cards on it and a faint
+   field of pyramids (facets.css) over every fade. */
+
+@import './facets.css';
 
 :root {
   /* The dark end of the brand: text, the top bar, dark buttons. */
@@ -26,14 +30,30 @@
   --grad-action: linear-gradient(135deg, #2b6de0 0%, #1c4fc0 44%, #0b1a5c 100%); /* white text reads on all of it */
   --grad-deep: linear-gradient(120deg, #050a28 0%, #0a1650 52%, #153591 100%);
 
+  /* The galaxy behind every page. Nowhere brighter than a royal blue, so that light text reads on all of it. */
+  --grad-galaxy:
+    radial-gradient(72% 56% at 90% -4%, rgba(43, 109, 224, 0.52) 0%, rgba(28, 71, 179, 0.24) 44%, rgba(28, 71, 179, 0) 76%),
+    radial-gradient(64% 52% at -4% 104%, rgba(63, 139, 245, 0.36) 0%, rgba(28, 71, 179, 0.17) 46%, rgba(28, 71, 179, 0) 78%),
+    linear-gradient(165deg, #0b1a5c 0%, #070c2e 48%, #050a28 100%);
+
+  /* The pyramid field in three sizes: for the page, for bars and cards, for buttons and pills. */
+  --facets-page: var(--facets-faint-img) 50% 0 / 240px 208px;
+  --facets-lg: var(--facets-img) 50% 0 / 240px 208px;
+  --facets-md: var(--facets-img) 50% 0 / 150px 130px;
+  --facets-sm: var(--facets-img) 50% 0 / 90px 78px;
+
+  /* Text. On the galaxy it is light; on a light surface it goes back to ink (see "Light surfaces"). */
+  --text: #f0f7ff;
+  --text-soft: #d5e3f9;
+  --text-muted: #b5c6e9;
+  /* A hairline on the galaxy. */
+  --rule: rgba(155, 215, 255, 0.2);
+
   --calm: #0b8f9c;
-  --calm-text: #06626b;
   --calm-wash: #def4f5;
   --lively: #7446f2;
-  --lively-text: #4d25c4;
   --lively-wash: #ece6ff;
   --active: #e8481f;
-  --active-text: #b0330f;
   --active-wash: #ffe8e0;
 
   --ok: #18794e;
@@ -41,6 +61,15 @@
   --danger: #c0291c;
   --danger-wash: #fde8e5;
   --info: #2f6fed;
+  /* The keyboard's focus ring: one blue that stands out from white cards and from the galaxy alike. */
+  --focus: #428ef6;
+
+  /* The same signals as text. These are the light versions, for the galaxy; light surfaces set the dark ones back. */
+  --calm-text: #8be4ee;
+  --lively-text: #cbbcff;
+  --active-text: #ffb49e;
+  --ok-text: #86e5b6;
+  --danger-text: #ffb0a6;
 
   --radius: 24px;
   --radius-sm: 16px;
@@ -63,16 +92,28 @@
 
 html {
   -webkit-text-size-adjust: 100%;
+  /* The darkest blue of the galaxy, for the moment before it is drawn and for the edges a phone shows when a page is pulled. */
+  background: #050a28;
 }
 
 body {
   margin: 0;
-  background: var(--paper);
-  color: var(--ink);
+  color: var(--text);
   font: 400 15px/1.5 var(--font-body);
   -webkit-font-smoothing: antialiased;
   /* Titles, addresses, names and bios are typed by people: a word longer than the screen breaks instead of widening the page. */
   overflow-wrap: anywhere;
+}
+
+/* The galaxy stays put while the page scrolls over it. It is a layer of its own rather than a fixed background,
+   which phones redraw on every scroll step. */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: var(--facets-page), var(--grad-galaxy);
+  pointer-events: none;
 }
 
 body.no-scroll {
@@ -108,7 +149,8 @@ ul {
   list-style: none;
 }
 
-a {
+/* At no weight, like the form controls below: a link that is a light surface gets its dark text back. */
+:where(a) {
   color: inherit;
 }
 
@@ -117,6 +159,10 @@ input,
 select,
 textarea {
   font: inherit;
+}
+
+/* At no weight, so that a button that is a light surface (see "Light surfaces") gets its dark text back. */
+:where(button, input, select, textarea) {
   color: inherit;
 }
 
@@ -127,16 +173,16 @@ button {
 small {
   font-size: 12px;
   font-weight: 400;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 :focus-visible {
-  outline: 3px solid var(--info);
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
 
 .muted {
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .muted svg {
@@ -147,17 +193,17 @@ small {
   font: 700 12px/1 var(--font-display);
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .lede {
-  color: var(--ink-soft);
+  color: var(--text-soft);
   font-size: 16px;
 }
 
 .fineprint {
   font-size: 12.5px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .stack {
@@ -174,6 +220,237 @@ small {
 .is-live {
   color: var(--active-text);
   font-weight: 600;
+}
+
+/* ---------- Light surfaces ---------- */
+
+/* The page behind everything is the dark galaxy, so loose text is light. Everything listed here paints a light
+   surface of its own (a card, a pill, a field), and on it text goes back to the dark ink. The names are the rules
+   further down that set a light background; a new light surface belongs in this list too. */
+.btn--spot,
+.btn--ghost,
+.iconbtn:hover,
+.tag,
+.tag--calm,
+.tag--lively,
+.tag--active,
+.tag--live,
+.tag--secure,
+.tag--featured,
+.tag--danger,
+.caticon,
+.caticon--calm,
+.caticon--lively,
+.caticon--active,
+.caticon--lg,
+.spots__bar,
+.empty__icon,
+.card,
+.callout,
+.form-error,
+.stat,
+.stat--spot,
+.input,
+.input:disabled,
+.search,
+.chip,
+.chip--calm.is-on,
+.chip--lively.is-on,
+.chip--active.is-on,
+.segmented,
+.segmented button.is-on,
+.stepper,
+.stepper button,
+.switch,
+.modal,
+.order,
+.method.is-on,
+.idscan,
+.acard,
+.acard__star,
+.map-canvas,
+.mapbtn,
+.mapbtn:hover,
+.preview .acard.is-featured,
+.pin,
+.pin.is-full,
+.pin-dot,
+.hero .tag,
+.hero .tag--featured,
+.facts > div,
+.going li,
+.joinbox,
+.joinbox--in,
+.ticketcode,
+.lobby__activity,
+.invite,
+.members li,
+.lobby__action,
+.lobby__done,
+.lobby__confetti,
+.blockers li,
+.payoption,
+.payoption:hover:not(:disabled),
+.tile,
+.vibe,
+.vibe__icon,
+.vibe--calm .vibe__icon,
+.vibe--lively .vibe__icon,
+.vibe--active .vibe__icon,
+.vibe--calm.is-on,
+.vibe--lively.is-on,
+.vibe--active.is-on,
+.places,
+.places button:hover,
+.breakdown,
+.choice,
+.choice.is-on,
+.hostrow,
+.door li,
+.door li.is-in,
+.checkbtn,
+.grouplinks a,
+.ticket,
+.ticket__stub,
+.ticket__qr,
+.pasttickets li,
+.payout,
+.entries,
+.entries__icon,
+.entries__icon.is-in,
+.authcard,
+.idcard.is-verified,
+.acard__thumb,
+.acard__badge,
+.photogrid__item,
+.photogrid__add,
+.hero--photo .tag,
+.hero--photo .tag--featured,
+.gallery button,
+.recovery,
+.persona,
+.persona.is-on,
+.try,
+.citypick {
+  --text: var(--ink);
+  --text-soft: var(--ink-soft);
+  --text-muted: var(--muted);
+  --calm-text: #06626b;
+  --lively-text: #4d25c4;
+  --active-text: #b0330f;
+  --ok-text: var(--ok);
+  --danger-text: var(--danger);
+}
+
+/* Their own text colour, at no weight at all, so that any rule that names a colour still wins. */
+:where(
+  .btn--spot,
+  .btn--ghost,
+  .iconbtn:hover,
+  .tag,
+  .tag--calm,
+  .tag--lively,
+  .tag--active,
+  .tag--live,
+  .tag--secure,
+  .tag--featured,
+  .tag--danger,
+  .caticon,
+  .caticon--calm,
+  .caticon--lively,
+  .caticon--active,
+  .caticon--lg,
+  .spots__bar,
+  .empty__icon,
+  .card,
+  .callout,
+  .form-error,
+  .stat,
+  .stat--spot,
+  .input,
+  .input:disabled,
+  .search,
+  .chip,
+  .chip--calm.is-on,
+  .chip--lively.is-on,
+  .chip--active.is-on,
+  .segmented,
+  .segmented button.is-on,
+  .stepper,
+  .stepper button,
+  .switch,
+  .modal,
+  .order,
+  .method.is-on,
+  .idscan,
+  .acard,
+  .acard__star,
+  .map-canvas,
+  .mapbtn,
+  .mapbtn:hover,
+  .preview .acard.is-featured,
+  .pin,
+  .pin.is-full,
+  .pin-dot,
+  .hero .tag,
+  .hero .tag--featured,
+  .facts > div,
+  .going li,
+  .joinbox,
+  .joinbox--in,
+  .ticketcode,
+  .lobby__activity,
+  .invite,
+  .members li,
+  .lobby__action,
+  .lobby__done,
+  .lobby__confetti,
+  .blockers li,
+  .payoption,
+  .payoption:hover:not(:disabled),
+  .tile,
+  .vibe,
+  .vibe__icon,
+  .vibe--calm .vibe__icon,
+  .vibe--lively .vibe__icon,
+  .vibe--active .vibe__icon,
+  .vibe--calm.is-on,
+  .vibe--lively.is-on,
+  .vibe--active.is-on,
+  .places,
+  .places button:hover,
+  .breakdown,
+  .choice,
+  .choice.is-on,
+  .hostrow,
+  .door li,
+  .door li.is-in,
+  .checkbtn,
+  .grouplinks a,
+  .ticket,
+  .ticket__stub,
+  .ticket__qr,
+  .pasttickets li,
+  .payout,
+  .entries,
+  .entries__icon,
+  .entries__icon.is-in,
+  .authcard,
+  .idcard.is-verified,
+  .acard__thumb,
+  .acard__badge,
+  .photogrid__item,
+  .photogrid__add,
+  .hero--photo .tag,
+  .hero--photo .tag--featured,
+  .gallery button,
+  .recovery,
+  .persona,
+  .persona.is-on,
+  .try,
+  .citypick
+) {
+  color: var(--text);
 }
 
 /* ---------- Buttons & links ---------- */
@@ -204,7 +481,8 @@ small {
 }
 
 .btn--primary {
-  background: var(--grad-action);
+  /* From the outer edge: otherwise the fade starts again under the see-through border and shows as a sliver of its other end. */
+  background: var(--facets-sm), var(--grad-action) border-box;
   color: #fff;
   box-shadow: 0 6px 16px rgba(28, 71, 179, 0.28);
 }
@@ -214,8 +492,8 @@ small {
 }
 
 .btn--spot {
-  background: var(--grad-accent);
-  color: var(--ink);
+  background: var(--facets-sm), var(--grad-accent) border-box;
+  color: var(--text);
   box-shadow: 0 6px 16px rgba(63, 139, 245, 0.3);
 }
 
@@ -246,13 +524,13 @@ small {
   height: auto;
   padding: 8px;
   font-size: 14px;
-  color: var(--ink-soft);
+  color: var(--text-soft);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 
 .btn--danger {
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .btn--dangerfill {
@@ -283,12 +561,12 @@ small {
   border: 0;
   border-radius: 50%;
   background: none;
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .iconbtn:hover {
   background: var(--paper);
-  color: var(--ink);
+  color: var(--text);
 }
 
 .link {
@@ -300,13 +578,13 @@ small {
   background: none;
   font-weight: 600;
   font-size: 14px;
-  color: var(--ink);
+  color: var(--text);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 
 .link--danger {
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .spinner {
@@ -373,7 +651,7 @@ small {
   width: 64px;
   height: 64px;
   border-radius: 22px;
-  background: var(--grad-deep);
+  background: var(--facets-sm), var(--grad-deep);
   box-shadow: 0 10px 26px rgba(10, 22, 80, 0.3);
 }
 
@@ -399,7 +677,9 @@ small {
   place-items: center;
   overflow: hidden;
   /* The brand in one picture: baby blue along the top edge, fading into the darkest navy. */
-  background: radial-gradient(160% 125% at 50% -22%, #c2e8ff 0%, #8fcfff 14%, #4d99f4 30%, #1f4fc0 46%, #0c1d68 64%, #050a28 90%);
+  background:
+    var(--facets-lg),
+    radial-gradient(160% 125% at 50% -22%, #c2e8ff 0%, #8fcfff 14%, #4d99f4 30%, #1f4fc0 46%, #0c1d68 64%, #050a28 90%);
   cursor: pointer;
   transition: opacity 0.35s ease-in;
 }
@@ -511,7 +791,7 @@ small {
   gap: 4px;
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--ok);
+  color: var(--ok-text);
 }
 
 .tags {
@@ -530,7 +810,7 @@ small {
   background: #e9eef7;
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--ink-soft);
+  color: var(--text-soft);
   white-space: nowrap;
 }
 
@@ -558,12 +838,12 @@ small {
 
 .tag--secure {
   background: var(--ok-wash);
-  color: var(--ok);
+  color: var(--ok-text);
 }
 
 .tag--featured {
   background: var(--grad-accent);
-  color: var(--ink);
+  color: var(--text);
 }
 
 .tag--age {
@@ -573,7 +853,7 @@ small {
 
 .tag--danger {
   background: var(--danger-wash);
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .live-dot {
@@ -595,7 +875,7 @@ small {
   height: 48px;
   border-radius: 20px;
   background: #e9eef7;
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .caticon--calm {
@@ -627,7 +907,7 @@ small {
 }
 
 .price--free {
-  color: var(--ok);
+  color: var(--ok-text);
 }
 
 .spots {
@@ -655,7 +935,7 @@ small {
   flex: none;
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .spots.is-low .spots__bar span {
@@ -676,7 +956,7 @@ small {
   gap: 10px;
   padding: 40px 20px;
   text-align: center;
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .empty__icon {
@@ -686,12 +966,12 @@ small {
   height: 64px;
   border-radius: 50%;
   background: #e9eef7;
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .empty h3 {
   font-size: 19px;
-  color: var(--ink);
+  color: var(--text);
 }
 
 .empty .btn {
@@ -726,7 +1006,7 @@ small {
 }
 
 .callout p {
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .demo-note {
@@ -734,14 +1014,14 @@ small {
   border: 1px dashed var(--line-strong);
   border-radius: var(--radius-sm);
   font-size: 13px;
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .form-error {
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   background: var(--danger-wash);
-  color: var(--danger);
+  color: var(--danger-text);
   font-size: 14px;
   font-weight: 600;
 }
@@ -762,7 +1042,7 @@ small {
 .stat__label {
   font-size: 13px;
   font-weight: 600;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .stat__value {
@@ -773,12 +1053,12 @@ small {
 
 .stat__hint {
   font-size: 12.5px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .stat--spot {
   border-color: transparent;
-  background: var(--grad-accent) border-box;
+  background: var(--facets-md), var(--grad-accent) border-box;
 }
 
 .stat--spot .stat__label,
@@ -787,8 +1067,8 @@ small {
 }
 
 .stat--ink {
-  border-color: transparent;
-  background: var(--grad-deep) border-box;
+  border-color: var(--rule);
+  background: var(--facets-md), var(--grad-deep) border-box;
   color: #fff;
 }
 
@@ -835,7 +1115,7 @@ textarea.input {
 
 .input:disabled {
   background: #edf2fa;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .search {
@@ -849,7 +1129,7 @@ textarea.input {
   border: 1.5px solid var(--line-strong);
   border-radius: 999px;
   background: var(--card);
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .search:focus-within {
@@ -864,7 +1144,7 @@ textarea.input {
   outline: none;
   background: none;
   font-size: 16px;
-  color: var(--ink);
+  color: var(--text);
 }
 
 .searchrow {
@@ -898,7 +1178,7 @@ textarea.input {
 
 .chip svg {
   flex: none;
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .chip--calm svg {
@@ -913,10 +1193,20 @@ textarea.input {
   color: var(--active-text);
 }
 
+/* A chosen filter has to stand out from the ones beside it: on the galaxy that is the baby blue end of the fade,
+   inside a card or a sheet the deep end. */
 .chip.is-on {
   border-color: transparent;
-  background: var(--grad-deep) border-box;
+  background: var(--facets-sm), var(--grad-accent) border-box;
+  color: var(--ink);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
+}
+
+.card .chip.is-on,
+.modal .chip.is-on {
+  background: var(--facets-sm), var(--grad-deep) border-box;
   color: #fff;
+  box-shadow: none;
 }
 
 .chip.is-on svg {
@@ -962,13 +1252,13 @@ textarea.input {
   border-radius: 999px;
   background: none;
   font: 600 13.5px/1 var(--font-display);
-  color: var(--ink-soft);
+  color: var(--text-soft);
   white-space: nowrap;
 }
 
 .segmented button.is-on {
   background: var(--card);
-  color: var(--ink);
+  color: var(--text);
   box-shadow: var(--shadow-sm);
 }
 
@@ -1112,8 +1402,12 @@ textarea.input {
   height: var(--top-h);
   padding: 0 20px;
   border-radius: 0 0 26px 26px;
-  background: var(--grad-deep);
+  background: var(--facets-md), var(--grad-deep);
   color: #fff;
+  /* A line of baby blue light along the foot sets the bar off from the galaxy behind it. */
+  box-shadow:
+    inset 0 -1px 0 rgba(155, 215, 255, 0.34),
+    0 14px 34px -14px rgba(63, 139, 245, 0.55);
 }
 
 .brand {
@@ -1225,8 +1519,10 @@ textarea.input {
 
 .toast {
   padding: 13px 16px;
+  border: 1px solid rgba(155, 215, 255, 0.4);
   border-radius: 20px;
-  background: var(--ink);
+  /* The lighter end of the dark fade, so that a toast stands out from the galaxy as well as from a white card. */
+  background: var(--facets-sm), var(--grad-action) border-box;
   color: #fff;
   font-weight: 600;
   font-size: 14.5px;
@@ -1385,12 +1681,12 @@ textarea.input {
 .method__hint {
   margin-left: auto;
   font-size: 13px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .sheet-note {
   font-size: 13.5px;
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .idscan {
@@ -1400,7 +1696,7 @@ textarea.input {
   border: 2px dashed var(--line-strong);
   border-radius: var(--radius);
   background: var(--paper);
-  color: var(--muted);
+  color: var(--text-muted);
   overflow: hidden;
 }
 
@@ -1424,7 +1720,7 @@ textarea.input {
 }
 
 .verify-state__ok {
-  color: var(--ok);
+  color: var(--ok-text);
 }
 
 .verify-state h3 {
@@ -1442,7 +1738,7 @@ textarea.input {
 
 .filtergroup p {
   font-size: 13.5px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .filtergroup--row {
@@ -1469,15 +1765,13 @@ textarea.input {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--paper);
 }
 
 .explore__filters {
   display: grid;
   gap: 10px;
   padding: 14px 16px 12px;
-  border-bottom: 1px solid var(--line);
-  background: var(--paper);
+  border-bottom: 1px solid var(--rule);
 }
 
 /* Grid children default to min-width:auto, which lets a wide search box push the panel past its edge. */
@@ -1529,8 +1823,9 @@ textarea.input {
   gap: 10px;
   margin-bottom: 18px;
   padding: 20px;
+  border: 1px solid var(--rule);
   border-radius: var(--radius);
-  background: var(--grad-deep);
+  background: var(--facets-md), var(--grad-deep) border-box;
   color: #fff;
 }
 
@@ -1635,11 +1930,11 @@ textarea.input {
   align-items: center;
   gap: 4px;
   font-size: 13.5px;
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .acard__dist {
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .acard__star {
@@ -1712,7 +2007,7 @@ textarea.input {
 }
 
 .leaflet-bar a {
-  color: var(--ink);
+  color: var(--text);
 }
 
 .mapbtn {
@@ -1800,7 +2095,7 @@ textarea.input {
   background: #fff;
   box-shadow: 0 2px 8px rgba(7, 12, 46, 0.28);
   font: 700 13px/1 var(--font-display);
-  color: var(--ink);
+  color: var(--text);
   white-space: nowrap;
   transform: translate(-50%, calc(-100% - 7px));
   transform-origin: 50% calc(100% + 7px);
@@ -1844,7 +2139,7 @@ textarea.input {
 
 /* Featured pins wear the brand: the deep end of the fade, with the price in white. */
 .pin.is-featured {
-  background: var(--grad-action);
+  background: var(--facets-sm), var(--grad-action);
   color: #fff;
 }
 
@@ -1862,7 +2157,7 @@ textarea.input {
 
 .pin.is-full {
   background: #e9eef7;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .pin.is-live::before {
@@ -1907,7 +2202,7 @@ textarea.input {
 }
 
 .pin-anchor:focus-visible .pin-dot {
-  outline: 3px solid var(--info);
+  outline: 3px solid var(--focus);
   outline-offset: 8px;
 }
 
@@ -1969,12 +2264,12 @@ textarea.input {
   align-items: center;
   gap: 6px;
   font: 600 14.5px/1 var(--font-display);
-  color: var(--ink-soft);
+  color: var(--text-soft);
   text-decoration: none;
 }
 
 .backlink:hover {
-  color: var(--ink);
+  color: var(--text);
 }
 
 .pagetitle {
@@ -2064,7 +2359,7 @@ textarea.input {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .facts {
@@ -2087,7 +2382,7 @@ textarea.input {
   margin-bottom: 4px;
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .facts dd {
@@ -2105,7 +2400,7 @@ textarea.input {
 .prose {
   white-space: pre-wrap;
   font-size: 16px;
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .going {
@@ -2156,7 +2451,7 @@ textarea.input {
 }
 
 .joinbox__price span {
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .ticketcode {
@@ -2250,11 +2545,11 @@ textarea.input {
 .paystate {
   font-size: 13px;
   font-weight: 600;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .paystate.is-paid {
-  color: var(--ok);
+  color: var(--ok-text);
 }
 
 .lobby__action,
@@ -2285,7 +2580,7 @@ textarea.input {
   width: 72px;
   height: 72px;
   border-radius: 50%;
-  background: var(--grad-accent);
+  background: var(--facets-sm), var(--grad-accent);
   color: var(--ink);
 }
 
@@ -2295,7 +2590,7 @@ textarea.input {
   gap: 14px;
   padding: 14px 16px;
   border-radius: 20px;
-  background: var(--grad-deep);
+  background: var(--facets-md), var(--grad-deep);
   color: #fff;
 }
 
@@ -2329,7 +2624,7 @@ textarea.input {
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   background: var(--danger-wash);
-  color: var(--danger);
+  color: var(--danger-text);
   font-size: 14px;
   font-weight: 600;
 }
@@ -2362,7 +2657,7 @@ textarea.input {
 
 .payoption span {
   font-size: 13.5px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .payoption:hover:not(:disabled) {
@@ -2420,7 +2715,7 @@ textarea.input {
 }
 
 .tile svg {
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .tile.is-on svg {
@@ -2433,7 +2728,7 @@ textarea.input {
 
 .tile.is-on {
   border-color: transparent;
-  background: var(--grad-deep) border-box;
+  background: var(--facets-sm), var(--grad-deep) border-box;
   color: #fff;
 }
 
@@ -2485,7 +2780,7 @@ textarea.input {
 
 .vibe span:last-child {
   font-size: 13px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .vibe:hover {
@@ -2511,7 +2806,7 @@ textarea.input {
 }
 
 .vibe.is-on span:last-child {
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .grid2 {
@@ -2583,7 +2878,7 @@ textarea.input {
   transform: translateY(-50%);
   font-size: 13px;
   font-weight: 700;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .moneyinput .input {
@@ -2642,7 +2937,7 @@ textarea.input {
 
 .choice span {
   font-size: 13px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .choice:hover:not(:disabled) {
@@ -2661,7 +2956,7 @@ textarea.input {
 }
 
 .choice.is-on span {
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .summary {
@@ -2729,7 +3024,7 @@ textarea.input {
   flex-wrap: wrap;
   gap: 4px 16px;
   font-size: 13.5px;
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .hostrow__actions {
@@ -2880,7 +3175,7 @@ textarea.input {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .ticket__fact svg {
@@ -2905,7 +3200,7 @@ textarea.input {
   gap: 6px;
   padding: 16px;
   border-left: 2px dashed var(--ink);
-  background: var(--grad-accent);
+  background: var(--facets-md), var(--grad-accent);
 }
 
 .ticket__qr {
@@ -3002,12 +3297,12 @@ textarea.input {
   height: 34px;
   border-radius: 50%;
   background: #e9eef7;
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .entries__icon.is-in {
   background: var(--ok-wash);
-  color: var(--ok);
+  color: var(--ok-text);
 }
 
 .entries__amount {
@@ -3017,7 +3312,7 @@ textarea.input {
 }
 
 .entries__amount.is-in {
-  color: var(--ok);
+  color: var(--ok-text);
 }
 
 /* Auth, profile, check-in */
@@ -3040,7 +3335,7 @@ textarea.input {
 
 .authcard__switch {
   text-align: center;
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .authcard__switch a {
@@ -3053,7 +3348,7 @@ textarea.input {
   padding-top: 16px;
   border-top: 1px dashed var(--line-strong);
   font-size: 14px;
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .profilehead {
@@ -3083,7 +3378,7 @@ textarea.input {
 }
 
 .idcard.is-verified > svg {
-  color: var(--ok);
+  color: var(--ok-text);
 }
 
 .checkinresult {
@@ -3092,11 +3387,11 @@ textarea.input {
 }
 
 .checkinresult .is-good {
-  color: var(--ok);
+  color: var(--ok-text);
 }
 
 .checkinresult .is-bad {
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .checkinresult__name {
@@ -3134,7 +3429,7 @@ textarea.input {
   border-radius: 50%;
   background: var(--card);
   box-shadow: var(--shadow-sm);
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .acard__badge--calm {
@@ -3212,12 +3507,12 @@ textarea.input {
   border-radius: 22px;
   background: var(--paper);
   font: 600 14px/1.2 var(--font-display);
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .photogrid__add:hover:not(:disabled) {
   border-color: var(--ink);
-  color: var(--ink);
+  color: var(--text);
 }
 
 .hero--photo {
@@ -3328,7 +3623,7 @@ textarea.input {
   z-index: 2500;
   display: grid;
   place-items: center;
-  background: rgba(10, 10, 14, 0.93);
+  background: rgba(5, 10, 40, 0.94);
   animation: fade 0.15s;
 }
 
@@ -3444,7 +3739,7 @@ a.hostline:hover strong {
   font: 600 13px/1.6 ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   letter-spacing: 0.04em;
   word-break: break-all;
-  color: var(--ink);
+  color: var(--text);
 }
 
 .input--code {
@@ -3560,7 +3855,7 @@ a.hostline:hover strong {
   height: 40px;
   border-radius: 14px;
   background: var(--spot-wash, #dcefff);
-  color: var(--ink);
+  color: var(--text);
 }
 
 .try__text {
@@ -3575,7 +3870,7 @@ a.hostline:hover strong {
 
 .try__text p {
   font-size: 14px;
-  color: var(--ink-soft);
+  color: var(--text-soft);
 }
 
 .try__actions {
@@ -3664,10 +3959,11 @@ a.hostline:hover strong {
     grid-template-columns: repeat(5, 1fr);
     height: var(--tab-h);
     padding-bottom: env(safe-area-inset-bottom);
-    border-top: 1px solid var(--line);
     border-radius: 26px 26px 0 0;
-    background: var(--card);
-    box-shadow: 0 -6px 24px rgba(7, 12, 46, 0.08);
+    background: var(--facets-md), var(--grad-deep);
+    box-shadow:
+      inset 0 1px 0 rgba(155, 215, 255, 0.34),
+      0 -10px 30px -12px rgba(63, 139, 245, 0.5);
   }
 
   .tabbar a {
@@ -3676,12 +3972,12 @@ a.hostline:hover strong {
     align-content: center;
     gap: 3px;
     font: 600 11px/1 var(--font-display);
-    color: var(--muted);
+    color: var(--text-muted);
     text-decoration: none;
   }
 
   .tabbar a.active {
-    color: var(--ink);
+    color: var(--text);
   }
 
   .tabbar__plus {
@@ -3690,9 +3986,9 @@ a.hostline:hover strong {
     width: 40px;
     height: 40px;
     margin-top: -16px;
-    border: 3px solid var(--card);
+    border: 3px solid #0a1650;
     border-radius: 50%;
-    background: var(--grad-accent);
+    background: var(--facets-sm), var(--grad-accent);
     color: var(--ink);
     box-shadow: 0 6px 14px rgba(63, 139, 245, 0.35);
     box-sizing: content-box;
@@ -3721,7 +4017,11 @@ a.hostline:hover strong {
 
   .explore__filters {
     padding: 10px 12px;
-    box-shadow: var(--shadow);
+    border-bottom: 0;
+    border-radius: 0 0 22px 22px;
+    /* Floating over the map: the same dark glass as the bar above it. */
+    background: var(--facets-md), linear-gradient(120deg, #070c2e 0%, #0a1650 60%, #153591 100%);
+    box-shadow: var(--shadow-lg);
     pointer-events: auto;
   }
 
@@ -3747,7 +4047,8 @@ a.hostline:hover strong {
   .explore__list {
     display: none;
     padding: 14px 12px 96px;
-    background: var(--paper);
+    /* The list lies over the map here, so it brings its own piece of the galaxy. */
+    background: var(--facets-page), var(--grad-galaxy);
     pointer-events: auto;
   }
 
@@ -3809,7 +4110,7 @@ a.hostline:hover strong {
     padding: 0 20px;
     border: 0;
     border-radius: 999px;
-    background: var(--grad-deep);
+    background: var(--facets-sm), var(--grad-deep);
     color: #fff;
     font: 700 14.5px/1 var(--font-display);
     box-shadow: var(--shadow-lg);
