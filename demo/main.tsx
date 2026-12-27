@@ -102,3 +102,26 @@ function start(carried: Carried): void {
 
 if (hostReload?.ready) hostReload.ready((carried) => start(carried ?? {}));
 else start(hostReload?.data ?? {});
+
+/*
+ * As a folder on a web host the demo keeps a copy of itself in the browser
+ * (sw.js, see vite.demo.config.ts), so that it opens without a connection and
+ * can sit on a phone's home screen. The one-file copy and the build for
+ * sandboxed frames link no install manifest and get none. Neither does a copy
+ * served from the developer's own machine, where a kept copy would only hide
+ * the next build; "?offline-copy" in the address asks for it all the same,
+ * which is how scripts/demo-smoke.cjs tries it.
+ */
+function keepOfflineCopy(): void {
+  if (!('serviceWorker' in navigator) || !document.querySelector('link[rel="manifest"]')) return;
+  const ownMachine = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+  if (window.location.protocol !== 'https:' && !ownMachine) return;
+  if (ownMachine && !new URLSearchParams(window.location.search).has('offline-copy')) return;
+  const register = () => {
+    // Without it the demo works as before, so a refusal is nothing to report.
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  };
+  if (document.readyState === 'complete') register();
+  else window.addEventListener('load', register, { once: true });
+}
+keepOfflineCopy();
