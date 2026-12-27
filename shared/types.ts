@@ -62,6 +62,8 @@ export interface DemoPersona {
 
 export interface AppConfig {
   demoMode: boolean;
+  /** Which parts only pretend: no money moves, no document is checked. True for the built-in stand-ins, with or without demo mode. */
+  simulated: { payments: boolean; identity: boolean };
   currency: string;
   commissionBps: number;
   listingFeeCents: { standard: number; featured: number };
@@ -235,6 +237,8 @@ export interface ActivityInput {
   priceCents: number;
   security: Security;
   minAge: number | null;
+  /** Minutes east of UTC at the place and start time, so ages are counted on the local day. */
+  utcOffsetMinutes?: number;
   /** Ids of venue photos; the first is the cover. */
   photos: string[];
 }

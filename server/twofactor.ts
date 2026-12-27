@@ -20,20 +20,30 @@ const RECOVERY_CODES = 8;
 const hashCode = (code: string): string => createHash('sha256').update(code).digest('hex');
 const normalise = (code: string): string => code.replace(/[^a-z0-9]/gi, '').toUpperCase();
 
-/** Step 1 of turning it on: make a secret for the authenticator app to scan. Nothing is active yet. */
-export function beginSetup(ctx: Ctx, user: UserRow): { secret: string; uri: string } {
+/**
+ * Step 1 of turning it on: make a secret for the authenticator app to scan.
+ * Nothing is active yet. The password is asked for, as it is for turning it
+ * off: being logged in — on a borrowed phone, a laptop left open — must not be
+ * enough to tie the account to someone else's authenticator for good.
+ */
+export async function beginSetup(ctx: Ctx, user: UserRow, password: string): Promise<{ secret: string; uri: string }> {
   if (user.totp_enabled_at) throw new HttpError(409, 'Two-step login is already on.', 'already_enabled');
   // The Demo account and the demo personas belong to every visitor at once: nobody may lock the others out.
   if (ctx.config.demoMode && isSharedDemoLogin(user)) {
     throw new HttpError(403, "The shared demo accounts can't use two-step login — create your own account to try it.", 'demo_account');
   }
+  if (!(await verifyPassword(password, user.password_hash))) throw new HttpError(401, 'That password is not right.', 'bad_credentials');
   const secret = generateSecret();
   ctx.db.run('UPDATE users SET totp_pending = ? WHERE id = ?', secret, user.id);
   return { secret, uri: otpauthUri(secret, user.email) };
 }
 
-/** Step 2: prove the app is set up by entering a code. Returns the one-time recovery codes. */
-export function finishSetup(ctx: Ctx, user: UserRow, code: string): string[] {
+/**
+ * Step 2: prove the app is set up by entering a code. Returns the one-time
+ * recovery codes. Every other session of the account ends (`keepSession` is
+ * the one doing this): from here on, being logged in takes both steps.
+ */
+export function finishSetup(ctx: Ctx, user: UserRow, code: string, keepSession?: string): string[] {
   if (user.totp_enabled_at) throw new HttpError(409, 'Two-step login is already on.', 'already_enabled');
   if (!user.totp_pending) throw new HttpError(409, 'Start the set-up again.', 'no_setup');
   const step = verifyTotp(user.totp_pending, code, ctx.now().getTime());
@@ -45,6 +55,7 @@ export function finishSetup(ctx: Ctx, user: UserRow, code: string): string[] {
     ctx.db.run('DELETE FROM recovery_codes WHERE user_id = ?', user.id);
     // Like passwords, recovery codes are only stored hashed.
     for (const c of codes) ctx.db.run('INSERT INTO recovery_codes (user_id, code_hash) VALUES (?, ?)', user.id, hashCode(c));
+    ctx.db.run('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?', user.id, keepSession ?? '');
   });
   return codes;
 }

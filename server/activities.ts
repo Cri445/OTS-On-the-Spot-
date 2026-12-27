@@ -30,6 +30,8 @@ export interface ActivityRow {
   created_at: string;
   photos: string;
   min_age: number | null;
+  /** Minutes east of UTC at the place and start time. 0 for activities listed before this was kept. */
+  utc_offset_minutes: number;
 }
 
 /** An activity plus the bits every screen needs: its host, how full it is, and whether the viewer is going. */
@@ -110,7 +112,13 @@ export interface ActivityFilters {
   bbox?: [number, number, number, number];
 }
 
-const LIST_SQL = `${VIEW_SQL}
+/*
+ * Every filter is part of the query, ahead of the cut-off at 500. Applied to
+ * the 500 rows afterwards, a filter could come back empty while activities
+ * that match it exist. The lists of categories, vibes and tags are handed over
+ * as JSON text, so the statement stays the same whatever is being asked for.
+ */
+export const LIST_SQL = `SELECT * FROM (${VIEW_SQL}
 WHERE a.status = 'active' AND a.ends_at > ?
   AND (? IS NULL OR a.price_cents <= ?)
   AND (? IS NULL OR a.security = ?)
@@ -118,7 +126,12 @@ WHERE a.status = 'active' AND a.ends_at > ?
   AND (? IS NULL OR a.starts_at < ?)
   AND (? IS NULL OR a.title LIKE ? ESCAPE '\\' OR a.description LIKE ? ESCAPE '\\')
   AND (? IS NULL OR (a.public_lat BETWEEN ? AND ? AND a.public_lng BETWEEN ? AND ?))
-ORDER BY a.featured DESC, a.starts_at ASC
+  AND (? IS NULL OR a.category IN (SELECT value FROM json_each(?)))
+  AND (? IS NULL OR a.vibe IN (SELECT value FROM json_each(?)))
+  AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM json_each(?) wanted WHERE wanted.value NOT IN (SELECT value FROM json_each(a.tags))))
+)
+WHERE (? IS NULL OR capacity - taken >= ?)
+ORDER BY featured DESC, starts_at ASC
 LIMIT 500`;
 
 /** Upcoming and in-progress activities, featured ones first, then soonest. */
@@ -127,6 +140,10 @@ export function listActivities(ctx: Ctx, viewerId: number | undefined, f: Activi
   const security = f.verifiedOnly ? 'verified' : null;
   const like = f.q ? `%${f.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
   const [minLat, minLng, maxLat, maxLng] = f.bbox ?? [null, null, null, null];
+  // An empty list asks for nothing in particular.
+  const anyOf = (list: string[] | undefined) => (list?.length ? JSON.stringify(list) : null);
+  const [categories, vibes, tags] = [anyOf(f.categories), anyOf(f.vibes), anyOf(f.tags)];
+  const minSpots = f.minSpots && f.minSpots > 0 ? f.minSpots : null;
   const rows = ctx.db.all<ActivityView>(
     LIST_SQL,
     ...viewParams(ctx, viewerId),
@@ -137,13 +154,12 @@ export function listActivities(ctx: Ctx, viewerId: number | undefined, f: Activi
     f.to ?? null, f.to ?? null,
     like, like, like,
     minLat, minLat, maxLat, minLng, maxLng,
+    categories, categories,
+    vibes, vibes,
+    tags, tags,
+    minSpots, minSpots,
   );
-  return rows
-    .map((r) => toSummary(r, viewerId))
-    .filter((a) => !f.categories?.length || f.categories.includes(a.category))
-    .filter((a) => !f.vibes?.length || f.vibes.includes(a.vibe))
-    .filter((a) => !f.tags?.length || f.tags.every((t) => (a.tags as string[]).includes(t)))
-    .filter((a) => !f.minSpots || a.spotsLeft >= f.minSpots);
+  return rows.map((r) => toSummary(r, viewerId));
 }
 
 const isoDate = z.string().refine((s) => !Number.isNaN(Date.parse(s)), 'Pick a valid date and time.');
@@ -177,11 +193,15 @@ export function activityInputSchema(ctx: Ctx) {
       .max(99, 'That age limit is too high.')
       .nullable()
       .default(null),
+    utcOffsetMinutes: z.number(NO_SUCH_ZONE).int(NO_SUCH_ZONE).min(-840, NO_SUCH_ZONE).max(840, NO_SUCH_ZONE).default(0),
     photos: z.array(z.string().regex(/^[0-9a-f]{32}$/, 'That photo could not be found.')).max(MAX_PHOTOS, `Add up to ${MAX_PHOTOS} photos.`).default([]),
   });
 }
 
 export const MAX_PHOTOS = 8;
+
+// The app works the time zone out by itself, so nobody should ever read this.
+const NO_SUCH_ZONE = 'That time zone does not exist.';
 
 /** Rules that span several fields. */
 function checkRules(input: ActivityInput): void {
@@ -231,8 +251,8 @@ export function insertActivity(ctx: Ctx, hostId: number, input: ActivityInput, f
   const pub = input.hideExact ? fuzz(input.lat, input.lng) : { lat: input.lat, lng: input.lng };
   return ctx.db.run(
     `INSERT INTO activities (host_id, title, description, category, vibe, tags, lat, lng, public_lat, public_lng, address, hide_exact,
-       starts_at, ends_at, capacity, price_cents, security, min_age, photos, featured, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+       starts_at, ends_at, utc_offset_minutes, capacity, price_cents, security, min_age, photos, featured, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
     hostId,
     input.title,
     input.description,
@@ -247,6 +267,7 @@ export function insertActivity(ctx: Ctx, hostId: number, input: ActivityInput, f
     input.hideExact ? 1 : 0,
     iso(new Date(input.startsAt)),
     iso(new Date(input.endsAt)),
+    input.utcOffsetMinutes ?? 0,
     input.capacity,
     input.priceCents,
     input.security,
@@ -332,6 +353,7 @@ export function updateActivity(ctx: Ctx, host: UserRow, id: number, body: unknow
     priceCents: row.price_cents,
     security: row.security as Security,
     minAge: row.min_age,
+    utcOffsetMinutes: row.utc_offset_minutes,
     photos: JSON.parse(row.photos) as string[],
   };
   const patch = activityInputSchema(ctx).partial().safeParse(body);
@@ -343,6 +365,9 @@ export function updateActivity(ctx: Ctx, host: UserRow, id: number, body: unknow
   const next: ActivityInput = { ...current, ...defined };
   next.startsAt = iso(new Date(next.startsAt));
   next.endsAt = iso(new Date(next.endsAt));
+  // The time zone decides on which day ages are counted, so like the time itself it stays once someone
+  // has a spot. It is kept without complaint: the form sends it with every edit, also for a new title.
+  if (row.taken > 0) next.utcOffsetMinutes = current.utcOffsetMinutes;
 
   const changed = (k: keyof ActivityInput) => JSON.stringify(next[k]) !== JSON.stringify(current[k]);
   if (row.taken > 0 && LOCKED_ONCE_JOINED.some(changed)) {
@@ -360,8 +385,8 @@ export function updateActivity(ctx: Ctx, host: UserRow, id: number, body: unknow
   const pub = !moved ? { lat: row.public_lat, lng: row.public_lng } : next.hideExact ? fuzz(next.lat, next.lng) : { lat: next.lat, lng: next.lng };
   ctx.db.run(
     `UPDATE activities SET title = ?, description = ?, category = ?, vibe = ?, tags = ?, lat = ?, lng = ?, public_lat = ?, public_lng = ?,
-       address = ?, hide_exact = ?, starts_at = ?, ends_at = ?, capacity = ?, price_cents = ?, security = ?, min_age = ?, photos = ? WHERE id = ?`,
+       address = ?, hide_exact = ?, starts_at = ?, ends_at = ?, utc_offset_minutes = ?, capacity = ?, price_cents = ?, security = ?, min_age = ?, photos = ? WHERE id = ?`,
     next.title, next.description, next.category, next.vibe, JSON.stringify(next.tags), next.lat, next.lng, pub.lat, pub.lng,
-    next.address, next.hideExact ? 1 : 0, next.startsAt, next.endsAt, next.capacity, next.priceCents, next.security, next.minAge, JSON.stringify(next.photos), id,
+    next.address, next.hideExact ? 1 : 0, next.startsAt, next.endsAt, next.utcOffsetMinutes ?? 0, next.capacity, next.priceCents, next.security, next.minAge, JSON.stringify(next.photos), id,
   );
 }

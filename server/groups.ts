@@ -1,7 +1,7 @@
 import type { GroupDTO, GroupListItem, GroupStatus, PayMode } from '../shared/types';
 import { toPublicUser, type UserRow } from './auth';
 import { addLedger, getActivityView, toSummary, type ActivityView } from './activities';
-import { assertActivityOpen, hasLiveTicket, isTooYoung, issueTicket } from './booking';
+import { assertActivityOpen, assertTermsUnchanged, hasLiveTicket, isTooYoung, issueTicket, returnCharge, type ExpectedTerms } from './booking';
 import { HttpError, iso, nowIso, randomCode, type Ctx } from './util';
 
 /*
@@ -32,6 +32,13 @@ type MemberRow = UserRow & { payment_id: number | null };
 /** When the leader pays for everyone the hold only needs to outlast one card payment. */
 const LEADER_HOLD_MS = 2 * 60_000;
 
+/**
+ * Holding spots while everyone pays their own share costs nothing, and held spots are closed to
+ * everybody else. So each person gets this many such holds per activity that end without the group
+ * paying. After that the group can still get in by one person paying for all, which charges at once.
+ */
+const UNPAID_HOLDS_ALLOWED = 2;
+
 function loadGroup(ctx: Ctx, code: string): GroupRow {
   const g = ctx.db.get<GroupRow>('SELECT * FROM groups WHERE code = ?', code.toUpperCase());
   if (!g) throw new HttpError(404, 'That group link is not valid.', 'not_found');
@@ -61,7 +68,8 @@ function blockersFor(ctx: Ctx, a: ActivityView, members: MemberRow[]): string[] 
   if (a.ends_at <= nowIso(ctx)) return ['This activity is already over.'];
   if (members.length < 2) out.push('Invite at least one friend to party up.');
   for (const m of members) {
-    for (const issue of memberIssues(ctx, a, m)) out.push(`${m.display_name}: ${issue.toLowerCase()}.`);
+    // Only the first letter goes small, so "ID" keeps its capitals.
+    for (const issue of memberIssues(ctx, a, m)) out.push(`${m.display_name}: ${issue[0].toLowerCase()}${issue.slice(1)}.`);
   }
   const left = a.capacity - a.taken;
   if (left < members.length) {
@@ -76,6 +84,14 @@ async function releaseHold(ctx: Ctx, groupId: number): Promise<void> {
     const g = ctx.db.get<GroupRow>('SELECT * FROM groups WHERE id = ?', groupId);
     if (!g || g.status !== 'holding') return [];
     const pays = ctx.db.all<{ provider_ref: string }>(`SELECT provider_ref FROM payments WHERE group_id = ? AND status = 'authorized'`, groupId);
+    if (g.pay_mode === 'split') {
+      // Noted for each person, not for the group: a new group of the same people must not start from zero.
+      ctx.db.run(
+        `INSERT INTO unpaid_holds (activity_id, user_id, holds) SELECT ?, user_id, 1 FROM group_members WHERE group_id = ?
+         ON CONFLICT (activity_id, user_id) DO UPDATE SET holds = holds + 1`,
+        g.activity_id, groupId,
+      );
+    }
     ctx.db.run(`UPDATE payments SET status = 'voided' WHERE group_id = ? AND status = 'authorized'`, groupId);
     ctx.db.run('UPDATE group_members SET payment_id = NULL WHERE group_id = ?', groupId);
     ctx.db.run(`UPDATE groups SET status = 'open', pay_mode = NULL, hold_expires_at = NULL WHERE id = ?`, groupId);
@@ -105,6 +121,9 @@ export async function getGroup(ctx: Ctx, viewer: UserRow, code: string): Promise
   const a = getActivityView(ctx, g.activity_id, viewer.id);
   const members = membersOf(ctx, g.id);
   const me = members.find((m) => m.id === viewer.id);
+  // What holds a member up says something about their ID and age, so it stays inside the group:
+  // someone who only has the invite link sees who is in, not why they can't get in yet.
+  const showsReasons = g.status === 'open' && Boolean(me);
   return {
     code: g.code,
     status: g.status,
@@ -115,9 +134,9 @@ export async function getGroup(ctx: Ctx, viewer: UserRow, code: string): Promise
       user: toPublicUser(m),
       isLeader: m.id === g.leader_id,
       paid: m.payment_id !== null || g.status === 'confirmed',
-      issues: g.status === 'open' ? memberIssues(ctx, a, m) : [],
+      issues: showsReasons ? memberIssues(ctx, a, m) : [],
     })),
-    blockers: g.status === 'open' ? blockersFor(ctx, a, members) : [],
+    blockers: showsReasons ? blockersFor(ctx, a, members) : [],
     shareCents: a.price_cents,
     totalCents: a.price_cents * members.length,
     viewer: { isMember: Boolean(me), isLeader: g.leader_id === viewer.id, paid: Boolean(me?.payment_id) || (Boolean(me) && g.status === 'confirmed') },
@@ -195,6 +214,15 @@ export async function releaseGroupHold(ctx: Ctx, leader: UserRow, code: string):
   await releaseHold(ctx, g.id);
 }
 
+/**
+ * A card was charged for held spots, which took a moment. Is the activity still on, and still at the
+ * price the charge was worked out for? If not, the charge buys nothing and has to go back.
+ */
+function stillAsCharged(ctx: Ctx, a: ActivityView): boolean {
+  const now = getActivityView(ctx, a.id);
+  return now.status === 'active' && now.ends_at > nowIso(ctx) && now.price_cents === a.price_cents;
+}
+
 /** Issue a ticket to every member and close the group. Call inside a transaction. */
 function confirmGroup(ctx: Ctx, g: GroupRow, a: ActivityView, members: MemberRow[], paymentFor: (m: MemberRow) => number | null): void {
   for (const m of members) issueTicket(ctx, a, m.id, g.id, paymentFor(m));
@@ -208,7 +236,7 @@ function confirmGroup(ctx: Ctx, g: GroupRow, a: ActivityView, members: MemberRow
  *  - leader pays        → one payment for the lot, then everyone is confirmed
  *  - everyone pays own  → spots are held while each member pays their share
  */
-export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode: PayMode | undefined, method: string): Promise<void> {
+export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode: PayMode | undefined, method: string, expected?: ExpectedTerms): Promise<void> {
   await settleExpiredHolds(ctx, loadGroup(ctx, code).id);
 
   const step = ctx.db.tx(() => {
@@ -216,6 +244,7 @@ export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode
     if (g.leader_id !== leader.id) throw new HttpError(403, 'Only the group leader can lock in the spots.', 'forbidden');
     if (g.status !== 'open') throw new HttpError(409, g.status === 'holding' ? 'Your spots are already being held.' : 'This group is already closed.', 'closed');
     const a = getActivityView(ctx, g.activity_id, leader.id);
+    assertTermsUnchanged(a, expected);
     const members = membersOf(ctx, g.id);
     const blockers = blockersFor(ctx, a, members);
     if (blockers.length) throw new HttpError(409, blockers[0], 'not_ready');
@@ -225,6 +254,16 @@ export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode
       return { done: true as const };
     }
     if (payMode !== 'split' && payMode !== 'leader') throw new HttpError(400, 'Choose how the group pays.', 'validation');
+    if (payMode === 'split') {
+      const most = ctx.db.get<{ n: number }>(
+        `SELECT COALESCE(MAX(h.holds), 0) AS n FROM unpaid_holds h JOIN group_members gm ON gm.user_id = h.user_id
+         WHERE h.activity_id = ? AND gm.group_id = ?`,
+        a.id, g.id,
+      )!.n;
+      if (most >= UNPAID_HOLDS_ALLOWED) {
+        throw new HttpError(409, 'Spots were held for your group before and not paid for. One of you can pay for everyone, or each of you can join on your own.', 'hold_limit');
+      }
+    }
     const holdMs = payMode === 'leader' ? LEADER_HOLD_MS : ctx.config.groupHoldMinutes * 60_000;
     ctx.db.run(`UPDATE groups SET status = 'holding', pay_mode = ?, hold_expires_at = ? WHERE id = ?`, payMode, iso(new Date(ctx.now().getTime() + holdMs)), g.id);
     return { done: false as const, g, a, members };
@@ -246,9 +285,16 @@ export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode
     throw err;
   }
 
-  const confirmed = ctx.db.tx(() => {
+  const confirm = (): boolean => {
     const fresh = ctx.db.get<GroupRow>('SELECT * FROM groups WHERE id = ?', g.id)!;
-    if (fresh.status !== 'holding') return false;
+    // A hold that has run out no longer keeps the spots, even if nobody has tidied it away yet.
+    if (fresh.status !== 'holding' || (fresh.hold_expires_at ?? '') <= nowIso(ctx)) return false;
+    // The spots held now need not be the ones this payment was started for: the leader can let them go and
+    // lock in again while the card is being charged, and a friend can join in between. The payment was
+    // worked out as one payment for so many people, and it buys that many tickets and not one more.
+    const going = membersOf(ctx, g.id);
+    const forThisPayment = fresh.pay_mode === 'leader' && going.length === members.length;
+    if (!forThisPayment || !stillAsCharged(ctx, a)) return false;
     const paymentId = ctx.db.run(
       `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, group_id, created_at)
        VALUES (?, 'group_total', ?, 'captured', ?, ?, ?, ?, ?)`,
@@ -256,18 +302,30 @@ export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode
     ).lastId;
     ctx.db.run('UPDATE group_members SET payment_id = ? WHERE group_id = ?', paymentId, g.id);
     addLedger(ctx, { userId: leader.id, kind: 'ticket', amountCents: -total, activityId: a.id, memo: `${members.length} tickets · ${a.title}` });
-    confirmGroup(ctx, fresh, a, membersOf(ctx, g.id), () => paymentId);
+    confirmGroup(ctx, fresh, a, going, () => paymentId);
     return true;
-  });
+  };
+  // Nobody gets in, so nobody pays: give the spots back and return the leader's money.
+  const giveBack = async (): Promise<string> => {
+    await releaseHold(ctx, g.id);
+    return returnCharge(ctx, { userId: leader.id, purpose: 'group_total', amountCents: total, ref: charge.ref, activityId: a.id, groupId: g.id });
+  };
+  let confirmed: boolean;
+  try {
+    confirmed = ctx.db.tx(confirm);
+  } catch (err) {
+    // The tickets could not be written. Whatever went wrong, the money must not stay with us.
+    await giveBack();
+    throw err;
+  }
   if (!confirmed) {
-    // The hold lapsed while the card was being charged. Nobody gets in, so nobody pays.
-    await ctx.payments.refund(charge.ref, total);
-    throw new HttpError(409, 'The hold ran out before the payment finished. You have not been charged — try again.', 'hold_expired');
+    // The hold lapsed while the card was being charged.
+    throw new HttpError(409, `The hold ran out before the payment finished. ${await giveBack()} — try again.`, 'hold_expired');
   }
 }
 
 /** A member pays their own share while the group's spots are held. The last share to arrive confirms everyone. */
-export async function payShare(ctx: Ctx, user: UserRow, code: string, method: string): Promise<void> {
+export async function payShare(ctx: Ctx, user: UserRow, code: string, method: string, expected?: ExpectedTerms): Promise<void> {
   await settleExpiredHolds(ctx, loadGroup(ctx, code).id);
 
   const { g, a } = ctx.db.tx(() => {
@@ -276,15 +334,21 @@ export async function payShare(ctx: Ctx, user: UserRow, code: string, method: st
     const me = membersOf(ctx, g.id).find((m) => m.id === user.id);
     if (!me) throw new HttpError(403, "You're not in this group.", 'forbidden');
     if (me.payment_id !== null) throw new HttpError(409, "You've already paid your share.", 'already_paid');
-    return { g, a: getActivityView(ctx, g.activity_id, user.id) };
+    const a = getActivityView(ctx, g.activity_id, user.id);
+    // The hold may have lapsed and been taken again at a new price while this member's screen still showed the old share.
+    assertTermsUnchanged(a, expected);
+    return { g, a };
   });
 
   const charge = await ctx.payments.authorize({ amountCents: a.price_cents, currency: ctx.config.currency, method, description: `OTS: ${a.title}` });
   if (!charge.ok) throw new HttpError(402, charge.message, 'payment_declined');
 
-  const outcome = ctx.db.tx(() => {
+  const settle = () => {
     const fresh = ctx.db.get<GroupRow>('SELECT * FROM groups WHERE id = ?', g.id)!;
     if (fresh.status !== 'holding' || (fresh.hold_expires_at ?? '') <= nowIso(ctx)) return { state: 'expired' as const, refs: [] };
+    // As with the leader's payment: the hold may have been let go and taken again since this share was
+    // worked out, with the leader paying for everyone this time or at a price the host has changed since.
+    if (fresh.pay_mode !== 'split' || !stillAsCharged(ctx, a)) return { state: 'expired' as const, refs: [] };
     const members = membersOf(ctx, g.id);
     const me = members.find((m) => m.id === user.id);
     if (!me || me.payment_id !== null) return { state: 'duplicate' as const, refs: [] };
@@ -304,7 +368,15 @@ export async function payShare(ctx: Ctx, user: UserRow, code: string, method: st
     for (const m of members) addLedger(ctx, { userId: m.id, kind: 'ticket', amountCents: -a.price_cents, activityId: a.id, memo: `Ticket · ${a.title}` });
     confirmGroup(ctx, fresh, a, members, (m) => m.payment_id);
     return { state: 'confirmed' as const, refs: pays.map((p) => p.provider_ref) };
-  });
+  };
+  let outcome: ReturnType<typeof settle>;
+  try {
+    outcome = ctx.db.tx(settle);
+  } catch (err) {
+    // Nothing was written, so this share is not on record anywhere. Let go of it before passing the fault on.
+    await ctx.payments.void(charge.ref).catch((voidErr) => console.error(`Could not void payment ${charge.ref}`, voidErr));
+    throw err;
+  }
 
   if (outcome.state === 'expired' || outcome.state === 'duplicate') {
     await ctx.payments.void(charge.ref).catch((err) => console.error(`Could not void payment ${charge.ref}`, err));

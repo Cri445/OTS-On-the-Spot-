@@ -34,6 +34,13 @@ const BLOCK = { u: 210, v: 290 };
 const AVENUE_EVERY = { column: 5, row: 4 };
 const RIVER = { every: 15_000, width: 560, swing: 620, wave: 2600 };
 const DIAGONAL_EVERY = 6200;
+/*
+ * Further out than this zoom a tile is plain land. Each step out puts four
+ * times as many blocks into one tile; drawing them all keeps the page busy for
+ * seconds, then minutes, and by then the streets have merged into one yellow
+ * blur anyway.
+ */
+const DETAIL_FROM_ZOOM = 11;
 
 /** A repeatable number in [0, 1) for a grid position; `salt` keeps separate decisions independent. */
 function hash(a: number, b: number, salt: number): number {
@@ -89,6 +96,10 @@ function roundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: num
 
 /** Draw one tile. The context is already set up so that drawing happens in units. */
 function drawTile(ctx: CanvasRenderingContext2D, u0: number, v0: number, span: number, zoom: number): void {
+  ctx.fillStyle = COLOURS.land;
+  ctx.fillRect(u0, v0, span, span);
+  if (zoom < DETAIL_FROM_ZOOM) return;
+
   const pixel = span / 256; // units per screen pixel
   const u1 = u0 + span;
   const v1 = v0 + span;
@@ -97,9 +108,6 @@ function drawTile(ctx: CanvasRenderingContext2D, u0: number, v0: number, span: n
   const i1 = Math.ceil(u1 / BLOCK.u) + 1;
   const j0 = Math.floor(v0 / BLOCK.v) - 1;
   const j1 = Math.ceil(v1 / BLOCK.v) + 1;
-
-  ctx.fillStyle = COLOURS.land;
-  ctx.fillRect(u0, v0, span, span);
 
   // Building footprints, once you are close enough to see them.
   if (zoom >= 16) {

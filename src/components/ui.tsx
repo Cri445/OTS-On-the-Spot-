@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { BadgeCheck, CloudOff, LoaderCircle, ShieldCheck, X, type LucideIcon } from 'lucide-react';
 import { tagLabel, vibeOf } from '../../shared/catalog';
 import { CategoryGlyph, VibeGlyph } from './glyphs';
@@ -107,8 +108,8 @@ export function Empty({ icon: Icon, title, children }: { icon: LucideIcon; title
   );
 }
 
-/** Standard "still loading / failed to load" body for a page. */
-export function LoadState({ loading, error, onRetry }: { loading: boolean; error: string | null; onRetry: () => void }) {
+/** Standard "still loading / failed to load" body for a page. `children` are other ways out, shown below "Try again". */
+export function LoadState({ loading, error, onRetry, children }: { loading: boolean; error: string | null; onRetry: () => void; children?: ReactNode }) {
   if (error) {
     return (
       <Empty icon={CloudOff} title="That didn't load">
@@ -116,6 +117,7 @@ export function LoadState({ loading, error, onRetry }: { loading: boolean; error
         <button className="btn btn--primary" onClick={onRetry}>
           Try again
         </button>
+        {children}
       </Empty>
     );
   }
@@ -139,48 +141,96 @@ export function Stat({ label, value, hint, tone }: { label: string; value: React
   );
 }
 
-export function Modal({ title, onClose, children, footer }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
-  const titleId = useId();
-  const panel = useRef<HTMLDivElement>(null);
-  const close = useRef(onClose);
-  close.current = onClose;
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Everything inside a dialog that Tab can stop at, in order. Hidden things (a file input behind a button) don't count. */
+const tabStops = (panel: HTMLElement) => [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.getClientRects().length > 0);
+
+/**
+ * What every dialog owes the keyboard: focus moves into it when it opens, Tab
+ * and Shift+Tab stay inside it, Escape closes it, and focus goes back to
+ * whatever opened it. The page behind does not scroll meanwhile.
+ */
+export function useDialog(panel: RefObject<HTMLElement | null>, onEscape: () => void): void {
+  const escape = useRef(onEscape);
+  escape.current = onEscape;
+  // Noted while rendering: a field inside that asks for focus (autoFocus) has already taken it by the time the effect runs.
+  const [opener] = useState(() => document.activeElement as HTMLElement | null);
+  const start = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    panel.current?.focus();
+    const el = panel.current;
+    if (!el) return;
+    // Leave focus with a field that asked for it; otherwise the dialog itself takes it.
+    start.current ??= el.contains(document.activeElement) ? (document.activeElement as HTMLElement) : el;
+    if (!el.contains(document.activeElement)) start.current.focus();
+
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close.current();
+      if (e.key === 'Escape') return escape.current();
+      if (e.key !== 'Tab') return;
+      const stops = tabStops(el);
+      const active = document.activeElement;
+      const first = stops[0] ?? el;
+      const last = stops[stops.length - 1] ?? el;
+      // Step in from outside, and wrap around at either end, so Tab never reaches the page behind.
+      const leaving = !el.contains(active) || (e.shiftKey ? active === first || active === el : active === last);
+      if (!leaving) return;
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
     };
     document.addEventListener('keydown', onKey);
     document.body.classList.add('no-scroll');
     return () => {
       document.removeEventListener('keydown', onKey);
       document.body.classList.remove('no-scroll');
-      previous?.focus?.();
+      opener?.focus?.();
     };
-  }, []);
+  }, [panel, opener]);
+}
 
-  return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+interface ModalProps {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+  footer?: ReactNode;
+  /** False for a dialog that must be answered with its own button: no X, and Escape or a press beside it does nothing. */
+  dismissable?: boolean;
+}
+
+export function Modal({ title, onClose, children, footer, dismissable = true }: ModalProps) {
+  const titleId = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  useDialog(panel, () => dismissable && onClose());
+
+  // Drawn straight under <body>, so no sticky or transformed part of the page can end up on top of it.
+  return createPortal(
+    <div className="modal-backdrop" onMouseDown={(e) => dismissable && e.target === e.currentTarget && onClose()}>
       <div className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={panel}>
         <header className="modal__head">
           <h2 id={titleId}>{title}</h2>
-          <button className="iconbtn" onClick={onClose} aria-label="Close">
-            <X size={20} />
-          </button>
+          {dismissable && (
+            <button className="iconbtn" onClick={onClose} aria-label="Close">
+              <X size={20} />
+            </button>
+          )}
         </header>
         <div className="modal__body">{children}</div>
         {footer && <footer className="modal__foot">{footer}</footer>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
-/** Shown wherever money or ID checks are simulated, so nobody mistakes the demo for the real thing. */
-export function DemoNote({ children }: { children: ReactNode }) {
+/**
+ * Shown wherever money or ID checks are simulated, so nobody mistakes the demo
+ * for the real thing. `label` replaces the opening words where something is
+ * simulated although demo mode is off.
+ */
+export function DemoNote({ children, label = 'Demo mode.' }: { children: ReactNode; label?: string }) {
   return (
     <p className="demo-note">
-      <strong>Demo mode.</strong> {children}
+      <strong>{label}</strong> {children}
     </p>
   );
 }

@@ -58,6 +58,12 @@ export async function verifyPassword(password: string, stored: string): Promise<
 // Only a hash of the session token is stored, so a leaked database can't be used to log in.
 export const hashToken = (token: string): string => createHash('sha256').update(token).digest('hex');
 
+/** Is what was typed the secret? Compared by their hashes, so the time it takes gives nothing away about either. */
+export function sameSecret(typed: string, secret: string): boolean {
+  const digest = (text: string) => createHash('sha256').update(text).digest();
+  return timingSafeEqual(digest(typed), digest(secret));
+}
+
 export function startSession(ctx: Ctx, req: Request, res: Response, userId: number): void {
   const token = randomBytes(32).toString('base64url');
   const now = ctx.now();
@@ -83,9 +89,21 @@ function readCookie(req: Request, name: string): string | undefined {
   if (!header) return undefined;
   for (const part of header.split(';')) {
     const eq = part.indexOf('=');
-    if (eq > 0 && part.slice(0, eq).trim() === name) return decodeURIComponent(part.slice(eq + 1).trim());
+    if (eq <= 0 || part.slice(0, eq).trim() !== name) continue;
+    try {
+      return decodeURIComponent(part.slice(eq + 1).trim());
+    } catch {
+      // A value that cannot be decoded is nobody's session. Treated as no cookie, so the visitor can still log in or out.
+      return undefined;
+    }
   }
   return undefined;
+}
+
+/** What the session this request came in with is stored under, if it carries one. */
+export function sessionKey(req: Request): string | undefined {
+  const token = readCookie(req, COOKIE);
+  return token ? hashToken(token) : undefined;
 }
 
 /** Attaches req.user when the request carries a valid session cookie. */

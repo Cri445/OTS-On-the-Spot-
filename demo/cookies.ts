@@ -21,8 +21,10 @@ function readStored(): Record<string, string> {
 }
 
 const jar = new Map<string, string>(Object.entries(readStored()));
+let keeping = true;
 
 function store(): void {
+  if (!keeping) return;
   try {
     if (jar.size) localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(jar)));
     else localStorage.removeItem(STORAGE_KEY);
@@ -44,6 +46,16 @@ export function clearCookie(name: string): void {
 export function clearAllCookies(): void {
   jar.clear();
   store();
+}
+
+/**
+ * For a visit that must leave what is stored alone: start with no cookies, and
+ * keep the ones set from now on in memory only. The stored ones stay as they
+ * are, for the next visit.
+ */
+export function setStoredCookiesAside(): void {
+  keeping = false;
+  jar.clear();
 }
 
 /** The Cookie header a browser would send, or undefined when the jar is empty. */

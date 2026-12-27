@@ -9,9 +9,65 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
+    <!--
+      What the page says before the app has started, and when it cannot start.
+      All of it is plain HTML and old-style script on purpose: it has to work
+      exactly where the app's own script does not.
+    -->
+    <style>
+      .boot {
+        margin: 0;
+        padding: 30vh 24px 0;
+        font: 16px/1.5 system-ui, sans-serif;
+        color: #3b3e4d;
+        text-align: center;
+      }
+      /* The app normally starts within a moment; only mention loading when it takes longer. */
+      .boot--waiting {
+        opacity: 0;
+        animation: boot-appear 0.3s 1s forwards;
+      }
+      @keyframes boot-appear {
+        to {
+          opacity: 1;
+        }
+      }
+    </style>
+    <noscript>
+      <style>
+        #boot {
+          display: none;
+        }
+      </style>
+    </noscript>
+    <script>
+      (function () {
+        function cannotStart() {
+          var line = document.getElementById('boot');
+          // Once the app has drawn itself the line is gone, and its own error screens take over.
+          if (!line) return;
+          line.className = 'boot';
+          line.textContent = "The demo couldn't start in this browser. Reload the page to try again. It needs a current version of Chrome, Edge, Firefox or Safari.";
+        }
+        // An error in a script arrives at the window; a script file that failed to download arrives from its tag.
+        window.addEventListener(
+          'error',
+          function (event) {
+            var from = event.target;
+            if (from === window || (from && from.tagName === 'SCRIPT')) cannotStart();
+          },
+          true
+        );
+        // A browser too old to know this kind of script skips the app without a word.
+        if (!('noModule' in HTMLScriptElement.prototype)) document.addEventListener('DOMContentLoaded', cannotStart);
+      })();
+    </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><p id="boot" class="boot boot--waiting">Loading the demo…</p></div>
+    <noscript>
+      <p class="boot">This demo runs entirely in your browser, so it needs JavaScript. Switch it on for this page and reload.</p>
+    </noscript>
     <script type="module" src="/main.tsx"></script>
   </body>
 </html>

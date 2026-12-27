@@ -10,8 +10,16 @@ export type ImageKind = 'avatar' | 'venue';
 export const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 /** What the app's own drawings for the sample content are stored as. Never accepted from an upload. */
 export const DRAWING_TYPE = 'image/svg+xml';
-export const MAX_BYTES: Record<ImageKind, number> = { avatar: 1_000_000, venue: 3_000_000 };
-const MAX_IMAGES_PER_PERSON = 300;
+/** The app shrinks a photo to 1600 pixels before sending it, which comes to a fraction of this. */
+export const MAX_BYTES: Record<ImageKind, number> = { avatar: 1_000_000, venue: 1_500_000 };
+/**
+ * A venue photo is stored before the activity it is for exists. This is how
+ * many of one person's photos may be waiting like that: two full sets of
+ * eight. Whatever is still waiting after a day is cleared out (see below).
+ */
+const MAX_WAITING_PHOTOS = 16;
+/** All the venue photos of one person together: some 150 photos the size the app sends. */
+const MAX_PHOTO_BYTES_PER_PERSON = 50_000_000;
 
 /** Work out the real type from the file's first bytes — never trust the declared one. */
 export function sniffImage(b: Uint8Array): string | null {
@@ -30,8 +38,20 @@ export function saveImage(ctx: Ctx, ownerId: number, kind: ImageKind, body: unkn
   if (body.length > MAX_BYTES[kind]) throw new HttpError(413, 'That image is too large.', 'too_large');
   const mime = sniffImage(body);
   if (!mime) throw new HttpError(415, 'Upload a JPEG, PNG or WebP image.', 'bad_image');
-  const count = ctx.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM images WHERE owner_id = ?', ownerId)!.n;
-  if (count >= MAX_IMAGES_PER_PERSON) throw new HttpError(409, 'You have reached the photo limit. Remove some photos first.', 'too_many');
+  // Accounts are free, and pictures sit in the same file as everything else: without these two limits one
+  // account could fill the disk. A profile picture needs neither, there is only ever one (see setAvatar).
+  if (kind === 'venue') {
+    const waiting = ctx.db.get<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM images WHERE owner_id = ? AND kind = 'venue'
+         AND id NOT IN (SELECT p.value FROM activities a, json_each(a.photos) p WHERE a.host_id = ?)`,
+      ownerId, ownerId,
+    )!.n;
+    if (waiting >= MAX_WAITING_PHOTOS) {
+      throw new HttpError(409, "You have added a lot of photos that aren't on an activity yet. Publish the activity they are for, or try again tomorrow.", 'too_many');
+    }
+    const stored = ctx.db.get<{ n: number }>(`SELECT COALESCE(SUM(LENGTH(bytes)), 0) AS n FROM images WHERE owner_id = ? AND kind = 'venue'`, ownerId)!.n;
+    if (stored + body.length > MAX_PHOTO_BYTES_PER_PERSON) throw new HttpError(409, 'You have reached the photo limit. Remove some photos first.', 'too_many');
+  }
   const id = randomBytes(16).toString('hex');
   ctx.db.run('INSERT INTO images (id, owner_id, kind, mime, bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, ownerId, kind, mime, body, nowIso(ctx));
   return id;
@@ -62,8 +82,18 @@ export function loadImage(ctx: Ctx, id: string): { mime: string; bytes: Uint8Arr
   return ctx.db.get<{ mime: string; bytes: Uint8Array }>('SELECT mime, bytes FROM images WHERE id = ?', id);
 }
 
-export function deleteImage(ctx: Ctx, id: string | null): void {
-  if (id) ctx.db.run('DELETE FROM images WHERE id = ?', id);
+/**
+ * Make this picture (or none) the person's profile picture, and delete every
+ * other one they uploaded: not just the one their profile showed a moment ago,
+ * which two uploads arriving together would each take for the same picture and
+ * leave the rest behind. The app's own drawings stay in the table; a demo
+ * persona is given hers back.
+ */
+export function setAvatar(ctx: Ctx, userId: number, id: string | null): void {
+  ctx.db.tx(() => {
+    ctx.db.run('UPDATE users SET avatar_image = ? WHERE id = ?', id, userId);
+    ctx.db.run(`DELETE FROM images WHERE owner_id = ? AND kind = 'avatar' AND id IS NOT ? AND mime <> ?`, userId, id, DRAWING_TYPE);
+  });
 }
 
 /**

@@ -1,7 +1,7 @@
 import type { ActivityDetail, AdminStats, Attendee, HostingItem, LedgerEntry, PublicProfile, WalletDTO } from '../shared/types';
 import { toPublicUser, type UserRow } from './auth';
 import { addLedger, getActivityView, toSummary, type ActivityView } from './activities';
-import { isTooYoung, refundTicket, toTicketDTO, type TicketRow } from './booking';
+import { isTooYoung, refundTicket, retryOwedCharges, toTicketDTO, type TicketRow } from './booking';
 import { imageUrl } from './images';
 import { closeGroupsOf, viewerGroup } from './groups';
 import { HttpError, iso, nowIso, type Ctx } from './util';
@@ -41,18 +41,27 @@ function hostedActivity(ctx: Ctx, host: UserRow, id: number): ActivityView {
   return a;
 }
 
-/** The host calls it off: every guest gets a full refund and the pin comes off the map. */
+/** Tickets of an activity that have not been cancelled and refunded yet. */
+const liveTickets = (ctx: Ctx, activityId: number): TicketRow[] =>
+  ctx.db.all<TicketRow>(`SELECT * FROM tickets WHERE activity_id = ? AND status = 'active'`, activityId);
+
+/**
+ * The host calls it off: every guest gets a full refund and the pin comes off the map.
+ * If a refund could not be sent, calling it off again sends the ones that are still owed.
+ */
 export async function cancelActivity(ctx: Ctx, host: UserRow, id: number): Promise<void> {
   const a = hostedActivity(ctx, host, id);
-  if (a.status !== 'active') throw new HttpError(409, 'This activity is already cancelled.', 'cancelled');
-  if (a.ends_at <= nowIso(ctx)) throw new HttpError(409, 'This activity is already over.', 'ended');
+  if (a.status === 'active') {
+    if (a.ends_at <= nowIso(ctx)) throw new HttpError(409, 'This activity is already over.', 'ended');
+    // Flip the status first so nobody can join while the refunds go out.
+    ctx.db.run(`UPDATE activities SET status = 'cancelled', cancelled_at = ? WHERE id = ?`, nowIso(ctx), a.id);
+    ctx.db.run(`DELETE FROM tickets WHERE activity_id = ? AND status = 'pending'`, a.id);
+    await closeGroupsOf(ctx, a.id);
+  } else if (liveTickets(ctx, a.id).length === 0) {
+    throw new HttpError(409, 'This activity is already cancelled.', 'cancelled');
+  }
 
-  // Flip the status first so nobody can join while the refunds go out.
-  ctx.db.run(`UPDATE activities SET status = 'cancelled', cancelled_at = ? WHERE id = ?`, nowIso(ctx), a.id);
-  ctx.db.run(`DELETE FROM tickets WHERE activity_id = ? AND status = 'pending'`, a.id);
-  await closeGroupsOf(ctx, a.id);
-
-  const tickets = ctx.db.all<TicketRow>(`SELECT * FROM tickets WHERE activity_id = ? AND status = 'active'`, a.id);
+  const tickets = liveTickets(ctx, a.id);
   let failed = 0;
   for (const t of tickets) {
     try {
@@ -62,6 +71,25 @@ export async function cancelActivity(ctx: Ctx, host: UserRow, id: number): Promi
     }
   }
   if (failed) throw new HttpError(502, `The activity is cancelled, but ${failed} refund(s) could not be processed yet.`, 'refund_failed');
+}
+
+/**
+ * Part of the housekeeping: a ticket that is still live on a cancelled activity is a refund that
+ * could not be sent when the host called it off. Try each of them again, so "not yet" comes true
+ * without anyone having to ask. The same goes for charges that bought nothing and are owed back.
+ */
+export async function retryOwedRefunds(ctx: Ctx): Promise<void> {
+  await retryOwedCharges(ctx);
+  const owed = ctx.db.all<TicketRow>(
+    `SELECT t.* FROM tickets t JOIN activities a ON a.id = t.activity_id WHERE a.status = 'cancelled' AND t.status = 'active'`,
+  );
+  for (const t of owed) {
+    try {
+      await refundTicket(ctx, t, getActivityView(ctx, t.activity_id));
+    } catch {
+      /* still out of reach; the next round tries again */
+    }
+  }
 }
 
 /** The door list: who has a ticket, and who has arrived. */
@@ -159,15 +187,18 @@ const toEntry = (r: LedgerRow): LedgerEntry => ({
 });
 
 /**
- * A host's money. Earnings stay "pending" until their activity has ended —
- * until then guests can still be refunded — and are "available" afterwards.
+ * A host's money. Earnings are "available" only once their activity has taken
+ * place. Until it ends they stay "pending", because guests can still be
+ * refunded. The earnings of a cancelled activity are never paid out: each is
+ * taken back when its ticket is refunded, and one whose refund is still owed
+ * stays pending until then.
  */
 export function getWallet(ctx: Ctx, user: UserRow): WalletDTO {
   const sum = (sql: string, ...params: (string | number)[]) => ctx.db.get<{ n: number }>(sql, ...params)!.n;
   const balance = sum('SELECT COALESCE(SUM(amount_cents), 0) AS n FROM ledger WHERE user_id = ? AND affects_balance = 1', user.id);
   const pending = sum(
     `SELECT COALESCE(SUM(l.amount_cents), 0) AS n FROM ledger l JOIN activities a ON a.id = l.activity_id
-     WHERE l.user_id = ? AND l.kind IN ('earning', 'earning_reversal') AND a.status = 'active' AND a.ends_at > ?`,
+     WHERE l.user_id = ? AND l.kind IN ('earning', 'earning_reversal') AND NOT (a.status = 'active' AND a.ends_at <= ?)`,
     user.id, nowIso(ctx),
   );
   const earned = sum(`SELECT COALESCE(SUM(amount_cents), 0) AS n FROM ledger WHERE user_id = ? AND kind IN ('earning', 'earning_reversal')`, user.id);
@@ -186,8 +217,12 @@ export function requestPayout(ctx: Ctx, user: UserRow): number {
   });
 }
 
-// Sample activities created for demo mode are left out of the platform's figures.
-const REAL_HOSTS = 'JOIN activities a ON a.id = t.activity_id JOIN users h ON h.id = a.host_id WHERE h.is_demo = 0';
+// Which tickets the platform's figures count: every one that was sold. The guests a sample activity is put on the
+// map with were never sold a ticket (no payment, no commission), so they are the one thing left out. A ticket for a
+// sample activity that somebody bought since counts like any other: its commission is in the ledger, and the sales
+// figure shown next to the commission has to agree with it.
+const SOLD = `JOIN activities a ON a.id = t.activity_id JOIN users h ON h.id = a.host_id JOIN users b ON b.id = t.user_id
+  WHERE NOT (h.is_demo = 1 AND b.is_demo = 1 AND t.group_id IS NULL)`;
 
 /** What the platform itself has made: listing fees plus its cut of every ticket. */
 export function getAdminStats(ctx: Ctx): AdminStats {
@@ -195,13 +230,13 @@ export function getAdminStats(ctx: Ctx): AdminStats {
   return {
     listingFeesCents: n(`SELECT COALESCE(SUM(amount_cents), 0) AS n FROM ledger WHERE user_id IS NULL AND kind = 'listing_fee'`),
     commissionCents: n(`SELECT COALESCE(SUM(amount_cents), 0) AS n FROM ledger WHERE user_id IS NULL AND kind IN ('commission', 'commission_reversal')`),
-    ticketVolumeCents: n(`SELECT COALESCE(SUM(t.price_cents), 0) AS n FROM tickets t ${REAL_HOSTS} AND t.status = 'active'`),
+    ticketVolumeCents: n(`SELECT COALESCE(SUM(t.price_cents), 0) AS n FROM tickets t ${SOLD} AND t.status = 'active'`),
     payoutsCents: -n(`SELECT COALESCE(SUM(amount_cents), 0) AS n FROM ledger WHERE kind = 'payout'`),
     users: n('SELECT COUNT(*) AS n FROM users WHERE is_demo = 0'),
     verifiedUsers: n('SELECT COUNT(*) AS n FROM users WHERE is_demo = 0 AND id_verified_at IS NOT NULL'),
     activities: n('SELECT COUNT(*) AS n FROM activities a JOIN users h ON h.id = a.host_id WHERE h.is_demo = 0'),
     upcomingActivities: n(`SELECT COUNT(*) AS n FROM activities a JOIN users h ON h.id = a.host_id WHERE h.is_demo = 0 AND a.status = 'active' AND a.ends_at > ?`, nowIso(ctx)),
-    ticketsSold: n(`SELECT COUNT(*) AS n FROM tickets t ${REAL_HOSTS} AND t.status = 'active'`),
+    ticketsSold: n(`SELECT COUNT(*) AS n FROM tickets t ${SOLD} AND t.status = 'active'`),
     recent: ctx.db.all<LedgerRow>('SELECT * FROM ledger WHERE user_id IS NULL ORDER BY id DESC LIMIT 30').map(toEntry),
   };
 }

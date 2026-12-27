@@ -107,9 +107,9 @@ Every movement is written to a ledger (`ledger` table), so host balances and pla
 
 ## Demo mode — what is simulated
 
-The app runs in demo mode (`DEMO_MODE=true`, the default). **No real money moves and no identity documents are checked.**
+The app runs in demo mode (`DEMO_MODE=true`, the default). **No real money moves and no identity documents are checked** — in demo mode, and also with demo mode switched off: payments and the ID check are built-in stand-ins until real providers are written.
 
-| Area | In demo mode | To go live |
+| Area | As it comes | To go live |
 | --- | --- | --- |
 | Payments | Two fake cards: one always approves, one always declines | Implement `PaymentProvider` in `server/payments.ts` (e.g. Stripe PaymentIntents with manual capture) |
 | Host payouts | Recorded in the ledger only | Transfer funds in `requestPayout` (e.g. Stripe Connect) |
@@ -119,7 +119,7 @@ Because the ID check is simulated, **age limits are only as trustworthy as what 
 
 Two-step login and photo uploads are real, not simulated. Photos are shrunk in the browser before upload (which also strips location data from the file), checked by content on the server, and stored in the database.
 
-Before taking real payments you will also want e-mail verification and password reset, terms of service and a privacy policy, a way for members to report an activity or a photo, and legal advice on letting under-18s join and pay — the rules differ by country. Set `DEMO_MODE=false` to switch off the demo guide, the personas and the sample content.
+Before taking real payments you will also want e-mail verification and password reset, terms of service and a privacy policy, a way for members to report an activity or a photo, and legal advice on letting under-18s join and pay — the rules differ by country. Set `DEMO_MODE=false` to switch off the demo guide, the personas and the sample content. That alone does not make anything real: while the stand-ins are in place the app keeps a "simulated" note at the checkout, at the ID check, next to payouts on the wallet and on the revenue page, `/api/config` reports `simulated: { payments, identity }`, and the server prints a warning when it starts. `scripts/notices-check.cjs` opens a running server in a browser and checks those notes.
 
 ## Run it
 
@@ -141,12 +141,13 @@ Open <http://localhost:5173>. The map starts with sample activities in four citi
 | `npm run build:demo` | The browser-only demo, as a folder of static files in `dist-demo/` |
 | `npm run build:file` | The same demo as one self-contained file, `dist-file/OTS.html` |
 | `npm run build:embed` | A variant of that file for hosts that show a page inside a sandboxed frame |
+| `npm run smoke` | Builds the demo all three ways and drives it in a real browser, the way the publishing workflow does. Needs Playwright once: `npm install --no-save playwright`, then `npx playwright install chromium` |
 
 ## Publishing
 
 There are three ways to put OTS in front of people.
 
-**1. The browser-only demo on GitHub Pages.** `npm run build:demo` writes plain static files that run the whole app — server logic included — inside the visitor's browser, with their data kept in that browser. The workflow in `.github/workflows/demo.yml` rebuilds it on every push to `main` and publishes it to the `gh-pages` branch. If the live demo link shows "404", switch Pages on once: repository **Settings → Pages → Build and deployment → Deploy from a branch → `gh-pages` / root**.
+**1. The browser-only demo on GitHub Pages.** `npm run build:demo` writes plain static files that run the whole app — server logic included — inside the visitor's browser, with their data kept in that browser. The workflow in `.github/workflows/ci.yml` publishes it to the `gh-pages` branch on every push to `main`, but only once that same commit has passed the type-check, the tests and the browser checks (`npm run smoke`); a commit that fails any of them leaves the live demo as it was. **Run workflow** on the Actions page does the same by hand. If the live demo link shows "404", switch Pages on once: repository **Settings → Pages → Build and deployment → Deploy from a branch → `gh-pages` / root**.
 
 **2. One file, anywhere.** `npm run build:file` writes `dist-file/OTS.html`. Upload it to any web host, attach it to an e-mail, or open it from disk.
 
@@ -163,12 +164,14 @@ One Node process serves both the API and the built web app on `PORT`. Data lives
 
 Copy `.env.example` to `.env`. Everything is optional; the file lists the defaults. The most useful ones:
 
+- `DEMO_MODE` — on by default. A server in demo mode is for showing the app around, not for facing the public: anyone can become one of the demo people without a password, and the Demo login can open the revenue page. The demo people are put back the way they are defined each time someone becomes one and each time the server starts, so one visitor cannot change them for the next. What a visitor does as one of them (tickets, activities, photos) stays. Set it to `false` before real members sign up. On a database that was used in demo mode, the next start then puts the demo away: the Demo login and its published password stop working, anyone still logged in as a demo person is logged out, the sample activities that are still coming up are called off, and `demo@ots.app` no longer counts as an admin even if `ADMIN_EMAILS` lists it. Switching demo mode back on brings all of it back. What was bought and earned while the demo ran stays in the ledger and on the revenue page, so for clean books start real use on a new database file.
 - `MAP_CENTER_LAT`, `MAP_CENTER_LNG`, `MAP_ZOOM` — where the map opens.
 - `CURRENCY` — ISO code used for all prices.
-- `ADMIN_EMAILS` — who can open `/admin`.
+- `ADMIN_EMAILS` — who can open `/admin`. Signing up does not prove who owns an address, so a listed address cannot be signed up with from the app. Sign up first and list your address afterwards, or set `ADMIN_SETUP_CODE` and send it along as `adminSetupCode` when creating that one account (`.env.example` shows the command).
 - `MIN_ACCOUNT_AGE` — the youngest age allowed on OTS (default 16). Hosts can set a higher limit per activity, never a lower one.
 - `TILE_URL` — map tiles. The default is OpenStreetMap's public tile server, which is fine for development but [not meant for heavy production use](https://operations.osmfoundation.org/policies/tiles/); switch to a tile provider before launch. Set it to `sketch` to always use the built-in sketch map.
 - `GEOCODER_URL` — address search on the host form (OpenStreetMap Nominatim by default; set it empty to turn search off).
+- `TRUST_PROXY` — set it to `1` behind a reverse proxy or on a hosting platform, so the server sees each visitor's own address and knows the page is served over HTTPS. Leave it empty when visitors reach the server directly. A production start without it prints a warning.
 
 ## Project layout
 
@@ -192,6 +195,7 @@ src/       React web app (Vite)
   components/     map, cards, checkout sheet, ID verification, demo guide, logo and opening animation
   lib/            formatting, the sketch map, small helpers
 demo/      The browser-only demo: runs server/ inside the page on an in-browser database
-scripts/   demo-smoke.cjs (drives the demo in a real browser), screenshots.cjs, single-file.cjs
+scripts/   demo-smoke.cjs (drives the demo in a real browser), smoke.cjs (serves the built demo and runs the browser checks),
+           serve-static.cjs, screenshots.cjs, single-file.cjs
 docs/      README pictures
 ```

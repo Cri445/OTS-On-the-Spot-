@@ -5,8 +5,8 @@ import { Link } from 'react-router';
 import type { GroupListItem, TicketDTO } from '../../shared/types';
 import { api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
-import { CategoryIcon, Empty, LoadState, Modal, Spinner, cx } from '../components/ui';
-import { appUrl } from '../lib/app-url';
+import { CategoryIcon, DemoNote, Empty, LoadState, Modal, Spinner, cx } from '../components/ui';
+import { appUrl, linksStayInThisBrowser } from '../lib/app-url';
 import { formatDateTime, formatWhen, phaseOf, plural, prettyCode, timingLabel } from '../lib/format';
 import { useLoad, useNow } from '../lib/use-load';
 
@@ -97,6 +97,7 @@ export function Tickets() {
       {current.length > 0 && (
         <section>
           <h2>Coming up</h2>
+          {linksStayInThisBrowser && <DemoNote>This demo runs inside your browser, so the QR code on a ticket can't be scanned with another phone. A host checks guests in by name or by the code under it.</DemoNote>}
           <ul className="tickets">
             {current.map((t) => (
               <li key={t.id} className="ticket">

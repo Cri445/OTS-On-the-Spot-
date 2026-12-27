@@ -3,7 +3,7 @@ import { ArrowLeft, CalendarClock, DoorOpen, EyeOff, Images, MapPin, Navigation,
 import { Link, useNavigate, useParams } from 'react-router';
 import { categoryOf, tagLabel } from '../../shared/catalog';
 import type { ActivityDetail } from '../../shared/types';
-import { api, errorMessage, post } from '../api';
+import { ApiError, api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
 import { PinMap } from '../components/maps';
 import { PaymentSheet } from '../components/PaymentSheet';
@@ -11,20 +11,24 @@ import { Lightbox } from '../components/Photos';
 import { VerifyIdModal } from '../components/VerifyIdModal';
 import { CategoryGlyph } from '../components/glyphs';
 import { Avatar, CategoryIcon, LoadState, Modal, SpotsBar, Spinner, UserAvatar, VerifiedBadge, VibeChip, cx } from '../components/ui';
-import { appUrl } from '../lib/app-url';
+import { appUrl, linksStayInThisBrowser } from '../lib/app-url';
+import { copyText } from '../lib/clipboard';
 import { formatDateTime, formatWhen, phaseOf, plural, prettyCode, timingLabel } from '../lib/format';
 import { useLoad, useNow } from '../lib/use-load';
 
-export async function shareLink(url: string, title: string, toast: (text: string) => void) {
-  try {
-    if (navigator.share) await navigator.share({ title, url });
-    else {
-      await navigator.clipboard.writeText(url);
-      toast('Link copied.');
+/** Hand a link to the device's share sheet; where there is none, or it may not be used here, copy the link instead. */
+export async function shareLink(url: string, title: string, toast: (text: string, kind?: 'ok' | 'error') => void) {
+  if (navigator.share) {
+    try {
+      await navigator.share({ title, url });
+      return;
+    } catch (err) {
+      // Closing the share sheet is an answer too. Any other failure means sharing is not possible here.
+      if (err instanceof DOMException && err.name === 'AbortError') return;
     }
-  } catch {
-    /* the share sheet was dismissed */
   }
+  if (await copyText(url)) toast('Link copied.');
+  else toast("Couldn't share or copy the link. Copy it from the address bar instead.", 'error');
 }
 
 export function ActivityPage() {
@@ -52,9 +56,12 @@ export function ActivityPage() {
         <Link to="/" className="backlink">
           <ArrowLeft size={18} aria-hidden /> Map
         </Link>
-        <button className="btn btn--ghost btn--sm" onClick={() => shareLink(appUrl(`/a/${a.id}`), a.title, toast)}>
-          <Share2 size={16} aria-hidden /> Share
-        </button>
+        {/* In the static demo an activity lives in this browser only, so its link would lead a friend nowhere. */}
+        {!linksStayInThisBrowser && (
+          <button className="btn btn--ghost btn--sm" onClick={() => shareLink(appUrl(`/a/${a.id}`), a.title, toast)}>
+            <Share2 size={16} aria-hidden /> Share
+          </button>
+        )}
       </div>
 
       <div className="detail">
@@ -335,10 +342,21 @@ function JoinPanel({ a, now, onChange, reload }: { a: ActivityDetail; now: numbe
   }
 
   async function pay(paymentMethod: string) {
-    const res = await post<{ activity: ActivityDetail }>(`/activities/${a.id}/join`, { paymentMethod });
-    onChange(res.activity);
-    setSheet(null);
-    toast("You're in! Your ticket is ready.");
+    // Paying is agreeing to a price and to guest rules. The server is told which ones this page showed, and
+    // refuses if the host has changed them since.
+    const expected = { priceCents: a.priceCents, security: a.security, minAge: a.minAge };
+    try {
+      const res = await post<{ activity: ActivityDetail }>(`/activities/${a.id}/join`, { paymentMethod, expected });
+      onChange(res.activity);
+      setSheet(null);
+      toast("You're in! Your ticket is ready.");
+    } catch (err) {
+      if (!(err instanceof ApiError && err.code === 'terms_changed')) throw err;
+      // Nothing was charged. Close the sheet and load the page again, so the new price and rules are in front of the guest before they pay.
+      toast(errorMessage(err), 'error');
+      setSheet(null);
+      await reload();
+    }
   }
 
   return (
