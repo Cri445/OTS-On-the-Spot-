@@ -60,10 +60,19 @@ interface HostReload {
 }
 const hostReload = (window as { claude?: { hot?: HostReload } }).claude?.hot;
 
+/*
+ * Such a frame has no storage, so the demo that comes back after the reload is
+ * a new one: the visitor is the Demo persona again, and a group, a ticket or
+ * an activity from before is not in it. Only the screens every new demo has
+ * are carried; from anywhere else the visitor comes back to the map.
+ */
+const IN_EVERY_DEMO = /^\/(tickets|hosting|wallet|profile|admin|host)?(\?.*)?$/;
+const carriable = (path: string | undefined): string => (path && IN_EVERY_DEMO.test(path) ? path : '/');
+
 function RememberScreen() {
   const location = useLocation();
   useEffect(() => {
-    hostReload?.snapshot?.(() => ({ path: location.pathname + location.search }));
+    hostReload?.snapshot?.(() => ({ path: carriable(location.pathname + location.search) }));
   }, [location]);
   return null;
 }
@@ -80,7 +89,7 @@ function start(carried: Carried): void {
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       {routerKind === 'memory' ? (
-        <MemoryRouter initialEntries={[carried.path ?? '/']}>
+        <MemoryRouter initialEntries={[carriable(carried.path)]}>
           <RememberScreen />
           {app}
         </MemoryRouter>

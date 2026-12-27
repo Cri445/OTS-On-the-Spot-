@@ -4,6 +4,10 @@ import type { AppConfig, Me } from '../shared/types';
 import { useLocation, useNavigate } from 'react-router';
 import { api, errorMessage, onAuthLost, post } from './api';
 import { Intro, LogoMark, shouldPlayIntro } from './components/Logo';
+import { forgetDemoWelcome, takeDemoWelcome } from './lib/demo-welcome';
+
+// The demo guide's "Start the demo over" reaches it through here.
+export { forgetDemoWelcome };
 
 type ToastKind = 'ok' | 'error' | 'info';
 interface Toast {
@@ -30,25 +34,8 @@ interface AppState {
 }
 
 /** The static demo logs first-time visitors in as the Demo persona, so nothing is locked on arrival. */
-const WELCOMED_KEY = 'ots:demo-welcomed';
-
-/** After starting the demo over, the visitor is greeted (and logged in as Demo) again. */
-export function forgetDemoWelcome(): void {
-  try {
-    localStorage.removeItem(WELCOMED_KEY);
-  } catch {
-    /* no storage, nothing to forget */
-  }
-}
-
 async function welcomeDemoVisitor(): Promise<Me | null> {
-  if (import.meta.env.VITE_STATIC_DEMO !== '1') return null;
-  try {
-    if (localStorage.getItem(WELCOMED_KEY)) return null;
-    localStorage.setItem(WELCOMED_KEY, '1');
-  } catch {
-    /* no storage: greet them anyway, every time */
-  }
+  if (import.meta.env.VITE_STATIC_DEMO !== '1' || !takeDemoWelcome()) return null;
   try {
     return (await post<{ user: Me }>('/demo/login-as', { persona: 'you' })).user;
   } catch {

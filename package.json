@@ -22,6 +22,8 @@
     "build:file": "npm run build:demo && node scripts/single-file.cjs dist-demo dist-file/OTS.html",
     "build:embed": "VITE_DEMO_ROUTER=memory vite build --config vite.demo.config.ts --outDir ../dist-embed --emptyOutDir && node scripts/single-file.cjs dist-embed dist-file/embed/index.html --embed",
     "start": "node --disable-warning=ExperimentalWarning dist-server/index.js",
+    "smoke": "npm run build:file && npm run build:embed && node scripts/smoke.cjs",
+    "smoke:built": "node scripts/smoke.cjs",
     "typecheck": "tsc -p tsconfig.app.json && tsc -p tsconfig.server.json && tsc -p tsconfig.demo.json",
     "test": "tsx --disable-warning=ExperimentalWarning --test --test-concurrency=1 server/test/*.test.ts"
   },

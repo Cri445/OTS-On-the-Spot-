@@ -10,11 +10,18 @@
  *
  * A second address is optional: a build made with VITE_DEMO_ROUTER=memory. It
  * is opened once on its own and once inside a sandboxed frame (the frame check
- * needs a server that sends Access-Control-Allow-Origin, as GitHub Pages does).
+ * needs a server that sends Access-Control-Allow-Origin, as GitHub Pages does;
+ * scripts/serve-static.cjs does). A third address is optional too: the demo
+ * packed into one file (npm run build:file).
+ *
+ * `npm run smoke` does all of this in one go: it builds the three, serves
+ * them and runs this script against them (see scripts/smoke.cjs).
  *
  * Needs Playwright (npm install --no-save playwright). Screenshots of a
- * failure go to SMOKE_SHOTS, or the system's temp folder. Exits with 1 when
- * anything fails or the browser console shows an error.
+ * failure go to SMOKE_SHOTS, or the system's temp folder. To run only some of
+ * the visits, name them in SMOKE_ONLY (see the list at the end of this file),
+ * for example SMOKE_ONLY=sketch,memory. Exits with 1 when anything fails or
+ * the browser console shows an error.
  */
 
 const crypto = require('node:crypto');
@@ -23,16 +30,16 @@ const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
 
-const [baseUrl, memoryUrl] = process.argv.slice(2);
+const [baseUrl, memoryUrl, singleFileUrl] = process.argv.slice(2);
 if (!baseUrl) {
-  console.error('Usage: node scripts/demo-smoke.cjs <baseUrl> [memoryRouterBuildUrl]');
+  console.error('Usage: node scripts/demo-smoke.cjs <baseUrl> [memoryRouterBuildUrl] [singleFileUrl]');
   process.exit(1);
 }
 
 const SHOTS = process.env.SMOKE_SHOTS || path.join(os.tmpdir(), 'ots-demo-smoke');
 const PASSWORD = 'correct horse battery';
 const OUTSIDE_WORLD = /^(tile|nominatim)\.openstreetmap\.org$/;
-const demoOrigins = new Set([baseUrl, memoryUrl].filter(Boolean).map((url) => new URL(url).origin));
+const demoOrigins = new Set([baseUrl, memoryUrl, singleFileUrl].filter(Boolean).map((url) => new URL(url).origin));
 const BLANK_TILE = '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#eef0e6"/></svg>';
 
 let failed = false;
@@ -61,8 +68,31 @@ async function step(name, page, run) {
   }
 }
 
-/** A browser window with the outside world stubbed: map tiles and address search are the demo's only network calls. */
-async function openWindow(browser) {
+/** Report what goes wrong in a page: errors in its console, and requests to anywhere it has no business going. */
+function watch(page, { tilesUnreachable = false } = {}) {
+  page.on('console', (message) => {
+    if (message.type() !== 'error') return;
+    // With the tile server out of reach the browser reports every tile; that is the point of that visit.
+    if (tilesUnreachable && /Failed to load resource/.test(message.text())) return;
+    problems.push(`console error: ${message.text()}`);
+  });
+  page.on('pageerror', (err) => problems.push(`page error: ${err.message}`));
+  page.on('request', (request) => {
+    // The demo's own files, map tiles and the address search are all the network it may use. There is no API to call.
+    const url = new URL(request.url());
+    const ownFile = demoOrigins.has(url.origin) && !url.pathname.includes('/api/');
+    const inPage = ['blob:', 'data:', 'about:'].includes(url.protocol);
+    if (!ownFile && !inPage && !OUTSIDE_WORLD.test(url.hostname)) problems.push(`unexpected request: ${request.method()} ${request.url()}`);
+  });
+  return page;
+}
+
+/**
+ * A browser window with the outside world stubbed: map tiles and address
+ * search are the demo's only network calls. With `tilesUnreachable` the tile
+ * server cannot be reached at all, so the demo falls back to its sketch map.
+ */
+async function openWindow(browser, { tilesUnreachable = false } = {}) {
   visitBroken = false;
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   context.setDefaultTimeout(15_000);
@@ -74,18 +104,11 @@ async function openWindow(browser) {
       /* sandboxed frames have no storage */
     }
   });
-  await context.route(/\/\/tile\.openstreetmap\.org\//, (route) => route.fulfill({ status: 200, contentType: 'image/svg+xml', body: BLANK_TILE }));
+  await context.route(/\/\/tile\.openstreetmap\.org\//, (route) =>
+    tilesUnreachable ? route.abort() : route.fulfill({ status: 200, contentType: 'image/svg+xml', body: BLANK_TILE }),
+  );
   await context.route(/\/\/nominatim\.openstreetmap\.org\//, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));
-  const page = await context.newPage();
-  page.on('console', (message) => message.type() === 'error' && problems.push(`console error: ${message.text()}`));
-  page.on('pageerror', (err) => problems.push(`page error: ${err.message}`));
-  page.on('request', (request) => {
-    // The demo's own files, map tiles and the address search are all the network it may use. There is no API to call.
-    const url = new URL(request.url());
-    const ownFile = demoOrigins.has(url.origin) && !url.pathname.includes('/api/');
-    const inPage = ['blob:', 'data:', 'about:'].includes(url.protocol);
-    if (!ownFile && !inPage && !OUTSIDE_WORLD.test(url.hostname)) problems.push(`unexpected request: ${request.method()} ${request.url()}`);
-  });
+  const page = watch(await context.newPage(), { tilesUnreachable });
   return { context, page };
 }
 
@@ -127,6 +150,74 @@ async function logOut(page) {
 }
 
 const pictureLoaded = (image) => image.evaluate((img) => img.complete && img.naturalWidth > 0);
+
+/**
+ * Rewrite the stored save the way something outside the demo's control would
+ * have left it: `build` names another build as its maker, `empty` leaves it
+ * with no database in it. Answers whether there was a save to change.
+ */
+function alterSave(page, { build, empty = false }) {
+  return page.evaluate(
+    ({ label, hollow }) =>
+      new Promise((resolve, reject) => {
+        // The names demo/save.ts stores the demo under.
+        const opening = indexedDB.open(`ots-demo:${location.pathname.replace(/[^/]*$/, '')}`);
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const tx = opening.result.transaction('saves', 'readwrite');
+          const store = tx.objectStore('saves');
+          const reading = store.get('latest');
+          reading.onsuccess = () => {
+            const save = reading.result;
+            if (save) store.put({ ...save, build: label ?? save.build, database: hollow ? new Uint8Array(0) : save.database }, 'latest');
+          };
+          tx.oncomplete = () => {
+            opening.result.close();
+            resolve(Boolean(reading.result));
+          };
+          tx.onerror = () => reject(tx.error);
+        };
+      }),
+    { label: build, hollow: empty },
+  );
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The longest the page may go without answering before it counts as frozen. */
+const FROZEN_MS = 2000;
+
+/**
+ * Do something in the page and keep asking it for a sign of life while that
+ * plays out. The page may be busy inside the action itself or afterwards, so
+ * both the action and every answer have to come quickly.
+ */
+async function staysResponsive(page, what, act, watchFor = 1500) {
+  const started = Date.now();
+  await act();
+  check(Date.now() - started < FROZEN_MS, `the page was busy for ${Date.now() - started} ms while ${what}`);
+  const until = Date.now() + watchFor;
+  do {
+    const answer = page.evaluate(() => true).catch(() => false);
+    check(await Promise.race([answer, sleep(FROZEN_MS).then(() => false)]), `the page stopped answering for over ${FROZEN_MS} ms after ${what}`);
+    await sleep(100);
+  } while (Date.now() < until);
+}
+
+/**
+ * Do something that changes the demo, and leave the page the moment the app
+ * confirms it. Changes are saved a moment after they happen, so this one is
+ * still waiting when the page closes and gets written down in a hurry.
+ */
+async function leavingAtOnce(page, act) {
+  await page.evaluate(() => {
+    const isNote = (node) => node.nodeType === 1 && (node.matches('.toast') || node.querySelector('.toast'));
+    new MutationObserver((changes) => {
+      if (changes.some((change) => [...change.addedNodes].some(isNote))) location.replace('about:blank');
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  await Promise.all([page.waitForURL('about:blank'), act()]);
+}
 
 /** The code an authenticator app would show for a key right now (RFC 6238). */
 function authenticatorCode(key) {
@@ -282,7 +373,21 @@ async function fullVisit(browser) {
   await step('two-step login: authenticator code to switch on, recovery code to log in', page, async () => {
     await page.locator('.topbar__me').click();
     await page.getByRole('button', { name: 'Turn on' }).click();
-    const key = await page.locator('code.secret').innerText();
+    // The set-up may ask for the account's password before it shows the key.
+    const secret = page.locator('code.secret');
+    const password = page.getByRole('dialog').locator('input[type=password]');
+    await secret.or(password).first().waitFor();
+    if (!(await secret.isVisible())) {
+      await password.fill(PASSWORD);
+      await password.press('Enter');
+      // Enter sends a form. Should the dialog not be one, its main button does the same.
+      const shown = await secret.waitFor({ timeout: 5000 }).then(
+        () => true,
+        () => false,
+      );
+      if (!shown) await page.getByRole('dialog').locator('button.btn--primary').click();
+    }
+    const key = await secret.innerText();
     // The code comes from Node's own crypto, so this also checks the browser's stand-in against the real thing.
     await page.getByLabel('The 6-digit code the app shows').fill(authenticatorCode(key));
     await page.getByRole('button', { name: 'Turn on' }).last().click();
@@ -313,9 +418,11 @@ async function fullVisit(browser) {
 
   await step('reset starts a fresh demo', page, async () => {
     await Promise.all([page.waitForEvent('load'), page.evaluate(() => void window.otsDemo.reset())]);
-    await page.locator('.topbar').getByRole('link', { name: 'Log in' }).waitFor({ timeout: 30_000 });
+    // A fresh demo greets its visitor like a first visit: logged in as Demo.
+    await page.locator('.topbar__me').waitFor({ timeout: 30_000 });
     check((await page.evaluate(() => window.otsDemo.skippedHours())) === 0, 'the skipped time should be back to zero');
     check(new URL(page.url()).hash === '', `a fresh demo should open at the map, not at ${page.url()}`);
+    await logOut(page);
     await logIn(page, host.email);
     await page.getByRole('alert').filter({ hasText: 'Wrong e-mail or password.' }).waitFor();
     await go(page, activityPath);
@@ -327,6 +434,349 @@ async function fullVisit(browser) {
     await page.getByRole('button', { name: 'Log in as Demo' }).click();
     await nav(page, 'Admin').click();
     await page.locator('.stat').first().waitFor();
+  });
+
+  await step('a save from another build is thrown away, and the visitor is greeted again', page, async () => {
+    await page.evaluate(() => window.otsDemo.skipTime(5));
+    await page.waitForTimeout(1200);
+    // What a visitor finds after the demo has been published anew: their save carries the mark of the build before.
+    check(await alterSave(page, { build: 'an-earlier-build' }), 'expected a saved demo in the browser by now');
+    await page.reload();
+    await page.locator('.topbar__me').waitFor({ timeout: 30_000 });
+    check((await page.evaluate(() => window.otsDemo.skippedHours())) === 0, 'the demo should have started afresh');
+  });
+
+  await step('so is a save with no database in it', page, async () => {
+    await page.evaluate(() => window.otsDemo.skipTime(3));
+    await page.waitForTimeout(1200);
+    check(await alterSave(page, { empty: true }), 'expected a saved demo in the browser by now');
+    await page.reload();
+    // Taken for the saved demo, it would come up with nobody in it to be logged in as.
+    await page.locator('.topbar__me').waitFor({ timeout: 30_000 });
+    check((await page.evaluate(() => window.otsDemo.skippedHours())) === 0, 'the demo should have started afresh');
+  });
+
+  await context.close();
+}
+
+/**
+ * No map tiles at all, as when the page is opened offline: the demo draws its
+ * own sketch map. Looking around on it must never freeze the page.
+ */
+async function sketchMapVisit(browser) {
+  console.log('Without a tile server: the sketch map');
+  const { context, page } = await openWindow(browser, { tilesUnreachable: true });
+
+  await step('sketch map: it takes over when tiles cannot load', page, async () => {
+    await page.goto(baseUrl);
+    await waitForMap(page);
+    await page.locator('.leaflet-control-attribution', { hasText: 'Sketch map' }).waitFor();
+  });
+
+  await step('sketch map: jumping between the demo cities keeps the page answering', page, async () => {
+    const jump = page.getByLabel('Jump to a demo city');
+    const cities = await jump.locator('option:not([disabled])').evaluateAll((options) => options.map((option) => option.value));
+    check(cities.length >= 2, 'expected several demo cities to jump between');
+    // Round the world and back home, so every leg is flown, the long ones included.
+    for (const city of [...cities, cities[0]]) {
+      await staysResponsive(page, `jumping to ${city}`, () => jump.selectOption(city), 2500);
+    }
+  });
+
+  await step('sketch map: zooming all the way out keeps the page answering', page, async () => {
+    const zoomOut = page.locator('.leaflet-control-zoom-out');
+    let clicks = 0;
+    while (!(await zoomOut.evaluate((button) => button.classList.contains('leaflet-disabled')))) {
+      check(++clicks <= 25, 'the zoom-out button never ran out');
+      await staysResponsive(page, `zooming out ${clicks} times`, () => zoomOut.click(), 700);
+    }
+    check(clicks >= 8, `expected to zoom out at least 8 times from the opening view, managed ${clicks}`);
+  });
+
+  await step('sketch map: "Take me there" brings the pins back', page, async () => {
+    // Drag the map sideways until no pin is left in view; the list then offers the way back.
+    const box = await page.locator('.map-canvas').first().boundingBox();
+    const takeMeThere = page.getByRole('button', { name: 'Take me there' });
+    for (let drags = 0; drags < 4 && !(await takeMeThere.isVisible()); drags++) {
+      await page.mouse.move(box.x + box.width * 0.15, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.9, box.y + box.height / 2, { steps: 8 });
+      await page.mouse.up();
+      await sleep(500);
+    }
+    await staysResponsive(page, 'pressing "Take me there"', () => takeMeThere.click(), 2500);
+    await page.locator('.acard').first().waitFor();
+  });
+
+  await context.close();
+}
+
+/**
+ * Runs in a page before its own scripts: from then on IndexedDB takes `delay`
+ * ms longer to open, as on a busy disk. `window.storageAnswered` says when it
+ * finally has.
+ */
+function slowStorage(delay) {
+  const open = IDBFactory.prototype.open;
+  IDBFactory.prototype.open = function (...args) {
+    const real = open.apply(this, args);
+    const late = { result: undefined, error: null, onsuccess: null, onerror: null, onupgradeneeded: null };
+    real.onupgradeneeded = (event) => {
+      late.result = real.result;
+      late.onupgradeneeded?.(event);
+    };
+    real.onsuccess = (event) =>
+      setTimeout(() => {
+        late.result = real.result;
+        late.onsuccess?.(event);
+        window.storageAnswered = true;
+      }, delay);
+    real.onerror = (event) => {
+      late.error = real.error;
+      late.onerror?.(event);
+    };
+    return late;
+  };
+}
+
+/**
+ * Who the demo guide says the visitor is. With `become` ("first" or "last"),
+ * the visitor first becomes that one of the people they are not yet.
+ */
+async function personaInGuide(page, become) {
+  await page.getByRole('button', { name: 'Demo guide' }).click();
+  const guide = page.getByRole('dialog', { name: 'Demo guide' });
+  if (become) {
+    await guide.locator('.persona[aria-pressed=false]')[become]().click();
+    await page.getByText(/^You're now /).waitFor();
+  }
+  // The name, without the "You" tag beside it.
+  const name = (await guide.locator('.persona[aria-pressed=true] strong').innerText()).split('\n')[0];
+  await guide.getByRole('button', { name: 'Close' }).click();
+  return name;
+}
+
+/**
+ * Two tabs of the demo share one saved database (the lobby's own invite link
+ * is a natural way to end up with two). What is done in one must show in the
+ * other, and neither may write its older copy over the other's work.
+ */
+async function twoTabsVisit(browser) {
+  console.log('Two tabs side by side');
+  const { context, page: first } = await openWindow(browser);
+  const second = watch(await context.newPage());
+  const bio = (page) => page.locator('form textarea.input');
+  // Do something in one tab and wait for another to catch up, which it does by reloading itself once the change is saved.
+  const followedBy = async (follower, act) => (await Promise.all([act(), follower.waitForEvent('load')]))[0];
+  let persona = '';
+
+  await step('two tabs: friends added in one tab show up in the other', first, async () => {
+    await first.goto(baseUrl);
+    await waitForMap(first);
+    await first.locator('.topbar__me').waitFor();
+    await first.locator('.acard').filter({ hasNotText: /ID only/ }).first().click();
+    await first.getByRole('button', { name: /Party up with friends/ }).click();
+    const invite = await first.getByLabel('Invite link').inputValue();
+    await first.waitForTimeout(1200);
+    await second.goto(invite);
+    await second.getByRole('button', { name: 'Add sample friends' }).click();
+    await second.locator('.members li').nth(2).waitFor();
+    // Nobody reloads the first tab: it has to catch up by itself.
+    await first.locator('.members li').nth(2).waitFor();
+  });
+
+  await step('two tabs: a change in the first tab keeps what the second one did', first, async () => {
+    await go(first, '/profile');
+    await bio(first).fill('Written in the first tab');
+    await followedBy(second, () => first.getByRole('button', { name: 'Save', exact: true }).click());
+    // The visitor reloading it as well must not bring anything older back.
+    await second.reload();
+    await second.locator('.members li').nth(2).waitFor();
+    await go(second, '/profile');
+    await second.waitForFunction(() => document.querySelector('form textarea.input')?.value === 'Written in the first tab');
+  });
+
+  await step('two tabs: becoming someone else in one tab leaves both logged in', second, async () => {
+    persona = await followedBy(first, () => personaInGuide(second, 'first'));
+    for (const page of [first, second]) {
+      await page.reload();
+      await page.locator('.topbar__me').waitFor({ timeout: 30_000 });
+      const name = await personaInGuide(page);
+      check(name === persona, `after the switch to ${persona} this tab says the visitor is ${name}`);
+    }
+  });
+
+  await step('two tabs: left alone, neither makes the other reload', first, async () => {
+    let reloads = 0;
+    const count = () => reloads++;
+    for (const page of [first, second]) page.on('load', count);
+    // Long enough for the saves that follow a start, and for the lobby in the second tab to ask for news a few times.
+    await sleep(6000);
+    for (const page of [first, second]) page.off('load', count);
+    check(reloads === 0, `the tabs reloaded ${reloads} times with nobody touching them`);
+  });
+
+  const alone = watch(await context.newPage());
+  await step('two tabs: a tab the browser gives no storage keeps to itself', alone, async () => {
+    await alone.addInitScript(() => {
+      IDBFactory.prototype.open = () => {
+        throw new DOMException('No storage in this tab', 'SecurityError');
+      };
+    });
+    await alone.goto(baseUrl);
+    await waitForMap(alone);
+    await alone.locator('.topbar__me').waitFor();
+    const reloaded = new Set();
+    for (const page of [first, second, alone]) page.on('load', () => reloaded.add(page));
+    // Something happens in the tab without storage, then in one that has it.
+    await personaInGuide(alone, 'last');
+    await sleep(1200);
+    check(!reloaded.has(first) && !reloaded.has(second), 'a tab without storage made the others reload');
+    await go(first, '/profile');
+    await bio(first).fill('Written while a third tab was open');
+    await followedBy(second, () => first.getByRole('button', { name: 'Save', exact: true }).click());
+    await sleep(1200);
+    check(!reloaded.has(alone), 'the tab without storage was reloaded, which costs it the demo it holds');
+    // Its login was its own business too.
+    await first.reload();
+    await first.locator('.topbar__me').waitFor({ timeout: 30_000 });
+    const name = await personaInGuide(first);
+    check(name === persona, `the visitor was ${persona} here and is now ${name}`);
+  });
+
+  // A tab can miss what another one saved: an older browser has no way for tabs to talk. It then finds out when it saves.
+  const untold = watch(await context.newPage());
+  const save = (page) => page.getByRole('button', { name: 'Save', exact: true });
+  const bioReads = (page, text) => page.waitForFunction((wanted) => document.querySelector('form textarea.input')?.value === wanted, text);
+  await step('two tabs: a tab that was not told catches up instead of saving its older copy', untold, async () => {
+    await untold.addInitScript(() => delete window.BroadcastChannel);
+    await untold.goto(baseUrl);
+    await waitForMap(untold);
+    await untold.locator('.topbar__me').waitFor();
+    await go(first, '/profile');
+    await bio(first).fill('Written while one tab was not listening');
+    await followedBy(second, () => save(first).click());
+    await go(untold, '/profile');
+    await bio(untold).fill('Written on an older copy');
+    await followedBy(untold, () => save(untold).click());
+    await bioReads(untold, 'Written while one tab was not listening');
+  });
+
+  await step('two tabs: nor does it save that copy in a hurry as its page closes', untold, async () => {
+    await bio(first).fill('Written while one tab was still not listening');
+    await followedBy(second, () => save(first).click());
+    await bio(untold).fill('Written on an older copy, a moment before leaving');
+    await leavingAtOnce(untold, () => save(untold).click());
+    await first.reload();
+    await first.locator('.topbar__me').waitFor({ timeout: 30_000 });
+    await bioReads(first, 'Written while one tab was still not listening');
+  });
+
+  await context.close();
+}
+
+/**
+ * The demo waits two seconds for the browser's storage. A visit on which that
+ * is not enough starts on a demo of its own, and must leave the saved one, and
+ * its login, as they were.
+ */
+async function slowStorageVisit(browser) {
+  console.log('When the browser is slow to hand over the saved demo');
+  const { context, page } = await openWindow(browser);
+  let visitor = '';
+
+  await step('slow storage: an ordinary visit leaves a saved demo behind', page, async () => {
+    await page.goto(baseUrl);
+    await waitForMap(page);
+    await page.locator('.topbar__me').waitFor();
+    visitor = await personaInGuide(page);
+    await page.evaluate(() => window.otsDemo.skipTime(5));
+    await page.waitForTimeout(1200);
+    await page.close();
+  });
+
+  const slow = watch(await context.newPage());
+  await step('slow storage: a visit that cannot wait for it gets a demo of its own', slow, async () => {
+    // Longer than the demo is willing to wait for storage before it starts without it.
+    await slow.addInitScript(slowStorage, 3500);
+    await slow.goto(baseUrl);
+    await waitForMap(slow);
+    await slow.locator('.topbar__me').waitFor();
+    check((await slow.evaluate(() => window.otsDemo.skippedHours())) === 0, 'this visit should have started afresh');
+    // Then storage answers after all. What the visitor does from here on is exactly what must not land on the saved demo.
+    await slow.waitForFunction(() => window.storageAnswered);
+    let loads = 0;
+    slow.on('load', () => loads++);
+    await personaInGuide(slow, 'first');
+    await slow.evaluate(() => window.otsDemo.skipTime(7));
+    await slow.waitForTimeout(1200);
+    check(loads === 0, 'the page reloaded itself, which costs this visit the demo it holds');
+    // The same goes for a change made a moment before leaving, which is written down in a hurry.
+    await slow.getByRole('button', { name: 'Demo guide' }).click();
+    await leavingAtOnce(slow, () => slow.getByRole('dialog', { name: 'Demo guide' }).locator('.persona[aria-pressed=false]').last().click());
+    await slow.close();
+  });
+
+  const back = watch(await context.newPage());
+  await step('slow storage: the next visit finds the saved demo and its login untouched', back, async () => {
+    await back.goto(baseUrl);
+    await waitForMap(back);
+    const hours = await back.evaluate(() => window.otsDemo.skippedHours());
+    check(hours === 5, `the saved demo had skipped 5 hours; this one says ${hours}`);
+    await back.locator('.topbar__me').waitFor();
+    const name = await personaInGuide(back);
+    check(name === visitor, `the visitor was ${visitor} in the saved demo and is now ${name}`);
+  });
+
+  await context.close();
+}
+
+/**
+ * A browser that cannot run the app's script must not be left with an empty
+ * page. `url` is the demo as a folder or as one file.
+ */
+async function cannotStartVisit(browser, url, what) {
+  console.log(`When the script cannot run (${what})`);
+  visitBroken = false;
+
+  const scriptsOff = await browser.newContext({ javaScriptEnabled: false });
+  const plain = await scriptsOff.newPage();
+  await step(`${what}: with scripts switched off the page asks for JavaScript`, plain, async () => {
+    await plain.goto(url);
+    await plain.getByText(/needs JavaScript/).waitFor();
+    check(!(await plain.getByText('Loading the demo').isVisible()), 'a page that will never load should not say it is loading');
+  });
+  await scriptsOff.close();
+
+  // The script arrives damaged, which is what a browser too old for its syntax makes of it. Errors are expected here, so nothing is watching for them.
+  const damaged = await browser.newContext();
+  const page = await damaged.newPage();
+  await damaged.route(
+    (address) => address.href === url || address.pathname.endsWith('.js'),
+    async (route) => {
+      const response = await route.fetch();
+      const body = await response.text();
+      const inOneFile = route.request().url() === url;
+      await route.fulfill({ response, body: inOneFile ? body.replace('<script type="module">', '<script type="module">}{') : `}{${body}` });
+    },
+  );
+  await step(`${what}: a script the browser cannot read is reported on the page`, page, async () => {
+    await page.goto(url);
+    await page.getByText("The demo couldn't start in this browser.").waitFor();
+  });
+  await damaged.close();
+}
+
+/** The demo packed into one file has to start like the folder does. */
+async function singleFileVisit(browser) {
+  console.log(`One-file demo at ${singleFileUrl}`);
+  const { context, page } = await openWindow(browser);
+
+  await step('one file: the map shows pins and the visitor arrives as Demo', page, async () => {
+    await page.goto(singleFileUrl);
+    await waitForMap(page);
+    await page.locator('.topbar__me').waitFor();
+    check(await pictureLoaded(page.locator('.acard__thumb img').first()), 'the sample pictures should be inside the file');
   });
 
   await context.close();
@@ -363,19 +813,67 @@ async function memoryVisit(browser, frameUrl) {
     check(page.url() === address, `the address changed from ${address} to ${page.url()}`);
   });
 
+  if (framed) {
+    // Hosts that reload the frame under the visitor hand the page a little state from before (see demo/main.tsx).
+    const reloaded = await context.newPage();
+    await step('sandboxed frame: after a reload by the host, a screen the new demo lacks gives way to the map', reloaded, async () => {
+      await reloaded.addInitScript(() => {
+        window.claude = { hot: { data: { path: '/g/NOPE22' }, snapshot: (take) => (window.carriedOver = take) } };
+      });
+      await reloaded.setContent(`<body style="margin:0"><iframe sandbox="allow-scripts" src="${frameUrl}" style="border:0;width:100vw;height:100vh"></iframe>`);
+      const again = reloaded.frameLocator('iframe');
+      await again.locator('.leaflet-marker-icon, .empty').first().waitFor({ state: 'attached', timeout: 30_000 });
+      if ((await pins(again).count()) === 0) {
+        throw new Error(`expected the map, got "${(await again.locator('.empty').first().innerText()).replace(/\s+/g, ' ')}"`);
+      }
+      const carriedOver = () => again.locator('body').evaluate(() => window.carriedOver().path);
+      await nav(again, 'Wallet').click();
+      await stat(again, 'Pending').waitFor();
+      let path = await carriedOver();
+      check(path === '/wallet', `the wallet is in every demo and should be carried, got "${path}"`);
+      await nav(again, 'Explore').click();
+      await again.locator('.acard').first().click();
+      await again.getByRole('button', { name: /Party up with friends/ }).click();
+      await again.getByLabel('Invite link').waitFor();
+      path = await carriedOver();
+      check(path === '/', `a group only exists in this visit and should not be carried, got "${path}"`);
+    });
+  }
+
   await context.close();
 }
 
+/** Every visit, by the name SMOKE_ONLY knows it under. Each starts with a browser window of its own. */
+const VISITS = {
+  full: fullVisit,
+  sketch: sketchMapVisit,
+  'two-tabs': twoTabsVisit,
+  'slow-storage': slowStorageVisit,
+  'cannot-start': async (browser) => {
+    await cannotStartVisit(browser, baseUrl, 'folder');
+    if (singleFileUrl) await cannotStartVisit(browser, singleFileUrl, 'one file');
+  },
+  memory: async (browser) => {
+    if (!memoryUrl) return;
+    await memoryVisit(browser);
+    const cors = await fetch(memoryUrl).then((res) => res.headers.get('access-control-allow-origin'), () => null);
+    if (cors === '*') await memoryVisit(browser, memoryUrl);
+    else console.log('  skip  sandboxed frame (this server does not send Access-Control-Allow-Origin)');
+  },
+  'one-file': async (browser) => {
+    if (singleFileUrl) await singleFileVisit(browser);
+  },
+};
+
 (async () => {
+  const only = (process.env.SMOKE_ONLY || '').split(',').filter(Boolean);
+  const unknown = only.filter((name) => !(name in VISITS));
+  if (unknown.length) throw new Error(`SMOKE_ONLY names no such visit: ${unknown.join(', ')}. There are: ${Object.keys(VISITS).join(', ')}`);
   fs.mkdirSync(SHOTS, { recursive: true });
   const browser = await chromium.launch();
   try {
-    await fullVisit(browser);
-    if (memoryUrl) {
-      await memoryVisit(browser);
-      const cors = await fetch(memoryUrl).then((res) => res.headers.get('access-control-allow-origin'), () => null);
-      if (cors === '*') await memoryVisit(browser, memoryUrl);
-      else console.log('  skip  sandboxed frame (this server does not send Access-Control-Allow-Origin)');
+    for (const [name, visit] of Object.entries(VISITS)) {
+      if (!only.length || only.includes(name)) await visit(browser);
     }
   } finally {
     await browser.close();

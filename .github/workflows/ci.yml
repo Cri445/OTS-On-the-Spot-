@@ -1,16 +1,38 @@
 name: CI
 
+# Checks every push to main and every pull request: types, tests, builds, and
+# the built demo driven in a real browser.
+#
+# A push to main that passes all of it is then published as the live demo: the
+# browser-only demo (the whole app running in the page, no server) as a folder
+# and as one self-contained file, on the gh-pages branch, which GitHub Pages
+# serves. Nothing is published from a commit that failed a check.
+#
+# "Run workflow" on the Actions page does the same by hand for the branch it
+# is started on: all the checks first, then the publishing.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# A newer run for the same branch or pull request takes the place of one still
+# in progress, so the demo that ends up published is the newest commit's.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Where the demo is published. Given to the demo build (as VITE_SITE_URL) it
+  # lets the page carry a link preview; see vite.demo.config.ts.
+  SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+
 jobs:
   check:
-    name: Type-check, test and build
+    name: Type-check, test, build and try the demo in a browser
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,4 +44,60 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - run: npm run build:demo
+      # The demo three ways: as a folder (dist-demo) and as one file, built
+      # the way they are published below, and for sandboxed frames (dist-embed).
+      - run: npm run build:file
+        env:
+          VITE_SITE_URL: ${{ env.SITE_URL }}
+      - run: npm run build:embed
+      - name: Install a browser for the checks (for this run only)
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+      # Serves the built folders and runs scripts/demo-smoke.cjs and scripts/ui-check.cjs against them.
+      - name: Drive the built demo in the browser
+        run: npm run smoke:built
+        env:
+          SMOKE_SHOTS: ${{ runner.temp }}/smoke-shots
+      - name: Keep the screenshots of what failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-shots
+          path: ${{ runner.temp }}/smoke-shots
+          if-no-files-found: ignore
+
+  publish:
+    name: Publish the live demo
+    # Only once every check above has passed for this same commit.
+    needs: check
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # One publishing at a time, whichever branch it was started from.
+    concurrency:
+      group: publish-demo
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:file
+        env:
+          VITE_SITE_URL: ${{ env.SITE_URL }}
+      - name: Publish the demo folder and the single-file version to the gh-pages branch
+        run: |
+          cp dist-file/OTS.html dist-demo/OTS.html
+          cp docs/screenshots/map.png dist-demo/preview.png
+          cd dist-demo
+          touch .nojekyll
+          git init -q -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Publish demo from ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gh-pages
