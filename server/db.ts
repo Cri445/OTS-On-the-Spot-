@@ -163,6 +163,22 @@ const MIGRATIONS: string[] = [
     expires_at TEXT NOT NULL
   );
   `,
+  // 3: the time zone of an activity, how often a person's held spots went unpaid, and a quick way to the charges owed back
+  `
+  -- Minutes east of UTC at the place and start time, so ages are counted on the local day.
+  ALTER TABLE activities ADD COLUMN utc_offset_minutes INTEGER NOT NULL DEFAULT 0;
+
+  -- How many times spots held for this person's group ("everyone pays their own") were let go without the group paying.
+  CREATE TABLE unpaid_holds (
+    activity_id INTEGER NOT NULL REFERENCES activities(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    holds INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (activity_id, user_id)
+  );
+
+  -- Charges that bought nothing and still have to be sent back are looked for every few seconds.
+  CREATE INDEX payments_owed ON payments(id) WHERE status = 'refund_owed';
+  `,
 ];
 
 export interface RunResult {

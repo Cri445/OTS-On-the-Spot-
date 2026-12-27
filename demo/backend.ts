@@ -4,6 +4,7 @@ import { Db } from '../server/db';
 import { ensureDemoData } from '../server/demo';
 import { bundledPhoto } from './photos';
 import { settleExpiredHolds } from '../server/groups';
+import { retryOwedRefunds } from '../server/hosting';
 import { DemoIdentityProvider } from '../server/identity';
 import { sweepOrphanImages } from '../server/images';
 import { DemoPaymentProvider } from '../server/payments';
@@ -72,6 +73,7 @@ export async function forgetSavedDemo(): Promise<void> {
 /** The same housekeeping server/index.ts runs: return holds that ran out, clear abandoned checkouts, old sessions and unused photos. */
 function tidyUp(ctx: Ctx): void {
   settleExpiredHolds(ctx).catch((err) => console.error('Hold sweep failed', err));
+  retryOwedRefunds(ctx).catch((err) => console.error('Refund retry failed', err));
   const now = ctx.now();
   ctx.db.run(`DELETE FROM tickets WHERE status = 'pending' AND created_at <= ?`, iso(new Date(now.getTime() - PENDING_TTL_MS)));
   ctx.db.run('DELETE FROM sessions WHERE expires_at <= ?', iso(now));

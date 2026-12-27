@@ -24,7 +24,15 @@ const verifySchema = z.object({
   birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter your date of birth.'),
 });
 
-const payBody = z.object({ paymentMethod: z.string().default('') });
+/** What the page showed when the guest pressed Pay. Sent along so nobody pays a price or accepts guest rules they never saw. */
+const expectedTerms = z.object({
+  priceCents: z.number().int().min(0),
+  security: z.enum(['open', 'verified']).optional(),
+  minAge: z.number().int().nullable().optional(),
+});
+
+const payBody = z.object({ paymentMethod: z.string().default(''), expected: expectedTerms.optional() });
+const lockBody = payBody.extend({ payMode: z.enum(['split', 'leader']).optional() });
 
 const csv = (v: unknown, allowed: readonly string[]): string[] | undefined => {
   if (typeof v !== 'string' || !v) return undefined;
@@ -228,7 +236,8 @@ export function buildRouter(ctx: Ctx): Router {
   r.post('/activities/:id/join', async (req, res) => {
     const user = requireUser(req);
     const id = intParam(req.params.id);
-    await joinSolo(ctx, user, id, parse(payBody, req.body ?? {}).paymentMethod);
+    const body = parse(payBody, req.body ?? {});
+    await joinSolo(ctx, user, id, body.paymentMethod, body.expected);
     res.status(201).json({ activity: getActivityDetail(ctx, id, user) });
   });
 
@@ -295,14 +304,15 @@ export function buildRouter(ctx: Ctx): Router {
 
   r.post('/groups/:code/lock', async (req, res) => {
     const user = requireUser(req);
-    const body = parse(z.object({ payMode: z.enum(['split', 'leader']).optional(), paymentMethod: z.string().default('') }), req.body ?? {});
-    await lockGroup(ctx, user, req.params.code, body.payMode, body.paymentMethod);
+    const body = parse(lockBody, req.body ?? {});
+    await lockGroup(ctx, user, req.params.code, body.payMode, body.paymentMethod, body.expected);
     res.json({ group: await getGroup(ctx, user, req.params.code) });
   });
 
   r.post('/groups/:code/pay', async (req, res) => {
     const user = requireUser(req);
-    await payShare(ctx, user, req.params.code, parse(payBody, req.body ?? {}).paymentMethod);
+    const body = parse(payBody, req.body ?? {});
+    await payShare(ctx, user, req.params.code, body.paymentMethod, body.expected);
     res.json({ group: await getGroup(ctx, user, req.params.code) });
   });
 

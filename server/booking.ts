@@ -1,5 +1,5 @@
 import { commissionCents } from '../shared/money';
-import type { TicketDTO } from '../shared/types';
+import type { Security, TicketDTO } from '../shared/types';
 import type { UserRow } from './auth';
 import { addLedger, getActivityView, PENDING_TTL_MS, toSummary, type ActivityRow, type ActivityView } from './activities';
 import { ageOn } from './identity';
@@ -46,12 +46,36 @@ export function assertActivityOpen(ctx: Ctx, a: ActivityRow): void {
 
 /**
  * Is this person under the activity's age limit? Age is taken from the date of
- * birth on their verified ID and counted on the day the activity starts.
+ * birth on their verified ID and counted on the day the activity starts, by
+ * the calendar of the place where it happens.
  */
-export function isTooYoung(a: Pick<ActivityRow, 'min_age' | 'starts_at'>, user: Pick<UserRow, 'birth_date'>): boolean {
+export function isTooYoung(a: Pick<ActivityRow, 'min_age' | 'starts_at' | 'utc_offset_minutes'>, user: Pick<UserRow, 'birth_date'>): boolean {
   if (a.min_age === null) return false;
   if (!user.birth_date) return true;
-  return ageOn(user.birth_date, new Date(a.starts_at)) < a.min_age;
+  // ageOn reads the UTC date, so the start is moved by the place's distance from UTC to get the local date.
+  const localStart = new Date(Date.parse(a.starts_at) + a.utc_offset_minutes * 60_000);
+  return ageOn(user.birth_date, localStart) < a.min_age;
+}
+
+/** What the guest's screen showed when they pressed Pay: the price for one person and the guest rules. */
+export interface ExpectedTerms {
+  priceCents: number;
+  security?: Security;
+  minAge?: number | null;
+}
+
+/**
+ * A host may change the price and the guest rules until the first spot is taken, which can be after
+ * a guest opened the page. The guest agreed to what they saw, so a payment that comes with those
+ * terms is stopped when they no longer hold. Callers inside the server that pass nothing are not checked.
+ */
+export function assertTermsUnchanged(a: ActivityRow, expected: ExpectedTerms | undefined): void {
+  if (!expected) return;
+  const same =
+    expected.priceCents === a.price_cents &&
+    (expected.security === undefined || expected.security === a.security) &&
+    (expected.minAge === undefined || expected.minAge === a.min_age);
+  if (!same) throw new HttpError(409, 'The host changed the price or the guest rules. Have another look before you pay.', 'terms_changed');
 }
 
 export function assertCanJoin(ctx: Ctx, a: ActivityRow, user: UserRow): void {
@@ -89,10 +113,69 @@ export function issueTicket(ctx: Ctx, a: ActivityRow, userId: number, groupId: n
   return id;
 }
 
+interface OwedCharge {
+  id: number;
+  amount_cents: number;
+  provider_ref: string;
+}
+
+/** Try to send back one charge that is written down as owed. True once the money is on its way. */
+async function sendBackOwed(ctx: Ctx, p: OwedCharge): Promise<boolean> {
+  // Claimed first, like a ticket refund, so two attempts at the same moment can't both send the money.
+  // Should the server stop right here, the charge stays marked 'refunding' for a person to look into.
+  const claimed = ctx.db.run(`UPDATE payments SET status = 'refunding' WHERE id = ? AND status = 'refund_owed'`, p.id).changes === 1;
+  if (!claimed) return false;
+  try {
+    await ctx.payments.refund(p.provider_ref, p.amount_cents);
+  } catch (err) {
+    console.error(`Refund failed for payment ${p.id}`, err);
+    ctx.db.run(`UPDATE payments SET status = 'refund_owed' WHERE id = ?`, p.id);
+    return false;
+  }
+  ctx.db.run(`UPDATE payments SET status = 'captured', refunded_cents = amount_cents WHERE id = ?`, p.id);
+  return true;
+}
+
+interface ChargeToReturn {
+  userId: number;
+  purpose: 'ticket' | 'group_total';
+  amountCents: number;
+  ref: string;
+  activityId: number;
+  groupId?: number | null;
+}
+
+/** Write down money that has to go back to its payer. The housekeeping keeps trying until it has been sent. */
+function noteOwed(ctx: Ctx, c: ChargeToReturn): number {
+  return ctx.db.run(
+    `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, group_id, created_at)
+     VALUES (?, ?, ?, 'refund_owed', ?, ?, ?, ?, ?)`,
+    c.userId, c.purpose, c.amountCents, ctx.payments.name, c.ref, c.activityId, c.groupId ?? null, nowIso(ctx),
+  ).lastId;
+}
+
+/**
+ * Send back in full a charge that bought nothing, because the spot was gone by the time the card had
+ * been charged. The charge is written down before the attempt, so if the processor can't be reached
+ * right now the housekeeping finds it and tries again. Returns what to tell the payer about it.
+ */
+export async function returnCharge(ctx: Ctx, c: ChargeToReturn): Promise<string> {
+  const id = noteOwed(ctx, c);
+  const sent = await sendBackOwed(ctx, { id, amount_cents: c.amountCents, provider_ref: c.ref });
+  return sent ? 'You have not been charged' : 'Your money is on its way back to you';
+}
+
+/** Part of the housekeeping: try again to send back every charge that is still owed. */
+export async function retryOwedCharges(ctx: Ctx): Promise<void> {
+  const owed = ctx.db.all<OwedCharge>(`SELECT id, amount_cents, provider_ref FROM payments WHERE status = 'refund_owed'`);
+  for (const p of owed) await sendBackOwed(ctx, p);
+}
+
 /** Join an activity on your own: hold a spot, take the payment, confirm the ticket. */
-export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, method: string): Promise<number> {
-  const { a, ticketId } = ctx.db.tx(() => {
+export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, method: string, expected?: ExpectedTerms): Promise<number> {
+  const { a, ticketId, code } = ctx.db.tx(() => {
     const a = getActivityView(ctx, activityId, user.id);
+    assertTermsUnchanged(a, expected);
     assertCanJoin(ctx, a, user);
     const inGroup = ctx.db.get(
       `SELECT 1 FROM group_members gm JOIN groups g ON g.id = gm.group_id
@@ -103,11 +186,14 @@ export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, meth
     if (a.capacity - a.taken < 1) throw new HttpError(409, 'This activity is full.', 'full');
     // Free activities are confirmed straight away; paid ones hold the spot while the payment goes through.
     const ticketId = insertTicket(ctx, a, user.id, a.price_cents === 0 ? 'active' : 'pending', null, null);
-    return { a, ticketId };
+    // The number of a cleared placeholder is handed out again, even to the same person. Its code never is,
+    // so number and code together say "the placeholder of this checkout" and not somebody's later one.
+    const { code } = ctx.db.get<{ code: string }>('SELECT code FROM tickets WHERE id = ?', ticketId)!;
+    return { a, ticketId, code };
   });
   if (a.price_cents === 0) return ticketId;
 
-  const release = () => ctx.db.run(`DELETE FROM tickets WHERE id = ? AND status = 'pending'`, ticketId);
+  const release = () => ctx.db.run(`DELETE FROM tickets WHERE id = ? AND code = ? AND status = 'pending'`, ticketId, code);
   const charge = await ctx.payments.authorize({ amountCents: a.price_cents, currency: ctx.config.currency, method, description: `OTS: ${a.title}` });
   if (!charge.ok) {
     release();
@@ -119,8 +205,22 @@ export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, meth
     release();
     throw err;
   }
+  // From here on the money has been taken. No ticket means no money: this sends it back in full.
+  const giveBack = (): Promise<string> => {
+    release();
+    return returnCharge(ctx, { userId: user.id, purpose: 'ticket', amountCents: a.price_cents, ref: charge.ref, activityId: a.id });
+  };
 
-  ctx.db.tx(() => {
+  // The payment took a moment, and things can have changed meanwhile. Look again before handing out the ticket.
+  const confirm = (): string | null => {
+    const now = getActivityView(ctx, a.id, user.id);
+    if (now.status !== 'active') return 'The host cancelled this activity while you were paying.';
+    if (now.ends_at <= nowIso(ctx)) return 'This activity ended while you were paying.';
+    // A placeholder keeps its spot for a while only. Once it is older, everything else treats it as gone:
+    // the spot can be sold again and its guest can join a group. So the checkout must treat it as gone too.
+    const held = ctx.db.get<{ created_at: string }>(`SELECT created_at FROM tickets WHERE id = ? AND code = ? AND status = 'pending'`, ticketId, code);
+    if (!held || held.created_at <= pendingCutoff(ctx)) return 'The payment took too long, so your spot was no longer held.';
+
     const paymentId = ctx.db.run(
       `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, created_at)
        VALUES (?, 'ticket', ?, 'captured', ?, ?, ?, ?)`,
@@ -129,8 +229,25 @@ export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, meth
     ctx.db.run(`UPDATE tickets SET status = 'active', payment_id = ? WHERE id = ?`, paymentId, ticketId);
     addLedger(ctx, { userId: user.id, kind: 'ticket', amountCents: -a.price_cents, activityId: a.id, ticketId, memo: `Ticket · ${a.title}` });
     recordSale(ctx, a, ticketId);
-  });
+    return null;
+  };
+  let lost: string | null;
+  try {
+    lost = ctx.db.tx(confirm);
+  } catch (err) {
+    // The ticket could not be written. Whatever went wrong, the money must not stay with us.
+    await giveBack();
+    throw err;
+  }
+  if (lost) throw new HttpError(409, `${lost} ${await giveBack()}.`, 'spot_lost');
   return ticketId;
+}
+
+/** Undo what recordSale booked: the host's earning and the platform's cut. Call inside a transaction. */
+function reverseSale(ctx: Ctx, t: TicketRow, a: ActivityRow): void {
+  const host = t.price_cents - t.fee_cents;
+  addLedger(ctx, { userId: a.host_id, kind: 'earning_reversal', amountCents: -host, affectsBalance: true, activityId: a.id, ticketId: t.id, memo: `Ticket refunded · ${a.title}` });
+  addLedger(ctx, { userId: null, kind: 'commission_reversal', amountCents: -t.fee_cents, activityId: a.id, ticketId: t.id, memo: `Commission returned · ${a.title}` });
 }
 
 /**
@@ -139,33 +256,58 @@ export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, meth
  */
 export async function refundTicket(ctx: Ctx, t: TicketRow, a: ActivityRow): Promise<void> {
   const claimed = ctx.db.run(`UPDATE tickets SET status = 'cancelled', cancelled_at = ? WHERE id = ? AND status = 'active'`, nowIso(ctx), t.id).changes === 1;
-  if (!claimed || t.price_cents === 0 || t.payment_id === null) return;
+  if (!claimed || t.price_cents === 0) return;
+
+  if (t.payment_id === null) {
+    // A ticket handed out without a payment (the demo's sample guests) has no money to send back. But if its
+    // sale was booked, the host's earning and the platform's cut have to come off the books all the same.
+    const sold = ctx.db.get(`SELECT 1 FROM ledger WHERE user_id = ? AND ticket_id = ? AND kind = 'earning'`, a.host_id, t.id);
+    if (sold) ctx.db.tx(() => reverseSale(ctx, t, a));
+    return;
+  }
 
   const payment = ctx.db.get<PaymentRow>('SELECT id, user_id, amount_cents, provider_ref FROM payments WHERE id = ?', t.payment_id)!;
+  const bookRefund = () => {
+    ctx.db.run('UPDATE payments SET refunded_cents = refunded_cents + ? WHERE id = ?', t.price_cents, payment.id);
+    addLedger(ctx, { userId: payment.user_id, kind: 'refund', amountCents: t.price_cents, activityId: a.id, ticketId: t.id, memo: `Refund · ${a.title}` });
+    reverseSale(ctx, t, a);
+  };
+  // After a refund that failed: make the ticket live again, so the refund can be asked for once more.
+  const putBack = (): boolean => {
+    // While the refund was tried the spot was free, and someone else may have taken the last one.
+    const now = getActivityView(ctx, a.id);
+    if (now.capacity - now.taken < 1) return false;
+    try {
+      ctx.db.run(`UPDATE tickets SET status = 'active', cancelled_at = NULL WHERE id = ?`, t.id);
+      return true;
+    } catch {
+      // The guest has booked this activity again in the meantime, and nobody holds two tickets for one activity.
+      return false;
+    }
+  };
   try {
     await ctx.payments.refund(payment.provider_ref, t.price_cents);
   } catch (err) {
     console.error(`Refund failed for ticket ${t.id}`, err);
-    try {
-      ctx.db.run(`UPDATE tickets SET status = 'active', cancelled_at = NULL WHERE id = ?`, t.id);
-    } catch {
-      /* the spot was re-booked in the meantime; leave the ticket cancelled */
-    }
-    throw new HttpError(502, 'The refund could not be processed. Please try again.', 'refund_failed');
+    if (putBack()) throw new HttpError(502, 'The refund could not be processed. Please try again.', 'refund_failed');
+    // The ticket can't come back, so it stays cancelled and its money is written down as owed. It is still sent.
+    ctx.db.tx(() => {
+      bookRefund();
+      noteOwed(ctx, { userId: payment.user_id, purpose: 'ticket', amountCents: t.price_cents, ref: payment.provider_ref, activityId: a.id, groupId: t.group_id });
+    });
+    return;
   }
 
-  ctx.db.tx(() => {
-    ctx.db.run('UPDATE payments SET refunded_cents = refunded_cents + ? WHERE id = ?', t.price_cents, payment.id);
-    const host = t.price_cents - t.fee_cents;
-    addLedger(ctx, { userId: payment.user_id, kind: 'refund', amountCents: t.price_cents, activityId: a.id, ticketId: t.id, memo: `Refund · ${a.title}` });
-    addLedger(ctx, { userId: a.host_id, kind: 'earning_reversal', amountCents: -host, affectsBalance: true, activityId: a.id, ticketId: t.id, memo: `Ticket refunded · ${a.title}` });
-    addLedger(ctx, { userId: null, kind: 'commission_reversal', amountCents: -t.fee_cents, activityId: a.id, ticketId: t.id, memo: `Commission returned · ${a.title}` });
-  });
+  ctx.db.tx(bookRefund);
 }
 
-/** Paid tickets can be handed back for a full refund until the cut-off; free ones until the activity ends. */
-export function isRefundable(ctx: Ctx, t: Pick<TicketRow, 'status' | 'price_cents'>, a: Pick<ActivityRow, 'status' | 'starts_at' | 'ends_at'>): boolean {
+/**
+ * Paid tickets can be handed back for a full refund until the cut-off; free ones until the activity ends.
+ * A ticket the host has checked in at the door counts as used and stays.
+ */
+export function isRefundable(ctx: Ctx, t: Pick<TicketRow, 'status' | 'price_cents' | 'checked_in_at'>, a: Pick<ActivityRow, 'status' | 'starts_at' | 'ends_at'>): boolean {
   if (t.status !== 'active' || a.status !== 'active') return false;
+  if (t.checked_in_at !== null) return false;
   const now = ctx.now().getTime();
   if (Date.parse(a.ends_at) <= now) return false;
   return t.price_cents === 0 || now < Date.parse(a.starts_at) - ctx.config.refundCutoffMinutes * 60_000;
@@ -176,9 +318,14 @@ export async function cancelTicket(ctx: Ctx, user: UserRow, ticketId: number): P
   if (!t) throw new HttpError(404, 'That ticket does not exist.', 'not_found');
   if (t.status !== 'active') throw new HttpError(409, 'This ticket is no longer active.', 'not_active');
   const a = getActivityView(ctx, t.activity_id, user.id);
-  if (!isRefundable(ctx, t, a)) {
-    const hours = ctx.config.refundCutoffMinutes / 60;
-    throw new HttpError(409, `Refunds close ${hours} hours before the start, so this ticket can no longer be cancelled.`, 'refund_closed');
+  // Once the host has called the activity off, a ticket that is still live is one whose refund could not
+  // be sent yet. Its guest is owed that money whatever the clock or the door list says, and may ask for it.
+  if (a.status === 'active') {
+    if (t.checked_in_at !== null) throw new HttpError(409, 'This ticket was checked in at the door, so it can no longer be cancelled.', 'checked_in');
+    if (!isRefundable(ctx, t, a)) {
+      const hours = ctx.config.refundCutoffMinutes / 60;
+      throw new HttpError(409, `Refunds close ${hours} hours before the start, so this ticket can no longer be cancelled.`, 'refund_closed');
+    }
   }
   await refundTicket(ctx, t, a);
 }

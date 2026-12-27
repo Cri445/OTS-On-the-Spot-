@@ -142,7 +142,7 @@ scenario('personas: Lia has no verified ID, so ID-only doors stay shut', async (
   // In a group she is the one holding everybody up.
   const code = (await lia.post(`/activities/${idOnly.id}/groups`)).body.code;
   const group = (await lia.post(`/demo/groups/${code}/friends`)).body.group;
-  assert.deepEqual(group.blockers, ['Lia: needs to verify id.']);
+  assert.deepEqual(group.blockers, ['Lia: needs to verify ID.']);
 });
 
 scenario('personas: none of the shared logins can be locked behind two-step login', async (t) => {

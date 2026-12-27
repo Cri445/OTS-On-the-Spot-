@@ -30,6 +30,8 @@ export interface ActivityRow {
   created_at: string;
   photos: string;
   min_age: number | null;
+  /** Minutes east of UTC at the place and start time. 0 for activities listed before this was kept. */
+  utc_offset_minutes: number;
 }
 
 /** An activity plus the bits every screen needs: its host, how full it is, and whether the viewer is going. */
@@ -177,11 +179,15 @@ export function activityInputSchema(ctx: Ctx) {
       .max(99, 'That age limit is too high.')
       .nullable()
       .default(null),
+    utcOffsetMinutes: z.number(NO_SUCH_ZONE).int(NO_SUCH_ZONE).min(-840, NO_SUCH_ZONE).max(840, NO_SUCH_ZONE).default(0),
     photos: z.array(z.string().regex(/^[0-9a-f]{32}$/, 'That photo could not be found.')).max(MAX_PHOTOS, `Add up to ${MAX_PHOTOS} photos.`).default([]),
   });
 }
 
 export const MAX_PHOTOS = 8;
+
+// The app works the time zone out by itself, so nobody should ever read this.
+const NO_SUCH_ZONE = 'That time zone does not exist.';
 
 /** Rules that span several fields. */
 function checkRules(input: ActivityInput): void {
@@ -231,8 +237,8 @@ export function insertActivity(ctx: Ctx, hostId: number, input: ActivityInput, f
   const pub = input.hideExact ? fuzz(input.lat, input.lng) : { lat: input.lat, lng: input.lng };
   return ctx.db.run(
     `INSERT INTO activities (host_id, title, description, category, vibe, tags, lat, lng, public_lat, public_lng, address, hide_exact,
-       starts_at, ends_at, capacity, price_cents, security, min_age, photos, featured, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+       starts_at, ends_at, utc_offset_minutes, capacity, price_cents, security, min_age, photos, featured, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
     hostId,
     input.title,
     input.description,
@@ -247,6 +253,7 @@ export function insertActivity(ctx: Ctx, hostId: number, input: ActivityInput, f
     input.hideExact ? 1 : 0,
     iso(new Date(input.startsAt)),
     iso(new Date(input.endsAt)),
+    input.utcOffsetMinutes ?? 0,
     input.capacity,
     input.priceCents,
     input.security,
@@ -332,6 +339,7 @@ export function updateActivity(ctx: Ctx, host: UserRow, id: number, body: unknow
     priceCents: row.price_cents,
     security: row.security as Security,
     minAge: row.min_age,
+    utcOffsetMinutes: row.utc_offset_minutes,
     photos: JSON.parse(row.photos) as string[],
   };
   const patch = activityInputSchema(ctx).partial().safeParse(body);
@@ -343,6 +351,9 @@ export function updateActivity(ctx: Ctx, host: UserRow, id: number, body: unknow
   const next: ActivityInput = { ...current, ...defined };
   next.startsAt = iso(new Date(next.startsAt));
   next.endsAt = iso(new Date(next.endsAt));
+  // The time zone decides on which day ages are counted, so like the time itself it stays once someone
+  // has a spot. It is kept without complaint: the form sends it with every edit, also for a new title.
+  if (row.taken > 0) next.utcOffsetMinutes = current.utcOffsetMinutes;
 
   const changed = (k: keyof ActivityInput) => JSON.stringify(next[k]) !== JSON.stringify(current[k]);
   if (row.taken > 0 && LOCKED_ONCE_JOINED.some(changed)) {
@@ -360,8 +371,8 @@ export function updateActivity(ctx: Ctx, host: UserRow, id: number, body: unknow
   const pub = !moved ? { lat: row.public_lat, lng: row.public_lng } : next.hideExact ? fuzz(next.lat, next.lng) : { lat: next.lat, lng: next.lng };
   ctx.db.run(
     `UPDATE activities SET title = ?, description = ?, category = ?, vibe = ?, tags = ?, lat = ?, lng = ?, public_lat = ?, public_lng = ?,
-       address = ?, hide_exact = ?, starts_at = ?, ends_at = ?, capacity = ?, price_cents = ?, security = ?, min_age = ?, photos = ? WHERE id = ?`,
+       address = ?, hide_exact = ?, starts_at = ?, ends_at = ?, utc_offset_minutes = ?, capacity = ?, price_cents = ?, security = ?, min_age = ?, photos = ? WHERE id = ?`,
     next.title, next.description, next.category, next.vibe, JSON.stringify(next.tags), next.lat, next.lng, pub.lat, pub.lng,
-    next.address, next.hideExact ? 1 : 0, next.startsAt, next.endsAt, next.capacity, next.priceCents, next.security, next.minAge, JSON.stringify(next.photos), id,
+    next.address, next.hideExact ? 1 : 0, next.startsAt, next.endsAt, next.utcOffsetMinutes ?? 0, next.capacity, next.priceCents, next.security, next.minAge, JSON.stringify(next.photos), id,
   );
 }
