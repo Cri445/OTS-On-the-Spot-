@@ -175,16 +175,22 @@ async function sentToLogIn(page, v, from) {
 /**
  * The host form is filled in, then the session ends (`endSession` sees to that). After logging in again the
  * form is back as it was typed. Sending it lets go of what was kept, and so does "Start over".
+ *
+ * A photo that was added is kept where its address outlives the page (`photosAreKept`). The static demo shows
+ * pictures from addresses that die with the page; there the form has to say that the photo is gone.
  */
-async function hostFormKeepsWhatWasTyped(page, v, stamp, endSession) {
+async function hostFormKeepsWhatWasTyped(page, v, stamp, endSession, photosAreKept) {
   const typed = { title: `Typed before the session ended ${stamp}`, description: 'Bring your own cup.', address: '3 Draft Lane', price: '7' };
   const fields = { title: page.getByLabel('Title', { exact: true }), description: page.getByLabel(/^Description/), address: page.getByLabel('Address or meeting point'), price: page.locator('.moneyinput input') };
   const onScreen = async () => JSON.stringify({ title: await fields.title.inputValue(), description: await fields.description.inputValue(), address: await fields.address.inputValue(), price: await fields.price.inputValue() });
   const note = page.getByText('Picking up where you left off');
+  const photo = page.locator('.photogrid__item img');
   const pay = () => page.getByRole('dialog', { name: 'Put it on the map' }).getByRole('button', { name: /Pay .* & publish/ });
 
   await v.go('/host');
   await fields.description.fill(typed.description);
+  await page.locator('.photogrid input[type=file]').setInputFiles({ name: 'venue.png', mimeType: 'image/png', buffer: await page.screenshot() });
+  await photo.waitFor();
   await v.fillHostForm(typed);
   await noToasts(page);
   await endSession();
@@ -196,6 +202,14 @@ async function hostFormKeepsWhatWasTyped(page, v, stamp, endSession) {
   check((await page.locator('.map-canvas--picker .pin-dot').count()) === 1, 'the pin that was dropped is gone');
   check((await page.getByRole('radio', { name: 'Party', exact: true }).getAttribute('aria-checked')) === 'true' && (await page.getByRole('radio', { name: /Lively/ }).getAttribute('aria-checked')) === 'true', 'the category or the vibe that was picked is gone');
   await note.waitFor();
+  if (photosAreKept) {
+    await page.waitForFunction(() => document.querySelector('.photogrid__item img')?.complete);
+    check((await photo.count()) === 1 && (await photo.evaluate((img) => img.naturalWidth > 0)), 'the photo that was added should be back in the form, and show');
+    check((await page.getByText('The photos could not be kept').count()) === 0, 'the form says the photos are gone although it shows them');
+  } else {
+    check((await photo.count()) === 0, 'the static demo cannot keep a photo over a login, yet the form shows one');
+    await page.getByText('The photos could not be kept').waitFor();
+  }
 
   // Sent, there is nothing left to bring back.
   await page.getByRole('button', { name: /^Continue/ }).click();
@@ -936,7 +950,7 @@ async function demoVisit(browser, size) {
   await step('host form: what was typed is back after the session ended and the visitor logged in again, until it is sent or thrown away', page, async () => {
     await page.getByRole('button', { name: 'Log in as Demo' }).click();
     await page.locator('.topbar__me').waitFor();
-    await hostFormKeepsWhatWasTyped(page, v, stamp, fiveWeeksPass);
+    await hostFormKeepsWhatWasTyped(page, v, stamp, fiveWeeksPass, false);
   });
 
   await step('profile: what was typed is back after the session ended and the visitor logged in again, until it is saved or discarded', page, async () => {
@@ -1232,7 +1246,7 @@ async function serverVisit(browser) {
   const loggedOutElsewhere = () => page.evaluate(() => fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }));
 
   await step('server: what was typed into the host form is back after the session ended and the visitor logged in again', page, async () => {
-    await hostFormKeepsWhatWasTyped(page, v, stamp, loggedOutElsewhere);
+    await hostFormKeepsWhatWasTyped(page, v, stamp, loggedOutElsewhere, true);
   });
 
   await step('server: the same for the profile', page, async () => {
