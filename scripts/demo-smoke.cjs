@@ -505,6 +505,8 @@ const STREET_COLOURS = [0xffffff, 0xdce3ef, 0xc8d3e6];
 const STREET_SHARE = 0.04;
 /** The colour of water on the offline map (OFFLINE_MAP_COLOURS.water). */
 const WATER_COLOUR = 0xc4e1ff;
+/** The colour of plain land on the offline map (OFFLINE_MAP_COLOURS.land). */
+const LAND_COLOUR = 0xeef2f9;
 /**
  * Places around each demo city whose kind nobody argues about, as [latitude, longitude], read off the real
  * map: open water, and dry land. A map that is shifted by a few streets, turned or mirrored shows land where
@@ -832,6 +834,87 @@ async function offlineMapVisit(browser) {
   }
 
   await context.close();
+}
+
+/**
+ * The data of the offline map has trouble on the way. The file with the
+ * streets of the opening city fails the first time it is asked for, and takes
+ * its time the second: the map has to show what it has in the meantime, ask
+ * again by itself, and draw the streets when they arrive, with nobody touching
+ * it. Then a file arrives cut in half, which used to freeze the page for good.
+ */
+async function mapDataHiccupVisit(browser) {
+  console.log('With map data that fails on the way: the offline map recovers');
+  const [city] = demoCities();
+  /** A window without a tile server, in which the first answer for one data file is ours to decide. How often the file was asked for is counted. */
+  const openWith = async (file, firstAnswer) => {
+    const opened = await openWindow(browser, { tilesUnreachable: true });
+    const state = { asked: 0, held: null };
+    await opened.context.route(new RegExp(`/${file}-[^/]*\\.bin(\\?|$)`), async (route) => {
+      if (++state.asked === 1) return firstAnswer(route);
+      // The second answer is kept back until the visit lets it go, so that there is time to look at the map without the file.
+      await new Promise((release) => (state.held = release));
+      return route.continue();
+    });
+    return { ...opened, state };
+  };
+  const letGoWhenAsked = async (state, what) => {
+    for (const until = Date.now() + 15_000; Date.now() < until && !state.held; await sleep(100));
+    check(state.held, `${what} was asked for ${state.asked} time(s): it should have been asked for again without anybody touching the map`);
+    state.held();
+  };
+
+  {
+    const { context, page, state } = await openWith(city.id, (route) => route.abort());
+    await step('offline map: while the streets of a city fail to load, the map shows what it has', page, async () => {
+      await page.goto(baseUrl);
+      await waitForMap(page);
+      let view = null;
+      for (const until = Date.now() + 15_000; Date.now() < until && !(view && view.drawn); await sleep(100)) view = await mapView(page);
+      check(view && view.drawn, `the map was never drawn without the streets of ${city.name}: ${JSON.stringify(view)}`);
+      const streets = await shareOfColours(page, STREET_COLOURS, [city.lat, city.lng]);
+      check(streets < STREET_SHARE / 4, `expected no streets while their file has not arrived, but ${(streets * 100).toFixed(1)}% of the centre has their colour`);
+      // What it has is the map of the whole world, which up close is plain land and water.
+      const coarse = await shareOfColours(page, [LAND_COLOUR, WATER_COLOUR], [city.lat, city.lng]);
+      check(coarse > 0.9, `expected the coarse map of the world in the meantime, but only ${(coarse * 100).toFixed(0)}% of the centre is land or water`);
+    });
+    await step('offline map: the file is asked for again, and the streets are drawn when it arrives, with nobody touching the map', page, async () => {
+      await letGoWhenAsked(state, `the file of ${city.name}`);
+      let share = 0;
+      for (const until = Date.now() + 15_000; Date.now() < until && share < STREET_SHARE; await sleep(100)) share = await shareOfColours(page, STREET_COLOURS, [city.lat, city.lng]);
+      check(share >= STREET_SHARE, `expected the streets of ${city.name} once their file had arrived, but only ${(share * 100).toFixed(1)}% of the centre has their colour`);
+    });
+    await context.close();
+  }
+
+  {
+    const cutInHalf = async (route) => {
+      const whole = await (await route.fetch()).body();
+      return route.fulfill({ status: 200, contentType: 'application/octet-stream', body: whole.subarray(0, whole.length >> 1) });
+    };
+    const { context, page, state } = await openWith('world', cutInHalf);
+    await step('offline map: a data file that arrives cut in half does not freeze the page', page, async () => {
+      await page.goto(baseUrl);
+      await waitForMap(page);
+      await page.locator('.map-canvas .leaflet-control-attribution', { hasText: 'Offline map' }).first().waitFor();
+      for (const until = Date.now() + 15_000; Date.now() < until && !state.asked; await sleep(50));
+      check(state.asked, 'the map of the world was never asked for');
+      await staysResponsive(page, 'reading a map file that was cut in half', () => sleep(200), 3000);
+    });
+    await step('offline map: the file is asked for again, and the world is drawn from the whole one', page, async () => {
+      await letGoWhenAsked(state, 'the file of the world');
+      // From far enough out that only the map of the world has anything to show.
+      const zoomOut = page.locator('.leaflet-control-zoom-out');
+      for (let clicks = 0; clicks < 9; clicks++) {
+        await zoomOut.click();
+        await sleep(350);
+      }
+      let land = 0;
+      for (const until = Date.now() + 15_000; Date.now() < until && land < 0.1; await sleep(100)) land = await shareOfColours(page, [LAND_COLOUR]);
+      check(land >= 0.1, `expected the land around ${city.name} on the map of the world, but only ${(land * 100).toFixed(1)}% of the view has its colour`);
+    });
+    await context.close();
+  }
 }
 
 /**
@@ -1171,6 +1254,7 @@ async function memoryVisit(browser, frameUrl) {
 const VISITS = {
   full: fullVisit,
   offline: offlineMapVisit,
+  'map-data-hiccup': mapDataHiccupVisit,
   'tile-hiccup': tileHiccupVisit,
   'two-tabs': twoTabsVisit,
   'slow-storage': slowStorageVisit,
