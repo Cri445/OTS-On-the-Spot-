@@ -136,6 +136,7 @@ export function listDemoPersonas(ctx: Ctx): DemoPersona[] {
  * the app starts. It writes nothing when the persona is as it should be.
  */
 function restorePersona(ctx: Ctx, p: Persona, user: UserRow): void {
+  if (ctx.privateDemo) return keepTeenAge(ctx, p, user);
   const now = ctx.now();
   const defined = p.identity ? { legalName: p.identity.legalName, birthDate: p.identity.birthDate(ctx) } : null;
   // Tim's date of birth moves along with the calendar. The one he has stays for as long as it makes him the age he should be.
@@ -158,6 +159,20 @@ function restorePersona(ctx: Ctx, p: Persona, user: UserRow): void {
     );
     ctx.db.run(`DELETE FROM images WHERE owner_id = ? AND kind = 'avatar' AND id <> ?`, user.id, picture);
   });
+}
+
+/**
+ * In the browser demo every visitor has a database of their own, so what they
+ * made of a persona harms nobody and is theirs to keep: a new name, a picture,
+ * Lia's ID check. Only Tim's age is looked after, because the walkthrough says
+ * he is 16 and a saved demo can be opened again years later.
+ */
+function keepTeenAge(ctx: Ctx, p: Persona, user: UserRow): void {
+  if (p.id !== 'teen' || !p.identity || user.birth_date === null) return;
+  const now = ctx.now();
+  const defined = p.identity.birthDate(ctx);
+  if (ageOn(user.birth_date, now) === ageOn(defined, now)) return;
+  ctx.db.run('UPDATE users SET birth_date = ? WHERE id = ?', defined, user.id);
 }
 
 /** The account to log a visitor into when they pick a persona, put back the way the persona is defined. */

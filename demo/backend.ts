@@ -156,6 +156,8 @@ async function startOn(save: SavedDemo | null): Promise<Backend> {
     payments: new DemoPaymentProvider(),
     identity: new DemoIdentityProvider(),
     photos: bundledPhoto,
+    // This database is the visitor's alone, so the personas stay the way the visitor left them.
+    privateDemo: true,
   };
   // As on a server start: a first visit gets the demo logins and a full map; a
   // returning one only gets what is missing by now.

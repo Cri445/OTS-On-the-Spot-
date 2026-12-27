@@ -64,7 +64,9 @@ async function step(name, page, run) {
     failed = visitBroken = true;
     const shot = path.join(SHOTS, `${name.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.png`);
     await page.screenshot({ path: shot }).catch(() => {});
-    console.log(`  FAIL  ${name}\n        ${String(err.message || err).split('\n')[0]}\n        screenshot: ${shot}`);
+    // The first lines say what failed; the browser's own account of what it was waiting for follows them.
+    const told = String(err.message || err).split('\n').slice(0, 14).join('\n        ');
+    console.log(`  FAIL  ${name}\n        ${told}\n        screenshot: ${shot}`);
   }
 }
 
@@ -806,8 +808,9 @@ async function memoryVisit(browser, frameUrl) {
     await app.locator('.topbar__me').waitFor();
     await app.locator('.acard').first().click();
     await app.getByRole('button', { name: /Party up with friends/ }).click();
-    const invite = await app.getByLabel('Invite link').inputValue();
-    check(/^\/g\/[A-Z0-9]+$/.test(invite), `with no address to share, the invite should be the in-app path, got "${invite}"`);
+    // With no address to share there is no link to show; the lobby says so and offers sample friends instead.
+    await app.getByText('there is no link to send to friends').waitFor();
+    check((await app.getByLabel('Invite link').count()) === 0, 'the lobby offers an invite link, which nobody could open from here');
     await nav(app, 'Admin').click();
     await app.locator('.stat').first().waitFor();
     check(page.url() === address, `the address changed from ${address} to ${page.url()}`);
@@ -834,7 +837,7 @@ async function memoryVisit(browser, frameUrl) {
       await nav(again, 'Explore').click();
       await again.locator('.acard').first().click();
       await again.getByRole('button', { name: /Party up with friends/ }).click();
-      await again.getByLabel('Invite link').waitFor();
+      await again.getByRole('heading', { name: 'Invite your friends' }).waitFor();
       path = await carriedOver();
       check(path === '/', `a group only exists in this visit and should not be carried, got "${path}"`);
     });

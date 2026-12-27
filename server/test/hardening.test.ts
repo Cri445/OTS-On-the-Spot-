@@ -476,6 +476,30 @@ scenario('personas: what one visitor changes is put back for the next one', asyn
   assert.equal((await maya.get('/hosting')).body.activities.length, 3, 'and her activities are still hers');
 });
 
+scenario('personas: in the browser demo, where the database is one visitor\'s own, they keep what they made of a persona', async (t) => {
+  t.ctx.privateDemo = true;
+  await ensureDemoData(t.ctx);
+
+  // The visitor gives the Demo profile a bio and verifies Lia's ID, as the app invites them to.
+  const demo = await as(t, 'you');
+  assert.equal((await demo.patch('/me', { displayName: 'Demo', bio: 'Written by the visitor' })).status, 200);
+  const lia = await as(t, 'friend2');
+  assert.equal((await lia.post('/me/verify-id', { legalName: 'Lia Example', birthDate: '1990-01-01' })).status, 200);
+
+  // A reload of the page starts the app again, and switching personas logs in again. Neither undoes it.
+  await ensureDemoData(t.ctx);
+  assert.equal((await t.anonymous().post('/demo/login-as', { persona: 'you' })).body.user.bio, 'Written by the visitor');
+  assert.equal((await t.anonymous().post('/demo/login-as', { persona: 'friend2' })).body.user.verified, true);
+  assert.equal((await t.anonymous().post('/auth/login', { email: 'demo@ots.app', password: 'demo1234' })).body.user.bio, 'Written by the visitor');
+
+  // Tim is still looked after: a saved demo opened two years later finds him 16.
+  const age = () => ageOn(personaRow(t, 'tim@ots.app').birth_date!, t.ctx.now());
+  t.advance(740 * 24 * HOUR);
+  assert.equal(age(), 18);
+  await ensureDemoData(t.ctx);
+  assert.equal(age(), 16);
+});
+
 scenario('personas: Tim stays 16 however old the database gets', async (t) => {
   await ensureDemoData(t.ctx);
   const age = () => ageOn(personaRow(t, 'tim@ots.app').birth_date!, t.ctx.now());

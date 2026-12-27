@@ -17,6 +17,8 @@ export interface Ctx {
   identity: IdentityProvider;
   /** Photographs for the sample content. Without it the samples show the app's own drawings. */
   photos?: PhotoSource;
+  /** True in the browser demo, where every visitor has a database of their own and no one else ever sees it. */
+  privateDemo?: boolean;
 }
 
 export class HttpError extends Error {

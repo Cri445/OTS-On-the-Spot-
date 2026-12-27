@@ -68,8 +68,11 @@ async function step(name, page, run) {
   } catch (err) {
     failed = true;
     const shot = path.join(SHOTS, `${name.replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 90)}.png`);
-    await page.screenshot({ path: shot }).catch(() => {});
-    console.log(`  FAIL  ${name}\n        ${String(err.message || err).split('\n')[0]}\n        screenshot: ${shot}`);
+    // The whole page, not just what fits the window: what went wrong is often further down.
+    await page.screenshot({ path: shot, fullPage: true }).catch(() => {});
+    // The first lines say what failed; the browser's own account of what it was waiting for follows them.
+    const told = String(err.message || err).split('\n').slice(0, 14).join('\n        ');
+    console.log(`  FAIL  ${name}\n        ${told}\n        screenshot: ${shot}`);
     // Leave nothing open that would be in the way of the next check.
     for (let i = 0; i < 2; i++) await page.keyboard.press('Escape').catch(() => {});
   }
@@ -200,10 +203,16 @@ function visitor(page, size, origin, hashRouter) {
   }
 
   /** Open an activity from the list: one with a photo, a price and room left, that this visitor has nothing to do with yet. */
-  async function openSample(nth = 0) {
+  /**
+   * Open a sample activity that costs something and has room. The list shows
+   * what is inside the map's view, so which card comes first can differ from
+   * one look to the next: name the ones already used in `not` to get another.
+   */
+  async function openSample(not = []) {
     await openList();
-    const cards = page.locator('.explore__list .acard').filter({ has: page.locator('.acard__thumb') }).filter({ hasNot: page.locator('.spots.is-full') }).filter({ hasNot: page.locator('.price--free') }).filter({ hasNotText: 'Supercali' });
-    await cards.nth(nth).click();
+    let cards = page.locator('.explore__list .acard').filter({ has: page.locator('.acard__thumb') }).filter({ hasNot: page.locator('.spots.is-full') }).filter({ hasNot: page.locator('.price--free') }).filter({ hasNotText: 'Supercali' });
+    for (const title of not) cards = cards.filter({ hasNotText: title });
+    await cards.first().click();
     await page.locator('.joinbox').waitFor();
     return here();
   }
@@ -225,6 +234,8 @@ function visitor(page, size, origin, hashRouter) {
     await page.getByRole('radio', { name: /Lively/ }).click();
     await page.locator('.map-canvas--picker').click({ position: { x: 150, y: 150 } });
     await page.locator('.map-canvas--picker .pin-dot').waitFor();
+    // The pin has its address looked up (stubbed here). Wait for that answer, so it cannot land in the middle of the typing below.
+    await page.waitForFunction((label) => [...document.querySelectorAll('label.field')].some((f) => f.querySelector('span')?.textContent === label && f.querySelector('input')?.value), 'Address or meeting point');
     await page.getByLabel('Address or meeting point').fill(address);
     await page.locator('.moneyinput input').fill(price);
     await page.getByRole('button', { name: /^Continue/ }).click();
@@ -256,6 +267,7 @@ async function demoVisit(browser, size) {
   const stamp = Date.now().toString(36);
   let longPath = '';
   let samplePath = '';
+  let boughtTitle = '';
 
   await step('the demo opens with the visitor logged in', page, async () => {
     await page.goto(`${baseUrl}?nointro`);
@@ -363,7 +375,8 @@ async function demoVisit(browser, size) {
   // ---- Dialogs ----
 
   await step('activity page: after scrolling down, the Pay button can be pressed', page, async () => {
-    samplePath = await v.openSample(0);
+    samplePath = await v.openSample();
+    boughtTitle = await page.locator('.detail__head h1').innerText();
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await page.waitForTimeout(300);
     await page.getByRole('button', { name: /^Join · / }).click();
@@ -382,7 +395,8 @@ async function demoVisit(browser, size) {
   });
 
   await step('dialogs keep the keyboard: payment sheet', page, async () => {
-    await v.openSample(1);
+    // Another one than the activity just paid for, which has a ticket now and no Join button.
+    await v.openSample([boughtTitle]);
     const join = page.getByRole('button', { name: /^Join · / });
     await join.click();
     const sheet = page.getByRole('dialog', { name: 'Get your spot' });
@@ -754,7 +768,7 @@ async function serverVisit(browser) {
 
   let activityId = 0;
   await step('server: joining says which price and guest rules were on screen, and a change of them reloads the page', page, async () => {
-    const at = await v.openSample(0);
+    const at = await v.openSample();
     activityId = Number(/\/a\/(\d+)/.exec(at)[1]);
     const shown = (await (await context.request.get(new URL(`api/activities/${activityId}`, serverUrl).href)).json()).activity;
     let sent = null;
