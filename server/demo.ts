@@ -421,8 +421,8 @@ const SAMPLES: Sample[] = [
   {
     id: 'picnic',
     title: 'Big-blanket picnic in the park',
-    description: 'Blankets, a speaker and way too much hummus. Bring a snack to share and a friend if you like. Dogs are very welcome.',
-    category: 'outdoors', vibe: 'calm', tags: ['outdoor', 'byo', 'pet-friendly'], price: 0, capacity: 20,
+    description: 'Blankets, a speaker and way too much hummus. Bring a snack to share and a friend if you like.',
+    category: 'outdoors', vibe: 'calm', tags: ['outdoor', 'byo'], price: 0, capacity: 20,
     when: { day: 1, hour: 18 }, hours: 3, fill: 0.3,
     scenes: ['picnic', 'yoga-park'], host: 'Noor',
   },
@@ -445,8 +445,8 @@ const SAMPLES: Sample[] = [
   {
     id: 'run-club',
     title: 'Morning run club · easy 5K',
-    description: 'Conversational pace along the water, coffee afterwards. Nobody gets left behind — we loop back for the last runner.',
-    category: 'sports', vibe: 'active', tags: ['outdoor', 'beginner-friendly', 'alcohol-free'], price: 0, capacity: 30,
+    description: 'Conversational pace along the water, coffee afterwards. Nobody gets left behind — we loop back for the last runner. Dogs on a lead are welcome to run along.',
+    category: 'sports', vibe: 'active', tags: ['outdoor', 'beginner-friendly', 'alcohol-free', 'pet-friendly'], price: 0, capacity: 30,
     when: { day: 1, hour: 7, minute: 30 }, hours: 1, fill: 0.35,
     scenes: ['run-club'], host: 'Aiko',
   },

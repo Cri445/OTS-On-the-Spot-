@@ -14,6 +14,11 @@
  * on the OpenStreetMap map. Where a pin had to sit on one particular lawn,
  * court or stretch of bank inside a larger place, it was set by hand on that
  * map. Every place is within PLACES_REACH_KM of its city's centre.
+ *
+ * The homes and the courtyard party hide their exact spot, and the map then
+ * shows their pin up to 350 m off in any direction. So each of them sits
+ * where everything within that distance is streets and houses, clear of
+ * rivers, the lake and railway yards, and other places keep 600 m away.
  */
 
 /** One name for each sample activity, the same in every city. */
@@ -74,7 +79,7 @@ export const DEMO_PLACES: Partial<Record<string, Record<SampleId, SamplePlace>>>
     'jam-session': { lat: 40.74967, lng: -73.9953, address: 'Corner of West 30th Street and 8th Avenue' },
     'pub-quiz': { lat: 40.74506, lng: -73.97862, address: 'Corner of 3rd Avenue and East 33rd Street' },
     yoga: { lat: 40.72649, lng: -73.98168, address: 'Under the elms, Tompkins Square Park' },
-    kayak: { lat: 40.75258, lng: -74.00937, address: 'Boathouse dock at Pier 66, Hudson River Park' },
+    kayak: { lat: 40.75258, lng: -74.00937, address: 'Pier 66 at West 26th Street, Hudson River Park' },
     'street-food': { lat: 40.71563, lng: -73.99849, address: 'Corner of Mott Street and Bayard Street, Chinatown' },
     cinema: { lat: 40.75375, lng: -73.98354, address: 'On the lawn, Bryant Park' },
   },
@@ -91,13 +96,13 @@ export const DEMO_PLACES: Partial<Record<string, Record<SampleId, SamplePlace>>>
     'run-club': { lat: 47.38094, lng: 8.53968, address: 'Platzspitz, by the music pavilion' },
     'language-cafe': { lat: 47.37956, lng: 8.51597, address: 'Bullingerplatz' },
     'pasta-dinner': { lat: 47.38465, lng: 8.54804, address: 'Flat by Rigiplatz' },
-    techno: { lat: 47.38785, lng: 8.49743, address: 'Courtyard off Flurstrasse, Altstetten' },
+    techno: { lat: 47.38443, lng: 8.4948, address: 'Courtyard off Flurstrasse, Altstetten' },
     bouldering: { lat: 47.39228, lng: 8.50892, address: 'Förrlibuckstrasse, Zürich-West' },
     'life-drawing': { lat: 47.37643, lng: 8.53239, address: 'Kasernenareal, by the big lawn' },
     'jam-session': { lat: 47.39329, lng: 8.52901, address: 'Röschibachplatz, Wipkingen' },
     'pub-quiz': { lat: 47.37116, lng: 8.52815, address: 'Hallwylplatz' },
     yoga: { lat: 47.39814, lng: 8.54345, address: 'Meadow by the pond, Irchelpark' },
-    kayak: { lat: 47.3612, lng: 8.5368, address: 'Lake shore by Hafen Enge, Mythenquai' },
+    kayak: { lat: 47.36103, lng: 8.53676, address: 'Lake shore by Hafen Enge, Mythenquai' },
     'street-food': { lat: 47.37607, lng: 8.52694, address: 'Helvetiaplatz' },
     cinema: { lat: 47.3657, lng: 8.54634, address: 'Sechseläutenplatz' },
   },
@@ -114,12 +119,12 @@ export const DEMO_PLACES: Partial<Record<string, Record<SampleId, SamplePlace>>>
     'run-club': { lat: 52.51344, lng: 13.41157, address: 'Märkisches Ufer, by the Inselbrücke' },
     'language-cafe': { lat: 52.52837, lng: 13.39782, address: 'Koppenplatz' },
     'pasta-dinner': { lat: 52.53377, lng: 13.42739, address: 'Flat on Marienburger Straße, Prenzlauer Berg' },
-    techno: { lat: 52.51205, lng: 13.43336, address: 'Courtyard off Koppenstraße, Friedrichshain' },
+    techno: { lat: 52.51501, lng: 13.43576, address: 'Courtyard off Koppenstraße, Friedrichshain' },
     bouldering: { lat: 52.50216, lng: 13.40784, address: 'Ritterstraße, Kreuzberg' },
     'life-drawing': { lat: 52.5039, lng: 13.4255, address: 'Mariannenplatz' },
     'jam-session': { lat: 52.50734, lng: 13.41835, address: 'Michaelkirchplatz, Luisenstadt' },
     'pub-quiz': { lat: 52.52304, lng: 13.40221, address: 'Hackescher Markt' },
-    yoga: { lat: 52.53237, lng: 13.40128, address: 'On the slope, Volkspark am Weinberg' },
+    yoga: { lat: 52.53218, lng: 13.40096, address: 'On the slope, Volkspark am Weinberg' },
     kayak: { lat: 52.4955, lng: 13.40875, address: 'South bank of the Urbanhafen, Landwehr Canal' },
     'street-food': { lat: 52.53605, lng: 13.41704, address: 'Kollwitzplatz' },
     cinema: { lat: 52.51655, lng: 13.40762, address: 'Nikolaikirchplatz' },
@@ -134,17 +139,17 @@ export const DEMO_PLACES: Partial<Record<string, Record<SampleId, SamplePlace>>>
     picnic: { lat: 51.53954, lng: -0.16076, address: 'Top of Primrose Hill' },
     football: { lat: 51.52587, lng: -0.09586, address: 'Five-a-side pitches, Norman Street, Finsbury' },
     karaoke: { lat: 51.53949, lng: -0.14407, address: 'Inverness Street, Camden Town' },
-    'run-club': { lat: 51.53524, lng: -0.1254, address: 'Canal steps, Granary Square' },
+    'run-club': { lat: 51.53503, lng: -0.12524, address: 'Canal steps, Granary Square' },
     'language-cafe': { lat: 51.52155, lng: -0.11831, address: "Lamb's Conduit Street, Bloomsbury" },
-    'pasta-dinner': { lat: 51.53999, lng: -0.11576, address: 'Flat on Thornhill Square, Barnsbury' },
-    techno: { lat: 51.54067, lng: -0.13181, address: 'Courtyard off Camley Street' },
+    'pasta-dinner': { lat: 51.53954, lng: -0.11556, address: 'Flat on Thornhill Square, Barnsbury' },
+    techno: { lat: 51.52467, lng: -0.08355, address: 'Courtyard off Leonard Street, Shoreditch' },
     bouldering: { lat: 51.53141, lng: -0.13193, address: 'Chalton Street, Somers Town' },
     'life-drawing': { lat: 51.52301, lng: -0.10511, address: 'Clerkenwell Green' },
     'jam-session': { lat: 51.51525, lng: -0.1295, address: 'Denmark Street, St Giles' },
     'pub-quiz': { lat: 51.52847, lng: -0.11004, address: 'Amwell Street, Clerkenwell' },
-    yoga: { lat: 51.52187, lng: -0.12661, address: 'On the lawn, Russell Square' },
-    kayak: { lat: 51.53177, lng: -0.09776, address: "City Road Basin, Regent's Canal" },
+    yoga: { lat: 51.52185, lng: -0.12635, address: 'On the lawn, Russell Square' },
+    kayak: { lat: 51.5321, lng: -0.0975, address: "City Road Basin, Regent's Canal" },
     'street-food': { lat: 51.52574, lng: -0.10944, address: 'Exmouth Market' },
-    cinema: { lat: 51.52427, lng: -0.13088, address: 'In the garden, Gordon Square, Bloomsbury' },
+    cinema: { lat: 51.5381, lng: -0.12522, address: "On the lawn, Lewis Cubitt Park, King's Cross" },
   },
 };
