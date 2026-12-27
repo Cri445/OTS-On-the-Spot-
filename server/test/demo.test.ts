@@ -345,6 +345,23 @@ scenario('cities: with allCities every demo city gets the full set, each sample 
     }
     assert.ok(closestPair(shown) >= 0.25, `${city.name}: no two pins on the map are closer than 250 m`);
     assert.ok(shown.every((p) => km(p, city) < PLACES_REACH_KM + HIDDEN_SHIFT_KM), `${city.name}: every pin is in the city`);
+
+    // The city tells the map which stretch to show for all of its pins to be on it: wherever a hidden pin was
+    // shifted to, it is inside, and the stretch is no larger than the pins could need.
+    const area = city.area;
+    assert.ok(area, `${city.name}: says which stretch of map holds its samples`);
+    for (const p of shown) {
+      assert.ok(p.lat >= area.south && p.lat <= area.north && p.lng >= area.west && p.lng <= area.east, `${city.name}: the pin of "${p.title}" is inside the stretch of map the city asks for`);
+    }
+    const exact = here.map((r) => ({ lat: r.lat, lng: r.lng }));
+    const edges = { south: Math.min(...exact.map((p) => p.lat)), north: Math.max(...exact.map((p) => p.lat)), west: Math.min(...exact.map((p) => p.lng)), east: Math.max(...exact.map((p) => p.lng)) };
+    const slackKm = Math.max(
+      km({ lat: area.south, lng: city.lng }, { lat: edges.south, lng: city.lng }),
+      km({ lat: area.north, lng: city.lng }, { lat: edges.north, lng: city.lng }),
+      km({ lat: city.lat, lng: area.west }, { lat: city.lat, lng: edges.west }),
+      km({ lat: city.lat, lng: area.east }, { lat: city.lat, lng: edges.east }),
+    );
+    assert.ok(slackKm <= HIDDEN_SHIFT_KM + 0.01, `${city.name}: the stretch is as small as the pins allow (${(slackKm * 1000).toFixed(0)} m to spare at most)`);
   }
   // The same sample under the same title in every city, at a different address each time.
   for (const title of titles) assert.equal(new Set(rows.filter((r) => r.title === title).map((r) => r.address)).size, 4, title);

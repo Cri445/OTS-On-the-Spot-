@@ -5,7 +5,7 @@ import { hashPassword, loadUser, pickAvatarColor, verifyPassword, type UserRow }
 import { getActivityView, insertActivity, recordListingFee } from './activities';
 import { hasLiveTicket, insertTicket, issueTicket, joinSolo } from './booking';
 import { getGroup, joinGroup, payShare } from './groups';
-import { DEMO_PLACES, PLACES_REACH_KM, type SampleId, type SamplePlace } from './demo-places';
+import { DEMO_PLACES, HIDDEN_SAMPLES, PLACES_REACH_KM, type SampleId, type SamplePlace } from './demo-places';
 import { cancelActivity, setCheckedIn } from './hosting';
 import { ageOn } from './identity';
 import { DRAWING_TYPE, imageUrl, saveSeedImage } from './images';
@@ -348,7 +348,6 @@ interface Sample {
   capacity: number;
   security?: Security;
   minAge?: number;
-  hideExact?: boolean;
   featured?: boolean;
   when: When;
   hours: number;
@@ -375,7 +374,7 @@ const SAMPLES: Sample[] = [
     title: 'Rooftop house party — need 15 more!',
     description: 'Half the guest list bailed, the speakers did not. Roof terrace with a view over the city, DJ from 10, first drink is on me. It is my home, so ID-verified guests only — you get the address once you are in.',
     category: 'party', vibe: 'lively', tags: ['drinks', 'dancing', 'big-crowd'], price: 1200, capacity: 40,
-    security: 'verified', minAge: 18, hideExact: true, featured: true, when: { day: 0, hour: 21 }, hours: 5, fill: 0.45,
+    security: 'verified', minAge: 18, featured: true, when: { day: 0, hour: 21 }, hours: 5, fill: 0.45,
     scenes: ['rooftop-party', 'techno-courtyard'], host: 'Nico', personaHost: { arrived: 2 },
   },
   {
@@ -463,7 +462,7 @@ const SAMPLES: Sample[] = [
     title: 'Pasta-making dinner at mine',
     description: 'We roll, cut and eat fresh tagliatelle together in my kitchen. Wine and aprons provided. It is a small table in my own home, so verified guests only — and it fills fast.',
     category: 'food', vibe: 'calm', tags: ['indoor', 'food-included', 'small-group'], price: 1800, capacity: 6,
-    security: 'verified', hideExact: true, when: { day: 2, hour: 19 }, hours: 3, fill: 0.5,
+    security: 'verified', when: { day: 2, hour: 19 }, hours: 3, fill: 0.5,
     scenes: ['pasta-dinner'], host: 'Priya',
   },
   {
@@ -471,7 +470,7 @@ const SAMPLES: Sample[] = [
     title: 'Open-air techno in the courtyard',
     description: 'Three DJs, one courtyard, sound until late. There is a bar, so it is 21 and up, and everyone is on the door list by name — the way in is shared with guests only.',
     category: 'party', vibe: 'lively', tags: ['outdoor', 'dancing', 'big-crowd', 'live-music', 'lgbtq-friendly'], price: 1500, capacity: 60,
-    security: 'verified', minAge: 21, hideExact: true, featured: true, when: { day: 2, hour: 22 }, hours: 6, fill: 0.3,
+    security: 'verified', minAge: 21, featured: true, when: { day: 2, hour: 22 }, hours: 6, fill: 0.3,
     scenes: ['techno-courtyard', 'rooftop-party'], host: 'Luca',
   },
   {
@@ -721,7 +720,7 @@ function plantSamples(ctx: Ctx, lat: number, lng: number, tzOffsetMinutes: numbe
           lat: spotLat,
           lng: spotLng,
           address,
-          hideExact: s.hideExact ?? false,
+          hideExact: HIDDEN_SAMPLES.includes(s.id),
           startsAt: iso(start),
           endsAt: iso(new Date(start.getTime() + s.hours * 3_600_000)),
           capacity: s.capacity,

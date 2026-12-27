@@ -21,6 +21,8 @@
  * rivers, the lake and railway yards, and other places keep 600 m away.
  */
 
+import type { MapArea } from '../shared/types';
+
 /** One name for each sample activity, the same in every city. */
 export const SAMPLE_IDS = [
   'house-party',
@@ -57,6 +59,12 @@ export interface SamplePlace {
 
 /** No place of a city is further from its centre than this, so a map of that circle shows all of them. */
 export const PLACES_REACH_KM = 3.5;
+
+/** The samples that keep their exact spot for their guests: the two homes and the courtyard party. */
+export const HIDDEN_SAMPLES: readonly SampleId[] = ['house-party', 'pasta-dinner', 'techno'];
+
+/** The map shows the pin of a hidden address up to this far from where it really is (see `fuzz` in activities.ts). */
+export const HIDDEN_PIN_REACH_KM = 0.35;
 
 /** The places of each demo city, by the city's id in the configuration. */
 export const DEMO_PLACES: Partial<Record<string, Record<SampleId, SamplePlace>>> = {
@@ -153,3 +161,28 @@ export const DEMO_PLACES: Partial<Record<string, Record<SampleId, SamplePlace>>>
     cinema: { lat: 51.5381, lng: -0.12522, address: "On the lawn, Lewis Cubitt Park, King's Cross" },
   },
 };
+
+/**
+ * The stretch of map that holds every pin of a demo city, wherever the pins of its hidden addresses
+ * end up. A map that shows this stretch shows all of the city's samples.
+ */
+export function areaOfPlaces(cityId: string): MapArea | undefined {
+  const places = DEMO_PLACES[cityId];
+  if (!places) return undefined;
+  let south = Infinity;
+  let west = Infinity;
+  let north = -Infinity;
+  let east = -Infinity;
+  for (const id of SAMPLE_IDS) {
+    const { lat, lng } = places[id];
+    const reach = HIDDEN_SAMPLES.includes(id) ? HIDDEN_PIN_REACH_KM : 0;
+    const dLat = reach / 111.32;
+    const dLng = reach / (111.32 * Math.cos((lat * Math.PI) / 180));
+    south = Math.min(south, lat - dLat);
+    north = Math.max(north, lat + dLat);
+    west = Math.min(west, lng - dLng);
+    east = Math.max(east, lng + dLng);
+  }
+  const round = (n: number): number => Math.round(n * 1e5) / 1e5;
+  return { south: round(south), west: round(west), north: round(north), east: round(east) };
+}

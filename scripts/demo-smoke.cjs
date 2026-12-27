@@ -546,12 +546,25 @@ function mapView(scope) {
   });
 }
 
-/** How much of the middle of the map (a square of 320 pixels) is in one of the given colours, from 0 to 1. */
-function shareOfColours(scope, colours) {
-  return scope.evaluate((wanted) => {
+/**
+ * How much of a square of 320 pixels is in one of the given colours, from 0 to 1: the square in the middle of the
+ * map, or the one around a place on Earth given as [latitude, longitude], wherever on the map that place is.
+ */
+function shareOfColours(scope, colours, place = null) {
+  return scope.evaluate(({ wanted, place }) => {
     const map = document.querySelector('.map-canvas');
     const view = map.getBoundingClientRect();
-    const middle = { left: view.left + view.width / 2 - 160, top: view.top + view.height / 2 - 160, right: view.left + view.width / 2 + 160, bottom: view.top + view.height / 2 + 160 };
+    let x = view.left + view.width / 2;
+    let y = view.top + view.height / 2;
+    if (place) {
+      // A place is as far from the middle of the map as it is from the middle of the view on the map of the whole world.
+      const found = /translate3d\(([-+\d.e]+)px, ([-+\d.e]+)px, 0(?:px)?\) scale\(([-+\d.e]+)\)/.exec(map.querySelector('.leaflet-proxy')?.style.transform ?? '');
+      if (!found) return 0;
+      const world = 512 * Number(found[3]);
+      x += ((place[1] + 180) / 360) * world - Number(found[1]);
+      y += ((1 - Math.asinh(Math.tan((place[0] * Math.PI) / 180)) / Math.PI) / 2) * world - Number(found[2]);
+    }
+    const middle = { left: x - 160, top: y - 160, right: x + 160, bottom: y + 160 };
     let all = 0;
     let matching = 0;
     for (const tile of map.querySelectorAll('canvas.leaflet-tile')) {
@@ -571,7 +584,7 @@ function shareOfColours(scope, colours) {
       }
     }
     return all ? matching / all : 0;
-  }, colours);
+  }, { wanted: colours, place });
 }
 
 /**
@@ -672,15 +685,57 @@ async function offlineMapVisit(browser) {
     }
   });
 
+  /**
+   * Jumps to a demo city and waits for the map to come to rest there. A jump shows the city whole, with all of its
+   * sample activities: from the zoom at which streets are read best (14), or one step further out where the
+   * window is too small for that. So the view ends near the centre, not on it.
+   */
+  const jumpTo = async (city) => {
+    await jump.selectOption(city.id);
+    let view = null;
+    let before = null;
+    let rested = false;
+    const there = (v) => v && v.drawn && [13, 14].some((zoom) => Math.abs(v.zoom - zoom) < 0.01) && Math.abs(v.lat - city.lat) < 0.03 && Math.abs(v.lng - city.lng) < 0.05;
+    for (const until = Date.now() + 15_000; Date.now() < until && !rested; await sleep(150)) {
+      view = await mapView(page);
+      // At rest: complete, and where it was a moment ago.
+      rested = Boolean(there(view) && before && view.lat === before.lat && view.lng === before.lng && view.zoom === before.zoom);
+      before = view;
+    }
+    check(rested, `the map never came to rest on ${city.name}: ${JSON.stringify(view)}`);
+    return view;
+  };
+  /** Presses the zoom buttons until the map is at a zoom, and waits for it to be drawn there. */
+  const zoomTo = async (zoom, city) => {
+    let view = await mapView(page);
+    const done = () => view && view.drawn && Math.abs(view.zoom - zoom) < 0.01;
+    for (const until = Date.now() + 15_000; Date.now() < until && !done(); await sleep(150)) {
+      if (view && Math.abs(view.zoom - Math.round(view.zoom)) < 0.01 && Math.round(view.zoom) !== zoom) {
+        await page.locator(view.zoom < zoom ? '.leaflet-control-zoom-in' : '.leaflet-control-zoom-out').click();
+        await sleep(400);
+      }
+      view = await mapView(page);
+    }
+    check(done(), `the map of ${city.name} never came to rest at zoom ${zoom}: ${JSON.stringify(view)}`);
+  };
+
+  await step('offline map: a jump to a demo city shows the city, from close enough to read its streets', page, async () => {
+    for (const city of cities) {
+      const view = await jumpTo(city);
+      // Every sample place is within 3.5 km of the centre, so the middle of them all is closer to it than that.
+      const km = Math.hypot((view.lat - city.lat) * 111.32, (view.lng - city.lng) * 111.32 * Math.cos((city.lat * Math.PI) / 180));
+      check(km <= 2.5, `the jump to ${city.name} ended ${km.toFixed(1)} km from its centre`);
+      const share = await shareOfColours(page, STREET_COLOURS, [city.lat, city.lng]);
+      check(share >= STREET_SHARE / 2, `expected streets on the map the jump to ${city.name} ends on, but only ${(share * 100).toFixed(1)}% around its centre has their colour`);
+    }
+    await longestBusy();
+  });
+
   await step('offline map: every demo city has its real streets at the centre', page, async () => {
     for (const city of cities) {
-      await jump.selectOption(city.id);
-      // The flight has ended when the view is on the city, and the map is complete when its last tile has been drawn.
-      let view = null;
-      const arrived = () => view && view.drawn && Math.abs(view.zoom - 14) < 0.01 && Math.abs(view.lat - city.lat) < 0.002 && Math.abs(view.lng - city.lng) < 0.002;
-      for (const until = Date.now() + 15_000; Date.now() < until && !arrived(); await sleep(100)) view = await mapView(page);
-      check(arrived(), `the map never came to rest on ${city.name}: ${JSON.stringify(view)}`);
-      const share = await shareOfColours(page, STREET_COLOURS);
+      await jumpTo(city);
+      await zoomTo(14, city);
+      const share = await shareOfColours(page, STREET_COLOURS, [city.lat, city.lng]);
       check(share >= STREET_SHARE, `expected streets in the centre of ${city.name}, but only ${(share * 100).toFixed(1)}% of it has their colour`);
     }
     await longestBusy();
@@ -690,13 +745,10 @@ async function offlineMapVisit(browser) {
     for (const city of cities) {
       const known = KNOWN_PLACES[city.id];
       check(known, `this check knows no places to look at around ${city.name}: add some to KNOWN_PLACES`);
-      await jump.selectOption(city.id);
-      // One step further out than the jump ends, so that the river or the lake is in the picture; the streets are still drawn there.
-      let view = null;
-      const settledAt = (zoom) => view && view.drawn && Math.abs(view.zoom - zoom) < 0.01 && Math.abs(view.lat - city.lat) < 0.002 && Math.abs(view.lng - city.lng) < 0.002;
-      for (const until = Date.now() + 15_000; Date.now() < until && !settledAt(14); await sleep(100)) view = await mapView(page);
-      check(settledAt(14), `the map never came to rest on ${city.name}: ${JSON.stringify(view)}`);
-      await page.locator('.leaflet-control-zoom-out').click();
+      // From one step further out than streets are read best, so that the river or the lake is in the picture; the streets are still drawn there.
+      let view = await jumpTo(city);
+      await zoomTo(13, city);
+      const settledAt = (zoom) => view && view.drawn && Math.abs(view.zoom - zoom) < 0.01;
       // The view is there at once, its tiles a moment later: wait until every place to look at has been drawn.
       let water = [];
       let land = [];
@@ -767,11 +819,11 @@ async function offlineMapVisit(browser) {
       await waitForMap(app);
       await app.locator('.map-canvas .leaflet-control-attribution', { hasText: 'Offline map' }).first().waitFor();
       const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
-      // The opening view is the centre of the first demo city: its streets have to turn up without one request for map data.
+      // The opening view is the first demo city: the streets of its centre have to turn up without one request for map data.
       let share = 0;
       for (const until = Date.now() + 15_000; Date.now() < until && share < STREET_SHARE; await sleep(100)) {
         const view = await mapView(frame);
-        share = view && view.drawn ? await shareOfColours(frame, STREET_COLOURS) : 0;
+        share = view && view.drawn ? await shareOfColours(frame, STREET_COLOURS, [cities[0].lat, cities[0].lng]) : 0;
       }
       check(share >= STREET_SHARE, `expected streets on the opening view of the one-file demo, but only ${(share * 100).toFixed(1)}% of it has their colour`);
       const fetched = asked.filter((url) => url !== singleFileUrl && !/^(data|blob|about):/.test(url) && !OUTSIDE_WORLD.test(new URL(url).hostname));

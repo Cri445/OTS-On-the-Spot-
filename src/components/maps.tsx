@@ -1,7 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, type Ref } from 'react';
 import L from 'leaflet';
 import { categoryGlyphMarkup } from './glyphs';
-import type { ActivitySummary } from '../../shared/types';
+import type { ActivitySummary, MapArea } from '../../shared/types';
 import { useApp } from '../app-context';
 import { phaseOf, type LatLng } from '../lib/format';
 import { offlineLayer } from '../lib/offline-map';
@@ -21,8 +21,35 @@ export interface Bounds {
 
 export interface ExploreMapHandle {
   flyTo(pos: LatLng, zoom?: number): void;
+  /** Go to a stretch of map: as close as still shows all of it, but never so far out that the streets are lost. */
+  showArea(area: MapArea): void;
   fit(points: LatLng[]): void;
   center(): LatLng;
+}
+
+/** How much of the map's top and bottom something else lies over, in pixels. */
+export interface Covered {
+  top: number;
+  bottom: number;
+}
+
+/** Streets can be read from this zoom on, on real tiles and on the map the app carries with it. */
+const STREETS_FROM = 13;
+/** The closest a whole city is shown. */
+const CITY_ZOOM = 14;
+/** Room for a price pin around the point it stands on: it rises above that point and reaches out to both sides. */
+const PIN_ROOM = { above: 46, below: 10, side: 40 };
+
+/** The view that shows a stretch of map in the part of the map nothing lies over. */
+function viewOfArea(m: L.Map, area: MapArea, covered: Covered = { top: 0, bottom: 0 }): { center: L.LatLng; zoom: number } {
+  const box = L.latLngBounds([area.south, area.west], [area.north, area.east]);
+  const top = covered.top + PIN_ROOM.above;
+  const bottom = covered.bottom + PIN_ROOM.below;
+  const fits = m.getBoundsZoom(box, false, L.point(2 * PIN_ROOM.side, top + bottom));
+  const zoom = Math.min(CITY_ZOOM, Math.max(STREETS_FROM, fits));
+  // The middle of the stretch goes to the middle of the free part of the map, which is not the middle of the map itself.
+  const middle = m.project(box.getCenter(), zoom).subtract([0, (top - bottom) / 2]);
+  return { center: m.unproject(middle, zoom), zoom };
 }
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -95,6 +122,10 @@ interface ExploreMapProps {
   selectedId: number | null;
   hoverId: number | null;
   initialView: MapView;
+  /** Open on this stretch of map instead: as close as shows all of it. */
+  initialArea?: MapArea;
+  /** How much of the map something else lies over at this moment (the floating filters on a phone). */
+  covered?: () => Covered;
   userPos: LatLng | null;
   now: number;
   onSelect: (id: number | null) => void;
@@ -103,18 +134,22 @@ interface ExploreMapProps {
 }
 
 /** The main map: one price pin per activity, coloured by vibe. */
-export function ExploreMap({ activities, selectedId, hoverId, initialView, userPos, now, onSelect, onViewChange, ref }: ExploreMapProps) {
+export function ExploreMap({ activities, selectedId, hoverId, initialView, initialArea, covered, userPos, now, onSelect, onViewChange, ref }: ExploreMapProps) {
   const { config, money } = useApp();
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
   const pins = useRef(new Map<number, { marker: L.Marker; html: string }>());
   const me = useRef<L.CircleMarker | null>(null);
-  const handlers = useRef({ onSelect, onViewChange });
-  handlers.current = { onSelect, onViewChange };
+  const handlers = useRef({ onSelect, onViewChange, covered });
+  handlers.current = { onSelect, onViewChange, covered };
 
   useEffect(() => {
     const m = baseMap(el.current!, initialView, config.tileUrl, config.tileAttribution);
     map.current = m;
+    if (initialArea) {
+      const first = viewOfArea(m, initialArea, handlers.current.covered?.());
+      m.setView(first.center, first.zoom, { animate: false });
+    }
     const report = () => {
       const c = m.getCenter();
       const b = m.getBounds();
@@ -139,6 +174,12 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, userP
     ref,
     () => ({
       flyTo: (pos, zoom) => map.current?.flyTo([pos.lat, pos.lng], zoom ?? Math.max(map.current.getZoom(), 14), { duration: 0.8 }),
+      showArea: (area) => {
+        const m = map.current;
+        if (!m) return;
+        const to = viewOfArea(m, area, handlers.current.covered?.());
+        m.flyTo(to.center, to.zoom, { duration: 0.8 });
+      },
       fit: (points) => {
         if (points.length && map.current) map.current.fitBounds(L.latLngBounds(points.map((p) => [p.lat, p.lng] as [number, number])), { padding: [60, 60], maxZoom: 15 });
       },

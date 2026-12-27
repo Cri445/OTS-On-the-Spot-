@@ -30,17 +30,18 @@ import { gunzip, LAYER, readOfflineFileInSteps, TUNNEL, type OfflineLayer, type 
 
 /** Every colour of the offline map, in one place. */
 export const OFFLINE_MAP_COLOURS = {
-  land: '#F3F6FB',
+  land: '#EEF2F9',
   water: '#C4E1FF',
-  green: '#DDEFE4',
+  green: '#D6ECDF',
   /** Hospitals, schools, industry and railway land: a touch darker than plain land. */
-  builtUp: '#EDF1F8',
+  builtUp: '#E6EBF5',
   minorStreet: '#FFFFFF',
   minorStreetEdge: '#DCE3EF',
   mainStreet: '#FFFFFF',
   mainStreetEdge: '#C8D3E6',
-  motorway: '#D6E5FF',
-  motorwayEdge: '#A8C3F4',
+  /** Motorways are violet rather than blue, so that from far out they cannot be taken for rivers. */
+  motorway: '#E2DCFB',
+  motorwayEdge: '#B3A7EA',
   railway: '#B7C1D6',
   border: '#B9C6DD',
   streetName: '#44537A',
