@@ -20,7 +20,7 @@
  * Needs Playwright (npm install --no-save playwright). Screenshots of a
  * failure go to SMOKE_SHOTS, or the system's temp folder. To run only some of
  * the visits, name them in SMOKE_ONLY (see the list at the end of this file),
- * for example SMOKE_ONLY=sketch,memory. Exits with 1 when anything fails or
+ * for example SMOKE_ONLY=offline,memory. Exits with 1 when anything fails or
  * the browser console shows an error.
  */
 
@@ -92,9 +92,11 @@ function watch(page, { tilesUnreachable = false } = {}) {
 /**
  * A browser window with the outside world stubbed: map tiles and address
  * search are the demo's only network calls. With `tilesUnreachable` the tile
- * server cannot be reached at all, so the demo falls back to its sketch map.
+ * server cannot be reached at all, so the demo falls back to its offline map.
+ * With `firstTileFails` it fails once, for the first tile asked for, and
+ * answers the others a moment later: the failure is in before any tile is.
  */
-async function openWindow(browser, { tilesUnreachable = false } = {}) {
+async function openWindow(browser, { tilesUnreachable = false, firstTileFails = false } = {}) {
   visitBroken = false;
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   context.setDefaultTimeout(15_000);
@@ -106,11 +108,15 @@ async function openWindow(browser, { tilesUnreachable = false } = {}) {
       /* sandboxed frames have no storage */
     }
   });
-  await context.route(/\/\/tile\.openstreetmap\.org\//, (route) =>
-    tilesUnreachable ? route.abort() : route.fulfill({ status: 200, contentType: 'image/svg+xml', body: BLANK_TILE }),
-  );
+  let tilesAsked = 0;
+  await context.route(/\/\/tile\.openstreetmap\.org\//, async (route) => {
+    const nth = ++tilesAsked;
+    if (tilesUnreachable || (firstTileFails && nth === 1)) return route.abort();
+    if (firstTileFails) await sleep(300);
+    return route.fulfill({ status: 200, contentType: 'image/svg+xml', body: BLANK_TILE });
+  });
   await context.route(/\/\/nominatim\.openstreetmap\.org\//, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));
-  const page = watch(await context.newPage(), { tilesUnreachable });
+  const page = watch(await context.newPage(), { tilesUnreachable: tilesUnreachable || firstTileFails });
   return { context, page };
 }
 
@@ -462,40 +468,267 @@ async function fullVisit(browser) {
 }
 
 /**
- * No map tiles at all, as when the page is opened offline: the demo draws its
- * own sketch map. Looking around on it must never freeze the page.
+ * A tile server that answers, but not every time. One tile that fails is no
+ * reason to give up on the real map: the offline map is for when the tile
+ * server cannot be reached at all.
  */
-async function sketchMapVisit(browser) {
-  console.log('Without a tile server: the sketch map');
-  const { context, page } = await openWindow(browser, { tilesUnreachable: true });
+async function tileHiccupVisit(browser) {
+  console.log('With a tile server that fails once: the real map stays');
+  const { context, page } = await openWindow(browser, { firstTileFails: true });
 
-  await step('sketch map: it takes over when tiles cannot load', page, async () => {
+  await step('real map: one tile that fails does not bring the offline map', page, async () => {
     await page.goto(baseUrl);
     await waitForMap(page);
-    await page.locator('.leaflet-control-attribution', { hasText: 'Sketch map' }).waitFor();
+    const map = page.locator('.map-canvas').first();
+    // Every tile but the first has arrived when this many pictures are in the map.
+    await map.locator('img.leaflet-tile-loaded').nth(5).waitFor();
+    await sleep(500);
+    check((await map.locator('canvas.leaflet-tile').count()) === 0, 'the offline map took over although the tile server answers');
+    const credit = (await map.locator('.leaflet-control-attribution').innerText()).replace(/\s+/g, ' ').trim();
+    check(/OpenStreetMap/.test(credit) && !/Offline map/.test(credit), `the credit line should be the tile server's, it reads "${credit}"`);
   });
 
-  await step('sketch map: jumping between the demo cities keeps the page answering', page, async () => {
-    const jump = page.getByLabel('Jump to a demo city');
-    const cities = await jump.locator('option:not([disabled])').evaluateAll((options) => options.map((option) => option.value));
-    check(cities.length >= 2, 'expected several demo cities to jump between');
+  await context.close();
+}
+
+/** The demo cities as the server lists them: the offline map has to have the streets of each. */
+function demoCities() {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'server', 'config.ts'), 'utf8');
+  const listed = /const DEMO_CITIES[^=]*=\s*\[([\s\S]*?)\];/.exec(source);
+  const cities = [...(listed ? listed[1] : '').matchAll(/\{\s*id:\s*'([^']+)',\s*name:\s*'([^']+)',\s*lat:\s*(-?[\d.]+),\s*lng:\s*(-?[\d.]+)\s*\}/g)];
+  return cities.map(([, id, name, lat, lng]) => ({ id, name, lat: Number(lat), lng: Number(lng) }));
+}
+
+/** The colours the offline map draws its streets in: their surface and their two edges (OFFLINE_MAP_COLOURS in src/lib/offline-map.ts). */
+const STREET_COLOURS = [0xffffff, 0xdce3ef, 0xc8d3e6];
+/** The least share of the middle of the view that streets take up in the centre of a city, at the zoom a jump ends on. Open sea or bare land has none. */
+const STREET_SHARE = 0.04;
+/** The colour of water on the offline map (OFFLINE_MAP_COLOURS.water). */
+const WATER_COLOUR = 0xc4e1ff;
+/**
+ * Places around each demo city whose kind nobody argues about, as [latitude, longitude], read off the real
+ * map: open water, and dry land. A map that is shifted by a few streets, turned or mirrored shows land where
+ * one of these says water, or the other way round.
+ */
+const KNOWN_PLACES = {
+  // The mouth of the Hudson off Battery Park City and the East River off Stuyvesant Cove; the Empire State Building and Hoboken.
+  'new-york': { water: [[40.706, -74.028], [40.73, -73.968]], land: [[40.748, -73.986], [40.745, -74.03]] },
+  // The lake between Enge and Seefeld; Aussersihl and the slope of the Uetliberg.
+  zurich: { water: [[47.36, 8.542]], land: [[47.378, 8.53], [47.36, 8.502]] },
+  // The Spree between Oberbaumbrücke and Elsenbrücke; Alexanderplatz and Schöneberg.
+  berlin: { water: [[52.4978, 13.456]], land: [[52.5219, 13.4132], [52.5005, 13.362]] },
+  // The Thames between Hungerford Bridge and Waterloo Bridge; Clerkenwell and St James's.
+  london: { water: [[51.5074, -0.1187]], land: [[51.52, -0.105], [51.508, -0.132]] },
+};
+/** The longest single stretch of work the offline map may keep the page busy with. Well below this it feels smooth; a frozen page is far above it. */
+const BUSY_MS = 250;
+
+/**
+ * Where the map in the page is looking: Leaflet writes the centre and the zoom
+ * of the view onto a hidden element once a move has ended (to six digits, which
+ * is some tens of metres). Also says whether every tile of the map has been drawn.
+ */
+function mapView(scope) {
+  return scope.evaluate(() => {
+    const map = document.querySelector('.map-canvas');
+    const proxy = map?.querySelector('.leaflet-proxy');
+    const found = /translate3d\(([-+\d.e]+)px, ([-+\d.e]+)px, 0(?:px)?\) scale\(([-+\d.e]+)\)/.exec(proxy?.style.transform ?? '');
+    if (!found) return null;
+    const zoom = Math.log2(Number(found[3])) + 1;
+    const world = 256 * 2 ** zoom;
+    const tiles = [...map.querySelectorAll('canvas.leaflet-tile')];
+    return {
+      zoom,
+      lng: (Number(found[1]) / world) * 360 - 180,
+      lat: (Math.atan(Math.sinh(Math.PI * (1 - (2 * Number(found[2])) / world))) * 180) / Math.PI,
+      drawn: tiles.length > 0 && tiles.every((tile) => tile.classList.contains('leaflet-tile-loaded')),
+    };
+  });
+}
+
+/** How much of the middle of the map (a square of 320 pixels) is in one of the given colours, from 0 to 1. */
+function shareOfColours(scope, colours) {
+  return scope.evaluate((wanted) => {
+    const map = document.querySelector('.map-canvas');
+    const view = map.getBoundingClientRect();
+    const middle = { left: view.left + view.width / 2 - 160, top: view.top + view.height / 2 - 160, right: view.left + view.width / 2 + 160, bottom: view.top + view.height / 2 + 160 };
+    let all = 0;
+    let matching = 0;
+    for (const tile of map.querySelectorAll('canvas.leaflet-tile')) {
+      const box = tile.getBoundingClientRect();
+      // Tiles of the zoom before linger for a moment, stretched; only the ones at their own size count.
+      if (Math.abs(box.width - 256) > 1) continue;
+      const left = Math.max(box.left, middle.left);
+      const top = Math.max(box.top, middle.top);
+      const right = Math.min(box.right, middle.right);
+      const bottom = Math.min(box.bottom, middle.bottom);
+      if (right - left < 1 || bottom - top < 1) continue;
+      const scale = tile.width / box.width;
+      const pixels = tile.getContext('2d').getImageData(Math.round((left - box.left) * scale), Math.round((top - box.top) * scale), Math.round((right - left) * scale), Math.round((bottom - top) * scale)).data;
+      for (let i = 0; i < pixels.length; i += 4) {
+        all++;
+        if (wanted.includes((pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2])) matching++;
+      }
+    }
+    return all ? matching / all : 0;
+  }, colours);
+}
+
+/**
+ * For each of some places on Earth, as [latitude, longitude]: how much of a small square around it (15 pixels
+ * across) the map draws in one colour, from 0 to 1. Null for a place whose tile has not been drawn yet.
+ */
+function shareOfColourAround(scope, colour, places) {
+  return scope.evaluate(
+    ({ wanted, spots }) => {
+      const map = document.querySelector('.map-canvas');
+      const found = /translate3d\(([-+\d.e]+)px, ([-+\d.e]+)px, 0(?:px)?\) scale\(([-+\d.e]+)\)/.exec(map.querySelector('.leaflet-proxy')?.style.transform ?? '');
+      if (!found) return spots.map(() => null);
+      const world = 512 * Number(found[3]);
+      const view = map.getBoundingClientRect();
+      // Tiles of the zoom before linger for a moment, stretched; only finished ones at their own size count.
+      const tiles = [...map.querySelectorAll('canvas.leaflet-tile-loaded')].map((tile) => ({ tile, box: tile.getBoundingClientRect() })).filter(({ box }) => Math.abs(box.width - 256) <= 1);
+      return spots.map(([lat, lng]) => {
+        // A place is as far from the middle of the map as it is from the middle of the view on the map of the whole world.
+        const x = view.left + view.width / 2 + ((lng + 180) / 360) * world - Number(found[1]);
+        const y = view.top + view.height / 2 + ((1 - Math.asinh(Math.tan((lat * Math.PI) / 180)) / Math.PI) / 2) * world - Number(found[2]);
+        let all = 0;
+        let matching = 0;
+        for (const { tile, box } of tiles) {
+          const left = Math.max(box.left, x - 7.5);
+          const top = Math.max(box.top, y - 7.5);
+          const right = Math.min(box.right, x + 7.5);
+          const bottom = Math.min(box.bottom, y + 7.5);
+          if (right - left < 1 || bottom - top < 1) continue;
+          const scale = tile.width / box.width;
+          const pixels = tile.getContext('2d').getImageData(Math.round((left - box.left) * scale), Math.round((top - box.top) * scale), Math.round((right - left) * scale), Math.round((bottom - top) * scale)).data;
+          for (let i = 0; i < pixels.length; i += 4) {
+            all++;
+            if (((pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2]) === wanted) matching++;
+          }
+        }
+        return all ? matching / all : null;
+      });
+    },
+    { wanted: colour, spots: places },
+  );
+}
+
+/**
+ * No map tiles at all, as when the page is opened offline: the demo draws its
+ * own map, from real map data it carries with it. That map has to say where
+ * its data comes from, show the streets of every demo city, and never freeze
+ * the page, however far the view jumps or zooms.
+ */
+async function offlineMapVisit(browser) {
+  console.log('Without a tile server: the offline map');
+  const { context, page } = await openWindow(browser, { tilesUnreachable: true });
+  // Every stretch of work that kept the page busy for longer than a blink is written down, to be looked at after each step.
+  await context.addInitScript(() => {
+    window.busyStretches = [];
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) window.busyStretches.push(Math.round(entry.duration));
+    }).observe({ entryTypes: ['longtask'] });
+  });
+  const longestBusy = () =>
+    page.evaluate(() => {
+      const longest = Math.max(0, ...window.busyStretches);
+      window.busyStretches = [];
+      return longest;
+    });
+  const cities = demoCities();
+  const jump = page.getByLabel('Jump to a demo city');
+  const credit = page.locator('.map-canvas .leaflet-control-attribution').first();
+
+  await step('offline map: it takes over when tiles cannot load, and says where its data comes from', page, async () => {
+    await page.goto(baseUrl);
+    await waitForMap(page);
+    await credit.filter({ hasText: 'Offline map' }).waitFor();
+    check(cities.length >= 2, 'expected several demo cities in server/config.ts');
+    const names = cities.map((city) => city.name);
+    const wanted = `Offline map: street detail for ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} | \u00a9 OpenStreetMap contributors, Protomaps`;
+    const shown = (await credit.innerText()).replace(/\s+/g, ' ').trim();
+    check(shown === wanted, `the credit line should read "${wanted}", it reads "${shown}"`);
+    const link = credit.getByRole('link', { name: 'OpenStreetMap contributors' });
+    check((await link.getAttribute('href')) === 'https://www.openstreetmap.org/copyright', 'the credit for OpenStreetMap should link to its copyright page');
+    // The map this one replaced was made up, and said so. Nothing of that may be left: not on the page, not in its scripts.
+    const everything = await page.evaluate(async () => {
+      const scripts = await Promise.all([...document.scripts].filter((script) => script.src).map((script) => fetch(script.src).then((res) => res.text())));
+      return [document.documentElement.outerHTML, document.body.innerText, ...scripts].join('\n');
+    });
+    check(!/sketch map|not real streets/i.test(everything), 'the page still speaks of a sketch map');
+    // Starting the demo is heavy work of its own; from here on it is the map that is being watched.
+    await longestBusy();
+  });
+
+  await step('offline map: jumping between the demo cities keeps the page answering', page, async () => {
+    const offered = await jump.locator('option:not([disabled])').evaluateAll((options) => options.map((option) => option.value));
+    check(offered.length >= 2, 'expected several demo cities to jump between');
     // Round the world and back home, so every leg is flown, the long ones included.
-    for (const city of [...cities, cities[0]]) {
+    for (const city of [...offered, offered[0]]) {
       await staysResponsive(page, `jumping to ${city}`, () => jump.selectOption(city), 2500);
+      const busy = await longestBusy();
+      check(busy <= BUSY_MS, `the page was busy for ${busy} ms in one go while jumping to ${city}`);
     }
   });
 
-  await step('sketch map: zooming all the way out keeps the page answering', page, async () => {
+  await step('offline map: every demo city has its real streets at the centre', page, async () => {
+    for (const city of cities) {
+      await jump.selectOption(city.id);
+      // The flight has ended when the view is on the city, and the map is complete when its last tile has been drawn.
+      let view = null;
+      const arrived = () => view && view.drawn && Math.abs(view.zoom - 14) < 0.01 && Math.abs(view.lat - city.lat) < 0.002 && Math.abs(view.lng - city.lng) < 0.002;
+      for (const until = Date.now() + 15_000; Date.now() < until && !arrived(); await sleep(100)) view = await mapView(page);
+      check(arrived(), `the map never came to rest on ${city.name}: ${JSON.stringify(view)}`);
+      const share = await shareOfColours(page, STREET_COLOURS);
+      check(share >= STREET_SHARE, `expected streets in the centre of ${city.name}, but only ${(share * 100).toFixed(1)}% of it has their colour`);
+    }
+    await longestBusy();
+  });
+
+  await step('offline map: around every demo city the water is where it really is', page, async () => {
+    for (const city of cities) {
+      const known = KNOWN_PLACES[city.id];
+      check(known, `this check knows no places to look at around ${city.name}: add some to KNOWN_PLACES`);
+      await jump.selectOption(city.id);
+      // One step further out than the jump ends, so that the river or the lake is in the picture; the streets are still drawn there.
+      let view = null;
+      const settledAt = (zoom) => view && view.drawn && Math.abs(view.zoom - zoom) < 0.01 && Math.abs(view.lat - city.lat) < 0.002 && Math.abs(view.lng - city.lng) < 0.002;
+      for (const until = Date.now() + 15_000; Date.now() < until && !settledAt(14); await sleep(100)) view = await mapView(page);
+      check(settledAt(14), `the map never came to rest on ${city.name}: ${JSON.stringify(view)}`);
+      await page.locator('.leaflet-control-zoom-out').click();
+      // The view is there at once, its tiles a moment later: wait until every place to look at has been drawn.
+      let water = [];
+      let land = [];
+      const allDrawn = () => settledAt(13) && water.length > 0 && [...water, ...land].every((share) => share !== null);
+      for (const until = Date.now() + 15_000; Date.now() < until && !allDrawn(); await sleep(100)) {
+        view = await mapView(page);
+        water = await shareOfColourAround(page, WATER_COLOUR, known.water);
+        land = await shareOfColourAround(page, WATER_COLOUR, known.land);
+      }
+      check(settledAt(13), `the map of ${city.name} never came to rest one zoom further out: ${JSON.stringify(view)}`);
+      known.water.forEach((place, n) => check(water[n] !== null && water[n] >= 0.6, `expected water at ${place.join(', ')} near ${city.name}, the map has ${water[n] === null ? 'nothing drawn' : `${(water[n] * 100).toFixed(0)}% water`} there`));
+      known.land.forEach((place, n) => check(land[n] !== null && land[n] <= 0.1, `expected dry land at ${place.join(', ')} near ${city.name}, the map has ${land[n] === null ? 'nothing drawn' : `${(land[n] * 100).toFixed(0)}% water`} there`));
+    }
+    await longestBusy();
+  });
+
+  await step('offline map: zooming all the way out keeps the page answering', page, async () => {
     const zoomOut = page.locator('.leaflet-control-zoom-out');
     let clicks = 0;
     while (!(await zoomOut.evaluate((button) => button.classList.contains('leaflet-disabled')))) {
       check(++clicks <= 25, 'the zoom-out button never ran out');
       await staysResponsive(page, `zooming out ${clicks} times`, () => zoomOut.click(), 700);
+      const busy = await longestBusy();
+      check(busy <= BUSY_MS, `the page was busy for ${busy} ms in one go while zooming out ${clicks} times`);
     }
     check(clicks >= 8, `expected to zoom out at least 8 times from the opening view, managed ${clicks}`);
+    // From this far away there is no street to be seen anywhere: the same count that found them in the cities finds none.
+    const share = await shareOfColours(page, STREET_COLOURS);
+    check(share < STREET_SHARE / 4, `expected no streets on the map of the whole world, but ${(share * 100).toFixed(1)}% of it has their colour`);
   });
 
-  await step('sketch map: "Take me there" brings the pins back', page, async () => {
+  await step('offline map: "Take me there" brings the pins back', page, async () => {
     // Drag the map sideways until no pin is left in view; the list then offers the way back.
     const box = await page.locator('.map-canvas').first().boundingBox();
     const takeMeThere = page.getByRole('button', { name: 'Take me there' });
@@ -508,7 +741,43 @@ async function sketchMapVisit(browser) {
     }
     await staysResponsive(page, 'pressing "Take me there"', () => takeMeThere.click(), 2500);
     await page.locator('.acard').first().waitFor();
+    await longestBusy();
   });
+
+  await step('offline map: zooming all the way in keeps the page answering', page, async () => {
+    const zoomIn = page.locator('.leaflet-control-zoom-in');
+    let clicks = 0;
+    while (!(await zoomIn.evaluate((button) => button.classList.contains('leaflet-disabled')))) {
+      check(++clicks <= 25, 'the zoom-in button never ran out');
+      await staysResponsive(page, `zooming in ${clicks} times`, () => zoomIn.click(), 500);
+      const busy = await longestBusy();
+      check(busy <= BUSY_MS, `the page was busy for ${busy} ms in one go while zooming in ${clicks} times`);
+    }
+    const view = await mapView(page);
+    check(view && view.zoom >= 18, `expected to get as close as zoom 18, got to ${view && view.zoom}`);
+  });
+
+  if (singleFileUrl) {
+    await step('offline map: the one-file demo has the map inside it, also in a sandboxed frame', page, async () => {
+      const asked = [];
+      page.on('request', (request) => asked.push(request.url()));
+      // No allow-same-origin, as on the hosts that show the file in a frame: nothing can be fetched or stored in there.
+      await page.setContent(`<body style="margin:0"><iframe sandbox="allow-scripts" src="${singleFileUrl}" style="border:0;width:100vw;height:100vh"></iframe>`);
+      const app = page.frameLocator('iframe');
+      await waitForMap(app);
+      await app.locator('.map-canvas .leaflet-control-attribution', { hasText: 'Offline map' }).first().waitFor();
+      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+      // The opening view is the centre of the first demo city: its streets have to turn up without one request for map data.
+      let share = 0;
+      for (const until = Date.now() + 15_000; Date.now() < until && share < STREET_SHARE; await sleep(100)) {
+        const view = await mapView(frame);
+        share = view && view.drawn ? await shareOfColours(frame, STREET_COLOURS) : 0;
+      }
+      check(share >= STREET_SHARE, `expected streets on the opening view of the one-file demo, but only ${(share * 100).toFixed(1)}% of it has their colour`);
+      const fetched = asked.filter((url) => url !== singleFileUrl && !/^(data|blob|about):/.test(url) && !OUTSIDE_WORLD.test(new URL(url).hostname));
+      check(fetched.length === 0, `the one-file demo should need nothing but itself, it asked for ${fetched.join(', ')}`);
+    });
+  }
 
   await context.close();
 }
@@ -849,7 +1118,8 @@ async function memoryVisit(browser, frameUrl) {
 /** Every visit, by the name SMOKE_ONLY knows it under. Each starts with a browser window of its own. */
 const VISITS = {
   full: fullVisit,
-  sketch: sketchMapVisit,
+  offline: offlineMapVisit,
+  'tile-hiccup': tileHiccupVisit,
   'two-tabs': twoTabsVisit,
   'slow-storage': slowStorageVisit,
   'cannot-start': async (browser) => {
