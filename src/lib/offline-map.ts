@@ -721,8 +721,10 @@ function pointStyles(level: number, z: number): PointStyle[] {
       { id: LAYER.city, style: { size: 17, weight: 700, colour: c.cityName }, space: 10 },
       { id: LAYER.town, rank: 0, style: { size: 14, weight: 600, colour: c.cityName }, space: 10 },
       { id: LAYER.town, rank: 1, style: { size: 12.5, weight: 600, colour: c.districtName }, space: 10 },
-      { id: LAYER.district, style: { size: 12, weight: 600, colour: c.districtName }, from: 12, space: 12 },
+      // Rank 0 are the large districts everybody knows (Kreuzberg, Brooklyn); the quarters inside them get the room that is left.
+      { id: LAYER.district, rank: 0, style: { size: 12.5, weight: 600, colour: c.districtName }, from: 12, space: 12 },
       { id: LAYER.waterName, style: { size: 12, weight: 500, italic: true, colour: c.waterName } },
+      { id: LAYER.district, rank: 1, style: { size: 12, weight: 500, colour: c.districtName }, from: 12, space: 14 },
       { id: LAYER.town, rank: 2, style: { size: 12, weight: 500, colour: c.districtName }, from: 12, space: 10 },
       { id: LAYER.parkName, style: { size: 11.5, weight: 500, colour: c.parkName }, from: 12, space: 8 },
     ];

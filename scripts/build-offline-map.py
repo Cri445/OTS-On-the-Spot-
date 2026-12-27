@@ -24,7 +24,7 @@ How to run it (needs Python 3.10 or newer and a network connection):
   /tmp/offline-map-venv/bin/python scripts/build-offline-map.py --cache /tmp/offline-map-cache
 
 Every tile that was fetched is kept in the cache folder, so a second run asks
-the server for nothing. About 1,200 small requests are made on the first run,
+the server for nothing. About 1,300 small requests are made on the first run,
 one at a time, which takes some ten minutes. Commit the files it writes:
 building the app needs no network.
 
@@ -72,6 +72,8 @@ LARGE_GREEN_KINDS = {'park', 'wood', 'forest', 'cemetery', 'golf_course', 'recre
 TINT_KINDS = {'industrial', 'railway', 'hospital', 'school', 'university', 'college', 'aerodrome', 'military'}
 PARK_NAME_KINDS = {'park', 'garden', 'forest', 'cemetery', 'nature_reserve', 'zoo', 'golf_course', 'wood', 'national_park', 'recreation_ground'}
 SIDE_TRACKS = {'siding', 'yard', 'spur', 'crossover'}
+# What the archive calls the large districts of a city in its "kind_detail"; its "quarter" is a part of one of them.
+LARGE_DISTRICTS = {'suburb', 'borough'}
 
 """
 The levels of detail kept around every demo city, from the coarsest to the
@@ -87,6 +89,7 @@ finest. In the files they are numbered 1, 2 and 3; 0 is the whole Earth.
   roads       which roads are kept, by their kind in the archive, and what each is drawn as
   named       whether streets keep their names
   place_zoom  names of places, parks and waters are kept if the archive shows them by this zoom
+  district_zoom  if given, the large districts of the city are read from this zoom of the archive (see city_patch)
 """
 LEVELS = [
     {
@@ -108,6 +111,7 @@ LEVELS = [
         'roads': {'motorway': MOTORWAY, 'trunk': MAIN, 'primary': MAIN, 'secondary': STREET, 'rail': RAIL},
         'named': False,
         'place_zoom': 12,
+        'district_zoom': 12,
     },
     {
         'name': 'streets', 'tile_zoom': 14, 'half_km': (4.5, 4.5), 'unit_bits': 25,
@@ -529,7 +533,19 @@ def city_patch(archive, level_number, level, lat, lng):
             patch.add_line(line_class, name, coords)
 
     seen = set()
-    for properties, point in found['places']:
+    if level.get('district_zoom'):
+        # The tiles this level is read from do not have the large districts yet: the archive brings them in one zoom
+        # later. Without them the wider area of Berlin would name its quarters but not Kreuzberg or Neukölln. Here
+        # they are shown as early as the other names of this level.
+        closer = 2 ** (level['district_zoom'] - zoom)
+        found_closer = gather(archive, level['district_zoom'], west * closer, north * closer, east * closer, south * closer, ['places'])
+        for properties, point in found_closer['places']:
+            name = properties.get('name')
+            if name and properties.get('kind_detail') in LARGE_DISTRICTS and (name, 'district') not in seen:
+                seen.add((name, 'district'))
+                patch.add_point(DISTRICT, name, point.x / closer, point.y / closer, min(properties.get('min_zoom', 99), level['place_zoom']), 0)
+    # The large districts take their turn first, so that one of them keeps its name where a quarter inside it is called the same.
+    for properties, point in sorted(found['places'], key=lambda place: place[0].get('kind_detail') not in LARGE_DISTRICTS):
         name, kind, detail = properties.get('name'), properties.get('kind'), properties.get('kind_detail')
         min_zoom = properties.get('min_zoom', 99)
         if not name or min_zoom > level['place_zoom'] or (name, kind) in seen:
@@ -540,8 +556,13 @@ def city_patch(archive, level_number, level, lat, lng):
             if detail not in ranks:
                 continue
             layer, rank = (CITY, min_zoom) if detail == 'city' and min_zoom <= 6 else (TOWN, ranks[detail])
-        elif kind == 'macrohood' or detail in ('suburb', 'borough', 'quarter'):
-            layer, rank = DISTRICT, 0 if kind == 'macrohood' else 1
+        elif kind == 'macrohood' or detail in LARGE_DISTRICTS or detail == 'quarter':
+            # The districts everybody knows (Kreuzberg, Islington, Manhattan) come before the quarters inside them,
+            # although the archive shows the quarters from further away.
+            if (name, 'district') in seen:
+                continue
+            seen.add((name, 'district'))
+            layer, rank = DISTRICT, 0 if detail in LARGE_DISTRICTS else 1
         elif kind == 'neighbourhood':
             layer, rank = NEIGHBOURHOOD, 0
         else:

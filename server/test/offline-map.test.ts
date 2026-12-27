@@ -95,13 +95,24 @@ test('offline map: the world has its land, borders, countries and the demo citie
   }
 });
 
-/** Streets that really run past the centre of each demo city, and something else every visitor would look for. */
-const KNOWN: Record<string, { streets: string[]; water: string; park: string }> = {
-  'new-york': { streets: ['Broadway', 'Union Square West', 'East 15th Street'], water: 'Hudson River', park: 'Washington Square Park' },
-  zurich: { streets: ['Geroldstrasse', 'Viaduktstrasse', 'Hardstrasse'], water: 'Limmat', park: 'Bäckeranlage' },
-  berlin: { streets: ['Karl-Liebknecht-Straße', 'Spandauer Straße', 'Rosenstraße'], water: 'Spree', park: 'Großer Tiergarten' },
-  london: { streets: ['Euston Road', 'Pancras Road', "Gray's Inn Road"], water: "Regent's Canal", park: "The Regent's Park" },
+/**
+ * Streets that really run past the centre of each demo city, and something else every visitor would look for.
+ * `districts` are the parts of town everybody knows: the first of each pair lies inside the box with the streets,
+ * the second further out, where only the map of the wider area reaches.
+ */
+const KNOWN: Record<string, { streets: string[]; water: string; park: string; districts: [string, string] }> = {
+  'new-york': { streets: ['Broadway', 'Union Square West', 'East 15th Street'], water: 'Hudson River', park: 'Washington Square Park', districts: ['Manhattan', 'Brooklyn'] },
+  zurich: { streets: ['Geroldstrasse', 'Viaduktstrasse', 'Hardstrasse'], water: 'Limmat', park: 'Bäckeranlage', districts: ['Wipkingen', 'Wollishofen'] },
+  berlin: { streets: ['Karl-Liebknecht-Straße', 'Spandauer Straße', 'Rosenstraße'], water: 'Spree', park: 'Großer Tiergarten', districts: ['Kreuzberg', 'Charlottenburg'] },
+  london: { streets: ['Euston Road', 'Pancras Road', "Gray's Inn Road"], water: "Regent's Canal", park: "The Regent's Park", districts: ['Islington', 'Brixton'] },
 };
+
+/** The rank a named point of a layer has, or undefined if the layer has no such name. Rank 0 gets its place on the map first. */
+function rankOf(patch: OfflinePatch, id: number, name: string): number | undefined {
+  const layer = patch.layers.get(id);
+  const i = layer ? Array.from(layer.name).findIndex((n) => patch.names[n - 1] === name) : -1;
+  return i < 0 ? undefined : layer!.rank[i];
+}
 
 for (const city of cities) {
   test(`offline map: ${city.name} has its region, its area and its real streets`, () => {
@@ -139,5 +150,13 @@ for (const city of cities) {
     }
     assert.ok(near.has(known.water), `${known.water} should be named`);
     assert.ok([...pointNames(streets, LAYER.parkName), ...pointNames(area, LAYER.parkName)].includes(known.park), `${known.park} should be named`);
+
+    // The large districts are named on both maps, and before the quarters inside them.
+    const [inside, furtherOut] = known.districts;
+    assert.equal(rankOf(streets, LAYER.district, inside), 0, `${inside} should be among the first districts named between the streets`);
+    assert.equal(rankOf(area, LAYER.district, inside), 0, `${inside} should be among the first districts named in the wider area`);
+    assert.equal(rankOf(area, LAYER.district, furtherOut), 0, `${furtherOut} should be among the first districts named in the wider area`);
+    const districts = pointNames(streets, LAYER.district);
+    assert.equal(new Set(districts).size, districts.length, 'no district is named twice');
   });
 }
