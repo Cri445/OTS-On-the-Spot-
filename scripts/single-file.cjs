@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /*
  * Packs a built static demo into ONE self-contained HTML file: styles, fonts,
- * scripts and icon all inside it. That file can be e-mailed, uploaded to any
- * host, or opened straight from disk with a double-click.
+ * scripts, icon and the data of the offline map all inside it. That file can
+ * be e-mailed, uploaded to any host, or opened straight from disk with a
+ * double-click.
  *
  *   node scripts/single-file.cjs dist-demo dist-file/OTS.html
  *

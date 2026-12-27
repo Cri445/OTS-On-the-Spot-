@@ -323,6 +323,14 @@ function clipRing(count: number, west: number, north: number, east: number, sout
   return count;
 }
 
+/**
+ * A corner closer than this to the one drawn before it, in canvas pixels, is
+ * left out: nobody can see it, and from far away that is most of the corners
+ * of a coastline. Drawing them all the same made a tile of the whole world
+ * take many times longer than any other.
+ */
+const TOO_CLOSE = 0.5;
+
 /** Fill every polygon of a layer that reaches into the tile. */
 function fillLayer(ctx: CanvasRenderingContext2D, patch: OfflinePatch, id: number, at: Placing, colour: string): void {
   const layer = patch.layers.get(id);
@@ -332,6 +340,8 @@ function fillLayer(ctx: CanvasRenderingContext2D, patch: OfflinePatch, id: numbe
   const found = near(layer, patch, at.west, at.north, at.east, at.south);
   // Far enough outside the tile that a clipped edge never shows, close enough for the canvas to stay exact.
   const reach = at.size * 4;
+  let px = 0;
+  let py = 0;
   ctx.beginPath();
   for (let h = 0; h < found; h++) {
     const i = hits[h];
@@ -344,16 +354,25 @@ function fillLayer(ctx: CanvasRenderingContext2D, patch: OfflinePatch, id: numbe
       const from = layer.start[part];
       const to = layer.start[part + 1];
       if (!far) {
-        ctx.moveTo(xy[from * 2] * scale + offsetX, xy[from * 2 + 1] * scale + offsetY);
-        for (let p = from + 1; p < to; p++) ctx.lineTo(xy[p * 2] * scale + offsetX, xy[p * 2 + 1] * scale + offsetY);
+        ctx.moveTo((px = xy[from * 2] * scale + offsetX), (py = xy[from * 2 + 1] * scale + offsetY));
+        for (let p = from + 1; p < to; p++) {
+          const qx = xy[p * 2] * scale + offsetX;
+          const qy = xy[p * 2 + 1] * scale + offsetY;
+          if (p < to - 1 && Math.abs(qx - px) < TOO_CLOSE && Math.abs(qy - py) < TOO_CLOSE) continue;
+          ctx.lineTo((px = qx), (py = qy));
+        }
         ctx.closePath();
         continue;
       }
-      let count = to - from;
-      if (clipA.length < count * 2) clipA = new Float64Array(count * 2);
-      for (let p = 0; p < count; p++) {
-        clipA[p * 2] = xy[(from + p) * 2] * scale + offsetX;
-        clipA[p * 2 + 1] = xy[(from + p) * 2 + 1] * scale + offsetY;
+      if (clipA.length < (to - from) * 2) clipA = new Float64Array((to - from) * 2);
+      let count = 0;
+      for (let p = from; p < to; p++) {
+        const qx = xy[p * 2] * scale + offsetX;
+        const qy = xy[p * 2 + 1] * scale + offsetY;
+        if (p > from && p < to - 1 && Math.abs(qx - px) < TOO_CLOSE && Math.abs(qy - py) < TOO_CLOSE) continue;
+        clipA[count * 2] = px = qx;
+        clipA[count * 2 + 1] = py = qy;
+        count++;
       }
       count = clipRing(count, -reach, -reach, at.size + reach, at.size + reach);
       if (count < 3) continue;
@@ -389,6 +408,7 @@ function linePath(patch: OfflinePatch, id: number, at: Placing): Path2D | null {
     for (let p = from + 1; p < to; p++) {
       const qx = xy[p * 2] * scale + offsetX;
       const qy = xy[p * 2 + 1] * scale + offsetY;
+      if (p < to - 1 && Math.abs(qx - px) < TOO_CLOSE && Math.abs(qy - py) < TOO_CLOSE) continue;
       const qOut = qx < low || qx > high || qy < low || qy > high;
       if (!pOut && !qOut) {
         if (!drawing) path.moveTo(px, py);
@@ -764,13 +784,18 @@ function* placeNames(patch: OfflinePatch, z: number, own: Box | null, hidden: Re
     for (const i of order) {
       if (layer.zoom[i] > z - later || !layer.name[i] || (rank !== undefined && layer.rank[i] !== rank)) continue;
       const p = layer.start[layer.first[i]];
-      const px = (patch.x0 + xy[p * 2]) * perUnit;
+      let px = (patch.x0 + xy[p * 2]) * perUnit;
       const py = (patch.y0 + xy[p * 2 + 1]) * perUnit;
       if (covered(px, py)) continue;
       if (++since % 12 === 0) yield;
       const text = patch.names[layer.name[i] - 1];
       const halfWide = widthOf(text, style) / 2;
       const halfTall = style.size * 0.62;
+      if (patch.level === 0 && (px < halfWide + 2 || px > worldPixels - halfWide - 2)) {
+        // The map starts again at its edge, and a name running over it would be cut in two. A sea has no exact spot and moves in; any other name is left out.
+        if (id !== LAYER.seaName) continue;
+        px = Math.min(Math.max(px, halfWide + 2), worldPixels - halfWide - 2);
+      }
       const box = [px - halfWide - space, py - halfTall - space / 2, px + halfWide + space, py + halfTall + space / 2];
       if (!room.free(box)) continue;
       room.take(box);
@@ -1022,43 +1047,45 @@ const pumpSoon = (): void => {
   else setTimeout(pump, 0);
 };
 
-/** Draw waiting tiles until the time is up, then let the page do something else and carry on after. */
+/**
+ * Draw the next waiting tile, then let the page do something else and carry on
+ * after. One tile a turn and no more: the canvas does most of its work when the
+ * script has finished, where no clock in here can see it, so a turn that
+ * handed it several tiles kept the page busy for the sum of them.
+ */
 function pump(): void {
   pumping = false;
   const until = performance.now() + PORTION_MS;
-  while (waiting.length) {
-    // The tiles of the zoom now on screen come first; what a flight passed through on the way can wait.
-    let next = -1;
-    for (let i = 0; i < waiting.length; i++) {
-      const job = waiting[i];
-      if (job.files.some((file) => file.state === 'loading' || file.state === 'new')) continue;
-      if (next < 0) next = i;
-      if (job.z === job.layer.currentZoom()) {
-        next = i;
-        break;
+  // The tiles of the zoom now on screen come first; what a flight passed through on the way can wait.
+  let next = -1;
+  for (let i = 0; i < waiting.length; i++) {
+    const job = waiting[i];
+    if (job.files.some((file) => file.state === 'loading' || file.state === 'new')) continue;
+    if (next < 0) next = i;
+    if (job.z === job.layer.currentZoom()) {
+      next = i;
+      break;
+    }
+  }
+  // Nothing can be drawn before its data has arrived; `onData` starts this again when it has.
+  if (next < 0) return;
+  const job = waiting[next];
+  try {
+    job.recipe ??= recipeFor(job.z, job.x, job.y);
+    // The names of this zoom are worked out once, the first time a tile needs them, a few at a time.
+    for (const plan of job.recipe.names) {
+      while (plan.work) {
+        if (plan.work.next().done) plan.work = null;
+        else if (performance.now() >= until) return pumpSoon();
       }
     }
-    // Nothing can be drawn before its data has arrived; `onData` starts this again when it has.
-    if (next < 0) return;
-    const job = waiting[next];
-    try {
-      job.recipe ??= recipeFor(job.z, job.x, job.y);
-      // The names of this zoom are worked out once, the first time a tile needs them, a few at a time.
-      for (const plan of job.recipe.names) {
-        while (plan.work) {
-          if (plan.work.next().done) plan.work = null;
-          else if (performance.now() >= until) return pumpSoon();
-        }
-      }
-      waiting.splice(next, 1);
-      drawTile(job.canvas, job.z, job.x, job.y, job.ratio, job.recipe);
-      job.done(undefined, job.canvas);
-    } catch (err) {
-      // One tile that cannot be drawn must not hold up the others.
-      if (waiting[next] === job) waiting.splice(next, 1);
-      job.done(err instanceof Error ? err : new Error(String(err)), job.canvas);
-    }
-    if (performance.now() >= until) break;
+    waiting.splice(next, 1);
+    drawTile(job.canvas, job.z, job.x, job.y, job.ratio, job.recipe);
+    job.done(undefined, job.canvas);
+  } catch (err) {
+    // One tile that cannot be drawn must not hold up the others.
+    if (waiting[next] === job) waiting.splice(next, 1);
+    job.done(err instanceof Error ? err : new Error(String(err)), job.canvas);
   }
   if (waiting.length) pumpSoon();
 }
