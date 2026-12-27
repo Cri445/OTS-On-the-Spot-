@@ -83,6 +83,8 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
 
 - The logo is drawn in code (`src/components/Logo.tsx`): an **O** with a trapezoid slice out of the bottom, a **T** and an **S** each with a piece sliced off and nudged outwards.
 - On the first visit of a session the O arrives in five pieces from random spots across the screen and locks together. The demo guide can replay it.
+- The colours are one fade, from baby blue into the darkest navy. Every page lies on its dark end, a galaxy of deep blues, with light cards floating on it.
+- Over every fade, the logo included, lies a faint sheet of triangles whose three corners meet in the middle, so that each reads as a low pyramid. `scripts/build-facets.cjs` draws it.
 
 ## The demo guide
 
@@ -201,6 +203,7 @@ src/       React web app (Vite)
   lib/            formatting, the offline map and its data, small helpers
 demo/      The browser-only demo: runs server/ inside the page on an in-browser database
 scripts/   demo-smoke.cjs (drives the demo in a real browser), smoke.cjs (serves the built demo and runs the browser checks),
-           serve-static.cjs, screenshots.cjs, single-file.cjs, build-offline-map.py (rebuilds the data of the offline map)
+           serve-static.cjs, screenshots.cjs, single-file.cjs, build-offline-map.py (rebuilds the data of the offline map),
+           build-facets.cjs (draws the faint pyramids that lie over the brand's fades)
 docs/      README pictures
 ```

@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useState, type CSSProperties } from 'react';
+import { FACETS } from '../lib/facets-tile';
 
 /*
  * The OTS logo, drawn rather than typed.
@@ -63,34 +64,65 @@ function Fade({ id, kind }: { id: string; kind: keyof typeof FADES }) {
   );
 }
 
-/** A name for a fade that no other logo on the page shares, and the paint that uses it (with a plain blue should it ever not resolve). */
-function useFade(): { id: string; paint: CSSProperties } {
-  const id = `ots-fade-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
-  return { id, paint: { fill: `url(#${id}) #9bd7ff` } };
+/*
+ * The faint field of pyramids that lies over every fade of the brand (see
+ * scripts/build-facets.cjs) lies over the mark too, cut to its shape. Like the
+ * fade it is measured in the mark's own box, so pieces drawn apart still share
+ * one field. One triangle is about as wide as the ring is thick, which makes
+ * the ring look cut like a stone rather than printed with a pattern.
+ */
+const FACET_SCALE = 0.42;
+// On the mark's light blue only the shaded faces show, so they are drawn a little stronger than on a dark fade.
+const FACET_STRENGTH = 1.35;
+
+function Pyramids({ id }: { id: string }) {
+  return (
+    <pattern id={id} patternUnits="userSpaceOnUse" width={FACETS.width} height={FACETS.height} patternTransform={`scale(${FACET_SCALE})`}>
+      {FACETS.faces.map((face, i) => (
+        <path key={i} d={face.d} fill={face.fill === '#b9e2ff' ? '#ffffff' : face.fill} fillOpacity={Math.min(1, face.opacity * FACET_STRENGTH)} />
+      ))}
+      <path d={FACETS.ridges.d} fill="none" stroke="#ffffff" strokeOpacity={FACETS.ridges.opacity * 3} strokeWidth={FACETS.ridges.width} />
+    </pattern>
+  );
+}
+
+/**
+ * Names for a fade and a pyramid field that no other logo on the page shares, and the two paints that use them
+ * (the fade with a plain blue should it ever not resolve; the pyramids simply stay away then).
+ */
+function useFade(): { id: string; paint: CSSProperties; facetsId: string; facets: CSSProperties } {
+  const key = useId().replace(/[^a-zA-Z0-9]/g, '');
+  const id = `ots-fade-${key}`;
+  const facetsId = `ots-facets-${key}`;
+  return { id, paint: { fill: `url(#${id}) #9bd7ff` }, facetsId, facets: { fill: `url(#${facetsId}) none` } };
 }
 
 /** The round mark on its own. */
 export function LogoMark({ size = 28, className = '' }: { size?: number; className?: string }) {
-  const { id, paint } = useFade();
+  const { id, paint, facetsId, facets } = useFade();
   return (
     <svg className={`logo-mark ${className}`} viewBox="0 0 100 100" width={size} height={size} aria-hidden focusable="false">
       <defs>
         <Fade id={id} kind="sky" />
+        <Pyramids id={facetsId} />
       </defs>
       <path d={O_PATH} style={paint} />
+      <path d={O_PATH} style={facets} />
     </svg>
   );
 }
 
 /** The full "OTS" wordmark. Height is the cap height; the nudged pieces overhang slightly. */
 export function Logo({ height = 26 }: { height?: number }) {
-  const { id, paint } = useFade();
+  const { id, paint, facetsId, facets } = useFade();
   return (
     <svg className="logo" viewBox="-2 -8 280 118" height={(height * 118) / 100} width={(height * 280) / 100} role="img" aria-label="OTS" focusable="false">
       <defs>
         <Fade id={id} kind="sky" />
+        <Pyramids id={facetsId} />
       </defs>
       <path className="logo__o" d={O_PATH} style={paint} />
+      <path d={O_PATH} style={facets} />
       <path className="logo__letter" d={T_PATH} />
       <path className="logo__bit" d={T_BIT} />
       <path className="logo__stroke" d={S_PATH} />
@@ -116,7 +148,7 @@ export function shouldPlayIntro(): boolean {
  */
 export function Intro({ onDone }: { onDone: () => void }) {
   const [phase, setPhase] = useState<'fly' | 'set' | 'leave'>('fly');
-  const { id, paint } = useFade();
+  const { id, paint, facetsId, facets } = useFade();
 
   // Where each piece starts: one per direction so they spread over the whole screen,
   // then shuffled so it is never the same piece in the same corner.
@@ -153,20 +185,23 @@ export function Intro({ onDone }: { onDone: () => void }) {
   return (
     <div className={`opening is-${phase}`} onClick={onDone} aria-hidden>
       <div className="opening__stage">
-        {/* One fade for all five pieces, so that it runs unbroken through the ring once they have met. */}
+        {/* One fade and one field of pyramids for all five pieces, so that both run unbroken through the ring once they have met. */}
         <svg className="opening__paint" width="0" height="0" focusable="false">
           <defs>
             <Fade id={id} kind="ice" />
+            <Pyramids id={facetsId} />
           </defs>
         </svg>
         {pieces.map((p, i) => (
           <svg key={i} className="opening__piece" viewBox="0 0 100 100" style={p.style} focusable="false">
             <path d={p.d} style={paint} />
+            <path d={p.d} style={facets} />
           </svg>
         ))}
         {/* Once the pieces have met, the one-piece mark takes over so no seams show. */}
         <svg className="opening__whole" viewBox="0 0 100 100" focusable="false">
           <path d={O_PATH} style={paint} />
+          <path d={O_PATH} style={facets} />
         </svg>
       </div>
     </div>
