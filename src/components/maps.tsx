@@ -262,7 +262,7 @@ export function PinMap({ pos, approximate, onPick, className }: PinMapProps) {
     layer.current = null;
     if (!pos) return;
     if (approximate) {
-      layer.current = L.circle([pos.lat, pos.lng], { radius: 450, color: '#12131a', weight: 1.5, dashArray: '6 6', fillColor: '#ffd400', fillOpacity: 0.28, interactive: false }).addTo(m);
+      layer.current = L.circle([pos.lat, pos.lng], { radius: 450, color: '#0a1650', weight: 1.5, dashArray: '6 6', fillColor: '#74c2ff', fillOpacity: 0.3, interactive: false }).addTo(m);
     } else {
       const marker = L.marker([pos.lat, pos.lng], { icon: dotIcon, draggable: editable, keyboard: editable });
       const report = () => {

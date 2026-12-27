@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useMemo, useState, type CSSProperties } from 'react';
 
 /*
  * The OTS logo, drawn rather than typed.
@@ -40,20 +40,57 @@ const T_BIT = 'M134 79L156 107H134Z';
 const S_PATH = `M${point(232.5, 30.5, 19.5, -61)}A19.5 19.5 0 1 0 232.5 50A19.5 19.5 0 1 1 ${point(232.5, 69.5, 19.5, 145)}`;
 const S_BIT = ringPiece(232.5, 30.5, 30.5, 8.5, -61, -35);
 
+/*
+ * The brand's fade, for filling the mark: baby blue at the top running into a
+ * deeper blue at the foot. It is measured in the mark's own 100-unit box, not
+ * per shape, so pieces of the ring drawn separately still share one fade.
+ */
+const FADES = {
+  /** On the dark bar and tiles. */
+  sky: ['#e6f5ff', '#9bd7ff', '#4f9bf7'],
+  /** On the opening's blue: nearly white, so the pieces stand out against it. */
+  ice: ['#ffffff', '#e3f3ff', '#a9dcff'],
+} as const;
+
+function Fade({ id, kind }: { id: string; kind: keyof typeof FADES }) {
+  const [top, middle, foot] = FADES[kind];
+  return (
+    <linearGradient id={id} gradientUnits="userSpaceOnUse" x1="22" y1="0" x2="78" y2="100">
+      <stop offset="0" stopColor={top} />
+      <stop offset="0.42" stopColor={middle} />
+      <stop offset="1" stopColor={foot} />
+    </linearGradient>
+  );
+}
+
+/** A name for a fade that no other logo on the page shares, and the paint that uses it (with a plain blue should it ever not resolve). */
+function useFade(): { id: string; paint: CSSProperties } {
+  const id = `ots-fade-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
+  return { id, paint: { fill: `url(#${id}) #9bd7ff` } };
+}
+
 /** The round mark on its own. */
 export function LogoMark({ size = 28, className = '' }: { size?: number; className?: string }) {
+  const { id, paint } = useFade();
   return (
     <svg className={`logo-mark ${className}`} viewBox="0 0 100 100" width={size} height={size} aria-hidden focusable="false">
-      <path d={O_PATH} />
+      <defs>
+        <Fade id={id} kind="sky" />
+      </defs>
+      <path d={O_PATH} style={paint} />
     </svg>
   );
 }
 
 /** The full "OTS" wordmark. Height is the cap height; the nudged pieces overhang slightly. */
 export function Logo({ height = 26 }: { height?: number }) {
+  const { id, paint } = useFade();
   return (
     <svg className="logo" viewBox="-2 -8 280 118" height={(height * 118) / 100} width={(height * 280) / 100} role="img" aria-label="OTS" focusable="false">
-      <path className="logo__o" d={O_PATH} />
+      <defs>
+        <Fade id={id} kind="sky" />
+      </defs>
+      <path className="logo__o" d={O_PATH} style={paint} />
       <path className="logo__letter" d={T_PATH} />
       <path className="logo__bit" d={T_BIT} />
       <path className="logo__stroke" d={S_PATH} />
@@ -79,6 +116,7 @@ export function shouldPlayIntro(): boolean {
  */
 export function Intro({ onDone }: { onDone: () => void }) {
   const [phase, setPhase] = useState<'fly' | 'set' | 'leave'>('fly');
+  const { id, paint } = useFade();
 
   // Where each piece starts: one per direction so they spread over the whole screen,
   // then shuffled so it is never the same piece in the same corner.
@@ -115,14 +153,20 @@ export function Intro({ onDone }: { onDone: () => void }) {
   return (
     <div className={`opening is-${phase}`} onClick={onDone} aria-hidden>
       <div className="opening__stage">
+        {/* One fade for all five pieces, so that it runs unbroken through the ring once they have met. */}
+        <svg className="opening__paint" width="0" height="0" focusable="false">
+          <defs>
+            <Fade id={id} kind="ice" />
+          </defs>
+        </svg>
         {pieces.map((p, i) => (
           <svg key={i} className="opening__piece" viewBox="0 0 100 100" style={p.style} focusable="false">
-            <path d={p.d} />
+            <path d={p.d} style={paint} />
           </svg>
         ))}
         {/* Once the pieces have met, the one-piece mark takes over so no seams show. */}
         <svg className="opening__whole" viewBox="0 0 100 100" focusable="false">
-          <path d={O_PATH} />
+          <path d={O_PATH} style={paint} />
         </svg>
       </div>
     </div>

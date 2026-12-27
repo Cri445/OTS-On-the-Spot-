@@ -252,7 +252,7 @@ async function ensurePersonas(ctx: Ctx): Promise<void> {
         passwordHash: p.email === DEMO_EMAIL ? demoHash : NO_PASSWORD,
         name: p.name,
         bio: p.bio,
-        avatarColor: p.email === DEMO_EMAIL ? '#12131a' : pickAvatarColor(p.avatarSeed),
+        avatarColor: p.email === DEMO_EMAIL ? '#0a1650' : pickAvatarColor(p.avatarSeed),
         avatarSeed: p.avatarSeed,
         identity: p.identity ? { legalName: p.identity.legalName, birthDate: p.identity.birthDate(ctx) } : null,
         sample: false,

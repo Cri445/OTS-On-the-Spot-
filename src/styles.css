@@ -1,18 +1,30 @@
 /* OTS — On the Spot
-   Ink + spotlight yellow for the brand; teal, violet and coral for the three vibes. */
+   Baby blue fading into the darkest navy for the brand; teal, violet and coral for the three vibes. */
 
 :root {
-  --ink: #12131a;
-  --ink-soft: #3b3e4d;
-  --muted: #666a7b;
-  --line: #e7e4dc;
-  --line-strong: #d2cec3;
-  --paper: #f7f5ef;
+  /* The dark end of the brand: text, the top bar, dark buttons. */
+  --ink: #070c2e;
+  --ink-soft: #2c3760;
+  --muted: #5e6a8a;
+  --line: #e0e8f4;
+  --line-strong: #c7d3e7;
+  --paper: #f2f6fc;
   --card: #ffffff;
 
-  --spot: #ffd400;
-  --spot-deep: #eec200;
-  --spot-wash: #fff7cc;
+  /* The light end: baby blue. Dark text goes on it. */
+  --spot: #9bd7ff;
+  --spot-deep: #74c2ff;
+  --spot-wash: #e8f4ff;
+  --sky: #d3edff;
+  --azure: #3f8bf5;
+  --royal: #1c47b3;
+  --navy: #0a1650;
+
+  /* The fade itself, in the three strengths the interface uses. */
+  --grad-brand: linear-gradient(135deg, #bfe6ff 0%, #8bcdff 16%, #4a97f3 40%, #1d49b6 64%, #0a1856 85%, #050a28 100%);
+  --grad-accent: linear-gradient(135deg, #cdecff 0%, #9bd7ff 48%, #72bfff 100%);
+  --grad-action: linear-gradient(135deg, #428ef6 0%, #2055c8 46%, #0b1a5c 100%);
+  --grad-deep: linear-gradient(120deg, #050a28 0%, #0a1650 52%, #153591 100%);
 
   --calm: #0b8f9c;
   --calm-text: #06626b;
@@ -32,9 +44,9 @@
 
   --radius: 24px;
   --radius-sm: 16px;
-  --shadow-sm: 0 1px 2px rgba(18, 19, 26, 0.07);
-  --shadow: 0 1px 2px rgba(18, 19, 26, 0.05), 0 8px 24px rgba(18, 19, 26, 0.08);
-  --shadow-lg: 0 16px 48px rgba(18, 19, 26, 0.22);
+  --shadow-sm: 0 1px 2px rgba(7, 12, 46, 0.07);
+  --shadow: 0 1px 2px rgba(7, 12, 46, 0.05), 0 8px 24px rgba(7, 12, 46, 0.08);
+  --shadow-lg: 0 16px 48px rgba(7, 12, 46, 0.22);
 
   --font-display: 'Bricolage Grotesque Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-body: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
@@ -192,21 +204,23 @@ small {
 }
 
 .btn--primary {
-  background: var(--ink);
+  background: var(--grad-action);
   color: #fff;
+  box-shadow: 0 6px 16px rgba(28, 71, 179, 0.28);
 }
 
 .btn--primary:hover:not(:disabled) {
-  background: #000;
+  filter: brightness(1.12);
 }
 
 .btn--spot {
-  background: var(--spot);
+  background: var(--grad-accent);
   color: var(--ink);
+  box-shadow: 0 6px 16px rgba(63, 139, 245, 0.3);
 }
 
 .btn--spot:hover:not(:disabled) {
-  background: var(--spot-deep);
+  filter: brightness(1.05) saturate(1.15);
 }
 
 .btn--ghost {
@@ -327,10 +341,14 @@ small {
   color: #fff;
 }
 
+/* The O carries the brand's fade (see Logo.tsx); the two cut-off bits are the blue it ends in. */
 .logo__o,
-.logo__bit,
 .logo-mark {
   fill: var(--spot);
+}
+
+.logo__bit {
+  fill: #62adfa;
 }
 
 .logo__letter {
@@ -355,7 +373,8 @@ small {
   width: 64px;
   height: 64px;
   border-radius: 22px;
-  background: var(--ink);
+  background: var(--grad-deep);
+  box-shadow: 0 10px 26px rgba(10, 22, 80, 0.3);
 }
 
 .logo-tile--pulse {
@@ -379,7 +398,8 @@ small {
   display: grid;
   place-items: center;
   overflow: hidden;
-  background: var(--ink);
+  /* The brand in one picture: baby blue along the top edge, fading into the darkest navy. */
+  background: radial-gradient(160% 125% at 50% -22%, #c2e8ff 0%, #8fcfff 14%, #4d99f4 30%, #1f4fc0 46%, #0c1d68 64%, #050a28 90%);
   cursor: pointer;
   transition: opacity 0.35s ease-in;
 }
@@ -393,6 +413,11 @@ small {
   position: relative;
   width: min(44vw, 200px);
   aspect-ratio: 1;
+  filter: drop-shadow(0 0 26px rgba(155, 215, 255, 0.45));
+}
+
+.opening__paint {
+  position: absolute;
 }
 
 .opening.is-set .opening__stage,
@@ -406,7 +431,7 @@ small {
   width: 100%;
   height: 100%;
   overflow: visible;
-  fill: var(--spot);
+  fill: #e3f3ff;
   animation: opening-piece 1.5s both;
   animation-delay: var(--d);
 }
@@ -416,7 +441,7 @@ small {
   inset: 0;
   width: 100%;
   height: 100%;
-  fill: var(--spot);
+  fill: #e3f3ff;
   opacity: 0;
 }
 
@@ -502,7 +527,7 @@ small {
   height: 24px;
   padding: 0 9px;
   border-radius: 999px;
-  background: #efede6;
+  background: #e9eef7;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--ink-soft);
@@ -537,7 +562,7 @@ small {
 }
 
 .tag--featured {
-  background: var(--spot);
+  background: var(--grad-accent);
   color: var(--ink);
 }
 
@@ -569,7 +594,7 @@ small {
   width: 48px;
   height: 48px;
   border-radius: 20px;
-  background: #efede6;
+  background: #e9eef7;
   color: var(--ink-soft);
 }
 
@@ -615,7 +640,7 @@ small {
   flex: 1;
   height: 6px;
   border-radius: 3px;
-  background: #ebe8e0;
+  background: #e2e9f4;
   overflow: hidden;
 }
 
@@ -623,7 +648,7 @@ small {
   display: block;
   height: 100%;
   border-radius: 3px;
-  background: var(--ink);
+  background: var(--grad-action);
 }
 
 .spots__label {
@@ -660,7 +685,7 @@ small {
   width: 64px;
   height: 64px;
   border-radius: 50%;
-  background: #efede6;
+  background: #e9eef7;
   color: var(--ink-soft);
 }
 
@@ -752,24 +777,24 @@ small {
 }
 
 .stat--spot {
-  border-color: var(--spot);
-  background: var(--spot);
+  border-color: transparent;
+  background: var(--grad-accent) border-box;
 }
 
 .stat--spot .stat__label,
 .stat--spot .stat__hint {
-  color: #4a4000;
+  color: #0a1650;
 }
 
 .stat--ink {
-  border-color: var(--ink);
-  background: var(--ink);
+  border-color: transparent;
+  background: var(--grad-deep) border-box;
   color: #fff;
 }
 
 .stat--ink .stat__label,
 .stat--ink .stat__hint {
-  color: #b9bccb;
+  color: #b9c6e6;
 }
 
 /* ---------- Forms ---------- */
@@ -809,7 +834,7 @@ textarea.input {
 }
 
 .input:disabled {
-  background: #f1efe9;
+  background: #edf2fa;
   color: var(--muted);
 }
 
@@ -889,8 +914,8 @@ textarea.input {
 }
 
 .chip.is-on {
-  border-color: var(--ink);
-  background: var(--ink);
+  border-color: transparent;
+  background: var(--grad-deep) border-box;
   color: #fff;
 }
 
@@ -926,7 +951,7 @@ textarea.input {
   display: flex;
   padding: 4px;
   border-radius: 999px;
-  background: #ebe8e0;
+  background: #e2e9f4;
 }
 
 .segmented button {
@@ -965,7 +990,7 @@ textarea.input {
   height: 36px;
   border: 0;
   border-radius: 50%;
-  background: #ebe8e0;
+  background: #e2e9f4;
 }
 
 .stepper button:disabled {
@@ -1028,7 +1053,7 @@ textarea.input {
 }
 
 .switch:checked {
-  background: var(--ink);
+  background: var(--royal);
 }
 
 .switch:checked::after {
@@ -1087,7 +1112,7 @@ textarea.input {
   height: var(--top-h);
   padding: 0 20px;
   border-radius: 0 0 26px 26px;
-  background: var(--ink);
+  background: var(--grad-deep);
   color: #fff;
 }
 
@@ -1102,7 +1127,7 @@ textarea.input {
   padding-left: 10px;
   border-left: 1px solid rgba(255, 255, 255, 0.25);
   font: 500 13px/1.2 var(--font-display);
-  color: #b9bccb;
+  color: #b9c6e6;
 }
 
 .topnav {
@@ -1117,7 +1142,7 @@ textarea.input {
   align-items: center;
   padding: 0 12px;
   font: 600 14.5px/1 var(--font-display);
-  color: #b9bccb;
+  color: #b9c6e6;
   text-decoration: none;
 }
 
@@ -1233,7 +1258,7 @@ textarea.input {
   display: grid;
   place-items: center;
   padding: 16px;
-  background: rgba(18, 19, 26, 0.55);
+  background: rgba(7, 12, 46, 0.55);
   animation: fade 0.15s;
 }
 
@@ -1505,7 +1530,7 @@ textarea.input {
   margin-bottom: 18px;
   padding: 20px;
   border-radius: var(--radius);
-  background: var(--ink);
+  background: var(--grad-deep);
   color: #fff;
 }
 
@@ -1515,7 +1540,7 @@ textarea.input {
 }
 
 .intro p {
-  color: #c9ccd8;
+  color: #c6d0e6;
 }
 
 .listhead {
@@ -1543,7 +1568,7 @@ textarea.input {
 .skeleton {
   height: 132px;
   border-radius: var(--radius);
-  background: linear-gradient(100deg, #eeebe3 40%, #f6f4ee 50%, #eeebe3 60%) 0 0 / 300% 100%;
+  background: linear-gradient(100deg, #e8eef7 40%, #f2f6fc 50%, #e8eef7 60%) 0 0 / 300% 100%;
   animation: shimmer 1.4s linear infinite;
 }
 
@@ -1627,7 +1652,7 @@ textarea.input {
   height: 20px;
   padding: 0 8px;
   border-radius: 999px;
-  background: var(--spot);
+  background: var(--grad-accent);
   font: 700 11px/1 var(--font-display);
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -1650,7 +1675,7 @@ textarea.input {
   position: absolute;
   inset: 0;
   z-index: 0;
-  background: #e9e6dd;
+  background: #e1e8f3;
 }
 
 .map-canvas--inline,
@@ -1749,6 +1774,12 @@ textarea.input {
   display: none;
 }
 
+/* Real map tiles come in the map maker's own strong colours. Toned down, the pins and the brand lead and the streets stay readable.
+   Only picture tiles are toned: the map the app draws itself already has the app's colours. */
+.leaflet-tile-pane .leaflet-layer:has(img.leaflet-tile) {
+  filter: saturate(0.55) contrast(0.96) brightness(1.03);
+}
+
 /* Map pins */
 
 .pin-anchor {
@@ -1767,7 +1798,7 @@ textarea.input {
   border: 2px solid var(--pin, var(--ink));
   border-radius: 999px;
   background: #fff;
-  box-shadow: 0 2px 8px rgba(18, 19, 26, 0.28);
+  box-shadow: 0 2px 8px rgba(7, 12, 46, 0.28);
   font: 700 13px/1 var(--font-display);
   color: var(--ink);
   white-space: nowrap;
@@ -1811,11 +1842,16 @@ textarea.input {
   --pin-ink: var(--active-text);
 }
 
+/* Featured pins wear the brand: the deep end of the fade, with the price in white. */
 .pin.is-featured {
-  background: var(--spot);
+  background: var(--grad-action);
+  color: #fff;
 }
 
-.pin.is-featured .pin__icon,
+.pin.is-featured .pin__icon {
+  color: var(--sky);
+}
+
 .pin.is-full .pin__icon {
   color: inherit;
 }
@@ -1825,7 +1861,7 @@ textarea.input {
 }
 
 .pin.is-full {
-  background: #efede6;
+  background: #e9eef7;
   color: var(--muted);
 }
 
@@ -1861,7 +1897,7 @@ textarea.input {
   border: 5px solid var(--ink);
   border-radius: 50%;
   background: var(--spot);
-  box-shadow: 0 0 0 6px rgba(255, 212, 0, 0.35), 0 3px 10px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 0 0 6px rgba(116, 194, 255, 0.35), 0 3px 10px rgba(0, 0, 0, 0.35);
   transform: translate(-50%, -50%);
 }
 
@@ -1994,7 +2030,7 @@ textarea.input {
   min-height: 132px;
   padding: 18px;
   border-radius: 32px;
-  background: linear-gradient(135deg, #efede6, #e2dfd5);
+  background: linear-gradient(135deg, #e9eef7, #d8e1ef);
 }
 
 .hero--calm {
@@ -2249,7 +2285,7 @@ textarea.input {
   width: 72px;
   height: 72px;
   border-radius: 50%;
-  background: var(--spot);
+  background: var(--grad-accent);
   color: var(--ink);
 }
 
@@ -2259,7 +2295,7 @@ textarea.input {
   gap: 14px;
   padding: 14px 16px;
   border-radius: 20px;
-  background: var(--ink);
+  background: var(--grad-deep);
   color: #fff;
 }
 
@@ -2278,7 +2314,7 @@ textarea.input {
 
 .holdclock span {
   font-size: 13px;
-  color: #c9ccd8;
+  color: #c6d0e6;
 }
 
 .blockers {
@@ -2396,8 +2432,8 @@ textarea.input {
 }
 
 .tile.is-on {
-  border-color: var(--ink);
-  background: var(--ink);
+  border-color: transparent;
+  background: var(--grad-deep) border-box;
   color: #fff;
 }
 
@@ -2425,7 +2461,7 @@ textarea.input {
   height: 40px;
   margin-bottom: 4px;
   border-radius: 14px;
-  background: #efede6;
+  background: #e9eef7;
 }
 
 .vibe--calm .vibe__icon {
@@ -2869,7 +2905,7 @@ textarea.input {
   gap: 6px;
   padding: 16px;
   border-left: 2px dashed var(--ink);
-  background: var(--spot);
+  background: var(--grad-accent);
 }
 
 .ticket__qr {
@@ -2885,7 +2921,7 @@ textarea.input {
 }
 
 .ticket__stub .fineprint {
-  color: #4a4000;
+  color: #0a1650;
 }
 
 .pasttickets {
@@ -2965,7 +3001,7 @@ textarea.input {
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  background: #efede6;
+  background: #e9eef7;
   color: var(--ink-soft);
 }
 
@@ -3147,7 +3183,7 @@ textarea.input {
   padding: 0 10px;
   border: 0;
   border-radius: 999px;
-  background: rgba(18, 19, 26, 0.78);
+  background: rgba(7, 12, 46, 0.78);
   color: #fff;
   font: 600 12px/1 var(--font-display);
 }
@@ -3162,7 +3198,7 @@ textarea.input {
   height: 30px;
   border: 0;
   border-radius: 50%;
-  background: rgba(18, 19, 26, 0.78);
+  background: rgba(7, 12, 46, 0.78);
   color: #fff;
 }
 
@@ -3216,7 +3252,7 @@ textarea.input {
   content: '';
   position: absolute;
   inset: 0;
-  background: linear-gradient(transparent 55%, rgba(18, 19, 26, 0.5));
+  background: linear-gradient(transparent 55%, rgba(7, 12, 46, 0.5));
   pointer-events: none;
 }
 
@@ -3251,7 +3287,7 @@ textarea.input {
   height: 30px;
   padding: 0 12px;
   border-radius: 999px;
-  background: rgba(18, 19, 26, 0.74);
+  background: rgba(7, 12, 46, 0.74);
   color: #fff;
   font: 600 13px/1 var(--font-display);
 }
@@ -3523,7 +3559,7 @@ a.hostline:hover strong {
   width: 40px;
   height: 40px;
   border-radius: 14px;
-  background: var(--spot-wash, #fff3c4);
+  background: var(--spot-wash, #dcefff);
   color: var(--ink);
 }
 
@@ -3631,7 +3667,7 @@ a.hostline:hover strong {
     border-top: 1px solid var(--line);
     border-radius: 26px 26px 0 0;
     background: var(--card);
-    box-shadow: 0 -6px 24px rgba(18, 19, 26, 0.08);
+    box-shadow: 0 -6px 24px rgba(7, 12, 46, 0.08);
   }
 
   .tabbar a {
@@ -3656,8 +3692,9 @@ a.hostline:hover strong {
     margin-top: -16px;
     border: 3px solid var(--card);
     border-radius: 50%;
-    background: var(--spot);
+    background: var(--grad-accent);
     color: var(--ink);
+    box-shadow: 0 6px 14px rgba(63, 139, 245, 0.35);
     box-sizing: content-box;
   }
 
@@ -3772,7 +3809,7 @@ a.hostline:hover strong {
     padding: 0 20px;
     border: 0;
     border-radius: 999px;
-    background: var(--ink);
+    background: var(--grad-deep);
     color: #fff;
     font: 700 14.5px/1 var(--font-display);
     box-shadow: var(--shadow-lg);

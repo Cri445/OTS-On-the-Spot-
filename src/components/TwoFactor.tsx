@@ -30,7 +30,7 @@ export function TwoFactorSetup({ onClose }: { onClose: () => void }) {
     setError(null);
     try {
       const s = await post<{ secret: string; uri: string }>('/me/2fa/setup', { password });
-      const qr = await QRCode.toDataURL(s.uri, { margin: 1, width: 220, color: { dark: '#12131a', light: '#ffffff' } });
+      const qr = await QRCode.toDataURL(s.uri, { margin: 1, width: 220, color: { dark: '#070c2e', light: '#ffffff' } });
       setSetup({ secret: s.secret, qr });
     } catch (err) {
       setError(errorMessage(err));

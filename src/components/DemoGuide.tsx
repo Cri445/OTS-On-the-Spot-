@@ -122,7 +122,7 @@ export function DemoGuide({ onClose }: { onClose: () => void }) {
           {config.demoPersonas.map((p) => (
             <li key={p.id}>
               <button className={cx('persona', current === p.id && 'is-on')} onClick={() => switchTo(p.id)} disabled={busy !== null} aria-pressed={current === p.id}>
-                <Avatar name={p.name} color="#12131a" src={p.avatarUrl} size={44} />
+                <Avatar name={p.name} color="#0a1650" src={p.avatarUrl} size={44} />
                 <span>
                   <strong>
                     {p.name}
