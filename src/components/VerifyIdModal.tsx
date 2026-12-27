@@ -9,8 +9,9 @@ type Step = 'details' | 'document' | 'checking' | 'done';
 
 /**
  * ID verification. The flow is the real one — your details, then a scan of
- * your document — but in demo mode the scan never leaves this device and the
- * check always passes for adults.
+ * your document — but while the check is simulated the scan never leaves this
+ * device and the check always passes for adults. That is so with or without
+ * demo mode, until a real ID service is connected, and the screen says so.
  */
 export function VerifyIdModal({ onClose, onVerified }: { onClose: () => void; onVerified?: () => void }) {
   const { config, setUser } = useApp();
@@ -94,7 +95,11 @@ export function VerifyIdModal({ onClose, onVerified }: { onClose: () => void; on
               </button>
             )}
           </div>
-          {config.demoMode && <DemoNote>Your photo stays on this device — nothing is uploaded or stored — and the check passes for anyone aged {config.minAccountAge} or over.</DemoNote>}
+          {config.simulated.identity && (
+            <DemoNote label={config.demoMode ? undefined : 'Simulated check.'}>
+              Your photo stays on this device — nothing is uploaded or stored — and the check passes for anyone aged {config.minAccountAge} or over.
+            </DemoNote>
+          )}
           <button className="btn btn--primary btn--block" onClick={verify} disabled={!preview}>
             Verify my ID
           </button>

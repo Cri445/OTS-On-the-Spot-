@@ -1,14 +1,14 @@
-import express, { Router, type Request } from 'express';
+import express, { Router, type Request, type RequestHandler } from 'express';
 import { z } from 'zod';
 import { CATEGORY_IDS, TAG_IDS, VIBE_IDS } from '../shared/catalog';
 import { createActivity, listActivities, updateActivity, type ActivityFilters } from './activities';
-import { endSession, hashPassword, isAdmin, loadUser, pickAvatarColor, requireUser, startSession, toMe, verifyPassword, type UserRow } from './auth';
+import { endSession, hashPassword, isAdmin, loadUser, pickAvatarColor, requireUser, sameSecret, sessionKey, startSession, toMe, verifyPassword, type UserRow } from './auth';
 import { cancelTicket, joinSolo, listMyTickets } from './booking';
-import { publicConfig } from './config';
-import { addDemoFriends, addSampleGuests, DEMO_PERSONA_IDS, demoPersonaUser, listDemoPersonas, populateAround, requireDemoMode, settleDemoShares } from './demo';
+import { publicConfig, simulatedParts } from './config';
+import { addDemoFriends, addSampleGuests, afterPasswordLogin, DEMO_PERSONA_IDS, demoPersonaUser, listDemoPersonas, populateAround, requireDemoMode, settleDemoShares } from './demo';
 import { createGroup, getGroup, joinGroup, leaveGroup, listMyGroups, lockGroup, payShare, releaseGroupHold, removeMember } from './groups';
 import { cancelActivity, checkInByCode, getActivityDetail, getAdminStats, getPublicProfile, getWallet, listAttendees, listHosting, requestPayout, setCheckedIn } from './hosting';
-import { deleteImage, IMAGE_TYPES, imageUrl, loadImage, saveImage } from './images';
+import { IMAGE_TYPES, imageUrl, loadImage, saveImage, setAvatar } from './images';
 import { beginSetup, completeChallenge, disable, finishSetup, recoveryCodesLeft, startChallenge } from './twofactor';
 import { HttpError, intParam, nowIso, parse, type Ctx } from './util';
 
@@ -68,19 +68,31 @@ export function buildRouter(ctx: Ctx): Router {
     password: z.string().min(8, 'Use a password with at least 8 characters.').max(200),
     displayName: z.string().trim().min(2, 'Tell us what to call you (at least 2 characters).').max(40),
     ageConfirmed: z.literal(true, `You need to be ${ctx.config.minAccountAge} or older to use OTS.`),
+    adminSetupCode: z.string().max(200).optional(),
   });
 
-  // Uploads arrive as the raw bytes of the image.
-  const rawImage = express.raw({ type: IMAGE_TYPES, limit: '4mb' });
+  // Uploads arrive as the raw bytes of the image. The reader stops a little above the largest picture that is accepted.
+  const rawImage = express.raw({ type: IMAGE_TYPES, limit: '2mb' });
+  // Goes in front of the reader, so the server never takes in an upload from someone who is not logged in.
+  const loggedIn: RequestHandler = (req, _res, next) => {
+    requireUser(req);
+    next();
+  };
 
   r.get('/config', (_req, res) => {
-    res.json(publicConfig(ctx.config, ctx.payments.methods(), listDemoPersonas(ctx)));
+    res.json(publicConfig(ctx.config, ctx.payments.methods(), simulatedParts(ctx.payments, ctx.identity), listDemoPersonas(ctx)));
   });
 
   // ---- Accounts ----------------------------------------------------------
 
   r.post('/auth/register', async (req, res) => {
     const input = parse(registerSchema, req.body);
+    // An admin address opens the revenue page, and signing up proves nothing about who owns an address.
+    // So the first to claim one has to know the set-up code as well.
+    if (ctx.config.adminEmails.includes(input.email.toLowerCase())) {
+      const code = ctx.config.adminSetupCode;
+      if (!code || !sameSecret(input.adminSetupCode ?? '', code)) throw new HttpError(403, 'This address is reserved.', 'reserved');
+    }
     if (db.get('SELECT 1 FROM users WHERE email = ?', input.email)) {
       throw new HttpError(409, 'There is already an account with that e-mail. Try logging in.', 'email_taken');
     }
@@ -96,10 +108,11 @@ export function buildRouter(ctx: Ctx): Router {
 
   r.post('/auth/login', async (req, res) => {
     const input = parse(loginSchema, req.body);
-    const user = db.get<UserRow>('SELECT * FROM users WHERE email = ?', input.email.trim());
+    const found = db.get<UserRow>('SELECT * FROM users WHERE email = ?', input.email.trim());
     // Hash even when the account doesn't exist so the response time doesn't reveal which e-mails are registered.
-    const ok = await verifyPassword(input.password, user?.password_hash ?? 'scrypt$AAAAAAAAAAAAAAAAAAAAAA==$AA==');
-    if (!user || !ok) throw new HttpError(401, 'Wrong e-mail or password.', 'bad_credentials');
+    const ok = await verifyPassword(input.password, found?.password_hash ?? 'scrypt$AAAAAAAAAAAAAAAAAAAAAA==$AA==');
+    if (!found || !ok) throw new HttpError(401, 'Wrong e-mail or password.', 'bad_credentials');
+    const user = afterPasswordLogin(ctx, found);
     if (user.totp_enabled_at) {
       // Password is right, but this account also wants a code. No session yet.
       res.json({ twoFactor: { ticket: startChallenge(ctx, user.id) } });
@@ -132,31 +145,30 @@ export function buildRouter(ctx: Ctx): Router {
     res.json({ user: toMe(ctx, loadUser(ctx, user.id)) });
   });
 
-  r.post('/me/avatar', rawImage, (req, res) => {
+  r.post('/me/avatar', loggedIn, rawImage, (req, res) => {
     const user = requireUser(req);
-    const id = saveImage(ctx, user.id, 'avatar', req.body);
-    db.run('UPDATE users SET avatar_image = ? WHERE id = ?', id, user.id);
-    deleteImage(ctx, user.avatar_image);
+    setAvatar(ctx, user.id, saveImage(ctx, user.id, 'avatar', req.body));
     res.status(201).json({ user: toMe(ctx, loadUser(ctx, user.id)) });
   });
 
   r.delete('/me/avatar', (req, res) => {
     const user = requireUser(req);
-    db.run('UPDATE users SET avatar_image = NULL WHERE id = ?', user.id);
-    deleteImage(ctx, user.avatar_image);
+    setAvatar(ctx, user.id, null);
     res.json({ user: toMe(ctx, loadUser(ctx, user.id)) });
   });
 
   // ---- Two-step login ----------------------------------------------------
 
-  r.post('/me/2fa/setup', (req, res) => {
-    res.json(beginSetup(ctx, requireUser(req)));
+  r.post('/me/2fa/setup', async (req, res) => {
+    const user = requireUser(req);
+    const input = parse(z.object({ password: z.string('Enter your password.').max(200) }), req.body ?? {});
+    res.json(await beginSetup(ctx, user, input.password));
   });
 
   r.post('/me/2fa/enable', (req, res) => {
     const user = requireUser(req);
     const input = parse(z.object({ code: z.string().min(6, 'Enter the 6-digit code.').max(12) }), req.body);
-    const recoveryCodes = finishSetup(ctx, user, input.code);
+    const recoveryCodes = finishSetup(ctx, user, input.code, sessionKey(req));
     res.json({ recoveryCodes, user: toMe(ctx, loadUser(ctx, user.id)) });
   });
 
@@ -174,7 +186,7 @@ export function buildRouter(ctx: Ctx): Router {
 
   // ---- Pictures ----------------------------------------------------------
 
-  r.post('/images', rawImage, (req, res) => {
+  r.post('/images', loggedIn, rawImage, (req, res) => {
     const id = saveImage(ctx, requireUser(req).id, 'venue', req.body);
     res.status(201).json({ id, url: imageUrl(id) });
   });

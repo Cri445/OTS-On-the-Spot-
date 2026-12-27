@@ -529,7 +529,10 @@ scenario('admin: only configured admins see platform revenue', async (t) => {
   const { id } = await hostActivity(t, { featured: true, priceCents: 1000 });
   await (await t.person('Gus')).post(`/activities/${id}/join`, PAY);
 
-  const boss = await t.person('Boss');
+  // An admin address can only be signed up with by someone who knows the set-up code.
+  const boss = t.anonymous();
+  const signedUp = await boss.post('/auth/register', { email: 'boss@example.com', password: 'correct horse', displayName: 'Boss', ageConfirmed: true, adminSetupCode: 'first-run' });
+  assert.equal(signedUp.status, 201, JSON.stringify(signedUp.body));
   assert.equal((await boss.get('/me')).body.user.isAdmin, true);
   const stats = (await boss.get('/admin/stats')).body.stats;
   assert.equal(stats.listingFeesCents, 200);
@@ -539,7 +542,7 @@ scenario('admin: only configured admins see platform revenue', async (t) => {
   assert.equal(stats.users, 3);
 
   assert.equal((await (await t.person('Nosy')).get('/admin/stats')).status, 403);
-}, { adminEmails: ['boss@example.com'] });
+}, { adminEmails: ['boss@example.com'], adminSetupCode: 'first-run' });
 
 scenario('demo: sample activities can be dropped on the map, and sample guests added to your own', async (t) => {
   const me = await t.person('Me', { verified: true });

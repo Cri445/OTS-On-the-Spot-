@@ -94,8 +94,8 @@ export function Wallet() {
           {busy ? <Spinner /> : <Banknote size={18} aria-hidden />} Pay out {wallet.availableCents > 0 ? money(wallet.availableCents) : ''}
         </button>
       </div>
-      {config.demoMode && (
-        <DemoNote>
+      {config.simulated.payments && (
+        <DemoNote label={config.demoMode ? undefined : 'Simulated payouts.'}>
           Payouts are recorded but no money is transferred. A live version would send them through a payment processor.
           {runtime && wallet.pendingCents > 0 && (
             <>

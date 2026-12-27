@@ -60,7 +60,9 @@ export function PaymentSheet({ title, lines, note, confirmLabel, onPay, onClose 
               <span className="method__hint">{m.hint}</span>
             </label>
           ))}
-          {config.demoMode && <DemoNote>No real money moves. Pick the second card to see what a declined payment looks like.</DemoNote>}
+          {config.simulated.payments && (
+            <DemoNote label={config.demoMode ? undefined : 'Simulated payment.'}>No real money moves. Pick the second card to see what a declined payment looks like.</DemoNote>
+          )}
         </fieldset>
       )}
 

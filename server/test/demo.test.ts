@@ -147,11 +147,11 @@ scenario('personas: Lia has no verified ID, so ID-only doors stay shut', async (
 
 scenario('personas: none of the shared logins can be locked behind two-step login', async (t) => {
   for (const id of PERSONA_IDS) {
-    const res = await (await as(t, id)).post('/me/2fa/setup');
+    const res = await (await as(t, id)).post('/me/2fa/setup', { password: 'demo1234' });
     assert.equal(res.status, 403, id);
     assert.equal(res.body.error.code, 'demo_account');
   }
-  assert.equal((await (await t.person('Ana')).post('/me/2fa/setup')).status, 200, 'accounts of one\'s own still can');
+  assert.equal((await (await t.person('Ana')).post('/me/2fa/setup', { password: 'correct horse' })).status, 200, 'accounts of one\'s own still can');
 });
 
 scenario("personas: an account someone made under a persona's address stays theirs", async (t) => {
@@ -163,12 +163,13 @@ scenario("personas: an account someone made under a persona's address stays thei
   assert.deepEqual(personas.map((p: any) => p.id), ['you', 'host', 'friend2', 'teen']);
   const res = await t.anonymous().post('/demo/login-as', { persona: 'friend' });
   assert.equal(res.status, 404);
-  assert.equal((await realSam.post('/me/2fa/setup')).status, 200, 'and it can be protected like any other');
+  assert.equal((await realSam.post('/me/2fa/setup', { password: 'my own secret' })).status, 200, 'and it can be protected like any other');
 }, {}, false);
 
 scenario('personas: a database from before they existed is brought up to date, pictures included', async (t) => {
   // As an earlier version left it: a Demo account and sample people — one of them called Maya — with neither picture nor bio.
-  await t.anonymous().post('/auth/register', { email: 'demo@ots.app', password: 'demo1234', displayName: 'Demo', ageConfirmed: true });
+  const early = await t.anonymous().post('/auth/register', { email: 'demo@ots.app', password: 'demo1234', displayName: 'Demo', ageConfirmed: true, adminSetupCode: 'first-run' });
+  assert.equal(early.status, 201, JSON.stringify(early.body));
   for (const name of ['Jonas', 'Maya']) {
     t.ctx.db.run(`INSERT INTO users (email, password_hash, display_name, avatar_color, is_demo, created_at) VALUES (?, '!', ?, '#0e9aa7', 1, ?)`, `${name.toLowerCase()}@demo.ots.app`, name, t.ctx.now().toISOString());
   }
@@ -181,11 +182,12 @@ scenario('personas: a database from before they existed is brought up to date, p
   assert.equal(count(t, "users WHERE display_name = 'Maya'"), 1, 'only the persona is called Maya now');
   assert.equal((await (await as(t, 'host')).get('/hosting')).body.activities.length, 3);
 
-  // Only that once: if the Demo account's picture is taken off, the next start leaves it off.
-  await (await as(t, 'you')).delete('/me/avatar');
+  // A persona is put back the way it is defined at every start: take the Demo account's picture off, and the next start brings it back.
+  const demo = await as(t, 'you');
+  assert.equal((await demo.delete('/me/avatar')).body.user.avatarUrl, null);
   await ensureDemoData(t.ctx);
-  assert.equal((await you()).avatarUrl, null);
-}, {}, false);
+  assert.equal((await demo.get('/me')).body.user.avatarUrl, (await you()).avatarUrl);
+}, { adminSetupCode: 'first-run' }, false);
 
 // -------------------------------------------------------------------- host
 
