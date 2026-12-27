@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, ImagePlus, X } from 'lucide-react';
 import type { Photo } from '../../shared/types';
 import { errorMessage, upload } from '../api';
 import { useApp } from '../app-context';
 import { shrinkImage } from '../lib/images';
-import { Spinner } from './ui';
+import { Spinner, useDialog } from './ui';
 
 export const MAX_PHOTOS = 8;
 
@@ -70,25 +71,21 @@ export function Lightbox({ photos, start, onClose }: { photos: Photo[]; start: n
   const [index, setIndex] = useState(start);
   const many = photos.length > 1;
   const step = (by: number) => setIndex((i) => (i + by + photos.length) % photos.length);
-  const close = useRef(onClose);
-  close.current = onClose;
+  const panel = useRef<HTMLDivElement>(null);
+  // Keeps Tab among the viewer's own buttons, and gives focus back to the photo that opened it.
+  useDialog(panel, onClose);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close.current();
       if (e.key === 'ArrowRight') setIndex((i) => (i + 1) % photos.length);
       if (e.key === 'ArrowLeft') setIndex((i) => (i - 1 + photos.length) % photos.length);
     };
     document.addEventListener('keydown', onKey);
-    document.body.classList.add('no-scroll');
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.body.classList.remove('no-scroll');
-    };
+    return () => document.removeEventListener('keydown', onKey);
   }, [photos.length]);
 
-  return (
-    <div className="lightbox" role="dialog" aria-modal="true" aria-label="Photos" onClick={(e) => e.target === e.currentTarget && onClose()}>
+  return createPortal(
+    <div className="lightbox" role="dialog" aria-modal="true" aria-label="Photos" tabIndex={-1} ref={panel} onClick={(e) => e.target === e.currentTarget && onClose()}>
       <img src={photos[index].url} alt={`Photo ${index + 1} of ${photos.length}`} />
       <button className="lightbox__btn lightbox__close" onClick={onClose} aria-label="Close photos" autoFocus>
         <X size={22} />
@@ -106,6 +103,7 @@ export function Lightbox({ photos, start, onClose }: { photos: Photo[]; start: n
           </span>
         </>
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -20,6 +20,13 @@ export const routerKind: RouterKind = builtWith();
 export const sandboxed = routerKind === 'memory';
 
 /**
+ * In the static demo everything lives in the visitor's own browser: an invite
+ * link, a shared activity or a ticket's QR code opens there and nowhere else.
+ * Screens that offer such links say so instead of suggesting to send them.
+ */
+export const linksStayInThisBrowser = routerKind !== 'browser';
+
+/**
  * The full address of a screen, for links that leave the app: invites to
  * share, QR codes to scan. `path` is the in-app path, such as "/g/ABCD".
  */

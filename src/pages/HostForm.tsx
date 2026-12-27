@@ -86,10 +86,18 @@ export function HostForm() {
   const [paying, setPaying] = useState(false);
   const [saving, setSaving] = useState(false);
   const [customAge, setCustomAge] = useState(false);
+  // What is typed in the spots field, kept as text so the field can be emptied before a new number goes in.
+  const [spots, setSpots] = useState(() => String(d.capacity));
   const set = (patch: Partial<Draft>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
     setError(null);
   };
+  const setCapacity = (capacity: number) => {
+    set({ capacity });
+    setSpots(String(capacity));
+  };
+  /** The number in the spots field, or null while it is empty or not a whole number from 1 to 500. */
+  const spotsTyped = /^\d+$/.test(spots.trim()) && Number(spots) >= 1 && Number(spots) <= 500 ? Number(spots) : null;
 
   useEffect(() => {
     if (editId === null) return;
@@ -98,7 +106,10 @@ export function HostForm() {
         if (!activity.viewer.isHost) return setLoadError('Only the host can edit this activity.');
         setOriginal(activity);
         setDraft(draftFrom(activity));
+        setSpots(String(activity.capacity));
         setCustomAge(activity.minAge !== null && !AGE_PRESETS.includes(activity.minAge));
+        // An address that was saved is the host's own wording: moving the pin must not replace it.
+        addressIsAuto.current = !(activity.address ?? '').trim();
       })
       .catch((err) => setLoadError(errorMessage(err)));
   }, [editId]);
@@ -109,6 +120,10 @@ export function HostForm() {
   const fee = priceCents ? commissionCents(priceCents, config.commissionBps) : 0;
   const start = new Date(`${d.date}T${d.time}`);
   const startValid = !Number.isNaN(start.getTime());
+  // While editing, the start and end go back exactly as they came unless the host touched them. An activity
+  // that is already under way can then still have its description, photos or spots changed.
+  const loaded = original ? draftFrom(original) : null;
+  const timesKept = loaded !== null && d.date === loaded.date && d.time === loaded.time && d.durationMin === loaded.durationMin;
   const listingFee = d.featured ? config.listingFeeCents.featured : config.listingFeeCents.standard;
 
   // ---- Where: address search, map pin, current location ----
@@ -116,6 +131,8 @@ export function HostForm() {
   const [places, setPlaces] = useState<Place[] | null>(null);
   const [searching, setSearching] = useState(false);
   const addressIsAuto = useRef(true);
+  // Counts the times a place was chosen, so a slow answer about an earlier pin can be told apart.
+  const picks = useRef(0);
 
   async function runSearch(e: { preventDefault(): void }) {
     e.preventDefault();
@@ -131,6 +148,7 @@ export function HostForm() {
   }
 
   function choosePlace(p: Place) {
+    picks.current++;
     addressIsAuto.current = true;
     set({ pos: { lat: p.lat, lng: p.lng }, address: p.label.split(', ').slice(0, 3).join(', ') });
     setPlaces(null);
@@ -138,11 +156,13 @@ export function HostForm() {
   }
 
   async function pickOnMap(pos: LatLng) {
+    const mine = ++picks.current;
     set({ pos });
     // Fill in the address for them, unless they've typed their own.
     if (!addressIsAuto.current && d.address.trim()) return;
     const found = await reverseGeocode(config.geocoderUrl, pos.lat, pos.lng);
-    if (found && addressIsAuto.current) set({ address: found });
+    // Only the latest pin names the address, and never over something typed while the answer was on its way.
+    if (found && mine === picks.current && addressIsAuto.current) set({ address: found });
   }
 
   function useMyLocation() {
@@ -159,9 +179,10 @@ export function HostForm() {
     if (!d.category) return 'Pick a category.';
     if (!d.vibe) return 'Pick a vibe: calm, lively or active.';
     if (!startValid) return 'Pick a date and a start time.';
-    if (!locked && start.getTime() < Date.now() - 10 * 60_000) return 'The start time is in the past.';
+    if (!locked && !timesKept && start.getTime() < Date.now() - 10 * 60_000) return 'The start time is in the past.';
     if (!d.pos) return 'Drop a pin on the map so people can find you.';
     if (d.address.trim().length < 3) return 'Add an address or a meeting point.';
+    if (spotsTyped === null) return 'Say how many spots there are: a whole number from 1 to 500.';
     if (priceCents === null) return 'Enter the price as a number, like 12 or 12.50.';
     if (priceCents !== 0 && (priceCents < config.minPriceCents || priceCents > config.maxPriceCents)) {
       return `Make it free, or charge between ${money(config.minPriceCents)} and ${money(config.maxPriceCents)}.`;
@@ -181,8 +202,10 @@ export function HostForm() {
       lng: d.pos!.lng,
       address: d.address.trim(),
       hideExact: d.hideExact,
-      startsAt: start.toISOString(),
-      endsAt: new Date(start.getTime() + d.durationMin * 60_000).toISOString(),
+      startsAt: timesKept ? original!.startsAt : start.toISOString(),
+      endsAt: timesKept ? original!.endsAt : new Date(start.getTime() + d.durationMin * 60_000).toISOString(),
+      // Where the host is, the clock is this far ahead of UTC at the start. Ages are counted on that local day.
+      utcOffsetMinutes: -start.getTimezoneOffset(),
       priceCents,
       security: d.security,
       minAge: d.minAge,
@@ -409,11 +432,32 @@ export function HostForm() {
               <div className="field">
                 <span id="cap-label">Spots for guests</span>
                 <div className="stepper stepper--wide" role="group" aria-labelledby="cap-label">
-                  <button type="button" onClick={() => set({ capacity: Math.max(1, d.capacity - 1) })} disabled={d.capacity <= 1} aria-label="Fewer spots">
+                  <button type="button" onClick={() => setCapacity(Math.max(1, d.capacity - 1))} disabled={d.capacity <= 1} aria-label="Fewer spots">
                     <Minus size={16} />
                   </button>
-                  <input className="stepper__input" type="number" min={1} max={500} value={d.capacity} aria-labelledby="cap-label" onChange={(e) => set({ capacity: Math.min(500, Math.max(1, Math.round(Number(e.target.value)) || 1)) })} />
-                  <button type="button" onClick={() => set({ capacity: Math.min(500, d.capacity + 1) })} disabled={d.capacity >= 500} aria-label="More spots">
+                  <input
+                    className="stepper__input"
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    max={500}
+                    value={spots}
+                    aria-labelledby="cap-label"
+                    onChange={(e) => {
+                      // Nothing is corrected while typing: an empty field has to stay empty until the new number is in.
+                      const text = e.target.value;
+                      const n = Number(text);
+                      setSpots(text);
+                      if (/^\d+$/.test(text.trim()) && n >= 1 && n <= 500) set({ capacity: n });
+                      else setError(null);
+                    }}
+                    onBlur={() => {
+                      // On leaving the field it shows a number that counts: what was typed brought into range, or else the last good one.
+                      const n = Math.round(Number(spots));
+                      setCapacity(spots.trim() !== '' && Number.isFinite(n) ? Math.min(500, Math.max(1, n)) : d.capacity);
+                    }}
+                  />
+                  <button type="button" onClick={() => setCapacity(Math.min(500, d.capacity + 1))} disabled={d.capacity >= 500} aria-label="More spots">
                     <Plus size={16} />
                   </button>
                 </div>

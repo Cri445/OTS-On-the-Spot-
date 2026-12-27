@@ -214,6 +214,9 @@ interface PinMapProps {
 
 const dotIcon = L.divIcon({ className: 'pin-anchor', html: '<div class="pin-dot"></div>', iconSize: [0, 0] });
 
+/** How far one press of an arrow key moves the pin, in screen pixels. */
+const NUDGES: Record<string, [number, number] | undefined> = { ArrowUp: [0, -8], ArrowDown: [0, 8], ArrowLeft: [-8, 0], ArrowRight: [8, 0] };
+
 /** A small map with a single spot on it — used to show where an activity is, and to pick where a new one will be. */
 export function PinMap({ pos, approximate, onPick, className }: PinMapProps) {
   const { config } = useApp();
@@ -230,9 +233,19 @@ export function PinMap({ pos, approximate, onPick, className }: PinMapProps) {
     if (!editable) m.scrollWheelZoom.disable();
     map.current = m;
     m.on('click', (e) => pick.current?.({ lat: e.latlng.lat, lng: e.latlng.lng }));
-    const unwatch = watchSize(el.current!, m);
+    // Without a mouse: the arrow keys move the map (Leaflet does that), Enter or Space drops the pin in its middle.
+    const onKey = (e: KeyboardEvent) => {
+      if (!pick.current || e.target !== el.current || (e.key !== 'Enter' && e.key !== ' ')) return;
+      e.preventDefault();
+      const c = m.getCenter();
+      pick.current({ lat: c.lat, lng: c.lng });
+    };
+    const box = el.current!;
+    box.addEventListener('keydown', onKey);
+    const unwatch = watchSize(box, m);
     return () => {
       unwatch();
+      box.removeEventListener('keydown', onKey);
       m.remove();
       map.current = null;
       layer.current = null;
@@ -243,21 +256,50 @@ export function PinMap({ pos, approximate, onPick, className }: PinMapProps) {
   useEffect(() => {
     const m = map.current;
     if (!m) return;
+    // The pin is drawn anew for each position; if the keyboard was on it, it stays there.
+    const hadFocus = layer.current instanceof L.Marker && layer.current.getElement() === document.activeElement;
     layer.current?.remove();
     layer.current = null;
     if (!pos) return;
     if (approximate) {
       layer.current = L.circle([pos.lat, pos.lng], { radius: 450, color: '#12131a', weight: 1.5, dashArray: '6 6', fillColor: '#ffd400', fillOpacity: 0.28, interactive: false }).addTo(m);
     } else {
-      const marker = L.marker([pos.lat, pos.lng], { icon: dotIcon, draggable: editable, keyboard: false });
-      marker.on('dragend', () => {
+      const marker = L.marker([pos.lat, pos.lng], { icon: dotIcon, draggable: editable, keyboard: editable });
+      const report = () => {
         const p = marker.getLatLng();
         pick.current?.({ lat: p.lat, lng: p.lng });
-      });
+      };
+      marker.on('dragend', report);
       layer.current = marker.addTo(m);
+      const dot = marker.getElement();
+      if (editable && dot) {
+        // The arrow keys nudge the pin a few pixels at a time; the new spot counts once the key is let go, like the end of a drag.
+        dot.setAttribute('aria-label', 'The pin. Move it with the arrow keys.');
+        let moved = false;
+        dot.addEventListener('keydown', (e) => {
+          const by = NUDGES[e.key];
+          if (!by) return;
+          e.preventDefault();
+          e.stopPropagation();
+          marker.setLatLng(m.containerPointToLatLng(m.latLngToContainerPoint(marker.getLatLng()).add(by)));
+          moved = true;
+        });
+        dot.addEventListener('keyup', () => {
+          if (moved) report();
+          moved = false;
+        });
+        if (hadFocus) dot.focus();
+      }
     }
     if (!m.getBounds().pad(-0.2).contains([pos.lat, pos.lng])) m.setView([pos.lat, pos.lng], Math.max(m.getZoom(), 15));
   }, [pos?.lat, pos?.lng, approximate, editable]);
 
-  return <div ref={el} className={`map-canvas ${className ?? ''}`} aria-label={editable ? 'Click the map to place your activity' : 'Location'} />;
+  // "is-pickable" switches on the hint about the keys, which must not promise a pin where the place can no longer be changed.
+  return (
+    <div
+      ref={el}
+      className={`map-canvas ${className ?? ''}${editable ? ' is-pickable' : ''}`}
+      aria-label={editable ? 'Click the map to place your activity. With a keyboard: move the map with the arrow keys, then press Enter to drop the pin in the middle.' : 'Location'}
+    />
+  );
 }

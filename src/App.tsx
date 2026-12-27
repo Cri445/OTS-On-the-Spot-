@@ -21,6 +21,7 @@ import { Wallet } from './pages/Wallet';
 
 function Shell() {
   const { user, config, epoch, demoGuideOpen, setDemoGuideOpen } = useApp();
+  const { pathname } = useLocation();
   return (
     <div className="shell">
       <header className="topbar">
@@ -58,8 +59,12 @@ function Shell() {
         </div>
       </header>
 
-      {/* A new key remounts the screen, so it loads its data afresh when the account changes or the demo's clock moves. */}
-      <main className="main" key={`${user?.id ?? 'guest'}:${epoch}`}>
+      {/*
+        A new key remounts the screen, so it loads its data afresh when the account changes or the demo's clock moves.
+        The address is part of the key too: two addresses can share one screen (editing an activity and hosting a new
+        one, logging in and signing up, one activity and the next), and nothing of the first may be left in the second.
+      */}
+      <main className="main" key={`${user?.id ?? 'guest'}:${epoch}:${pathname}`}>
         <Outlet />
       </main>
 
