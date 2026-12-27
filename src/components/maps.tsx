@@ -4,7 +4,7 @@ import { categoryGlyphMarkup } from './glyphs';
 import type { ActivitySummary } from '../../shared/types';
 import { useApp } from '../app-context';
 import { phaseOf, type LatLng } from '../lib/format';
-import { sketchLayer } from '../lib/sketch-map';
+import { offlineLayer } from '../lib/offline-map';
 
 export interface MapView {
   lat: number;
@@ -44,13 +44,14 @@ function baseMap(el: HTMLElement, view: MapView, tileUrl: string, attribution: s
 }
 
 /**
- * Real map tiles — or the built-in sketch map when the app is set to use it,
- * or when the tile server cannot be reached at all (offline, or a network that
- * blocks it). One stray failure after tiles have been loading changes nothing.
+ * Real map tiles, or the offline map that ships with the app: when the app is
+ * set to use it (TILE_URL=offline; "sketch" is its older name), or when the
+ * tile server cannot be reached at all (no network, or one that blocks it).
+ * One stray failure after tiles have been loading changes nothing.
  */
 function addBaseLayer(map: L.Map, tileUrl: string, attribution: string): void {
-  if (tileUrl === 'sketch') {
-    sketchLayer().addTo(map);
+  if (tileUrl === 'offline' || tileUrl === 'sketch') {
+    offlineLayer().addTo(map);
     return;
   }
   const tiles = L.tileLayer(tileUrl, { attribution, maxZoom: 19 }).addTo(map);
@@ -62,7 +63,7 @@ function addBaseLayer(map: L.Map, tileUrl: string, attribution: string): void {
     if (swapped || loaded > 0 || ++failed < 2) return;
     swapped = true;
     tiles.remove();
-    sketchLayer().addTo(map);
+    offlineLayer().addTo(map);
   });
 }
 

@@ -9,9 +9,11 @@ src/lib/offline-map-data/:
 
   world.bin       land, large lakes, country borders and the names of
                   countries, seas and the largest cities, for the whole Earth
-  <city>.bin      one per demo city (DEMO_CITIES in server/config.ts): the
-                  wider area with water, green and main roads, and a box of
-                  about 9 km by 9 km around the centre with every street
+  <city>.bin      one per demo city (DEMO_CITIES in server/config.ts), at
+                  three levels of detail: the region with its coast, lakes
+                  and motorways, the wider area of the city with water, green
+                  and main roads, and a box of about 9 km by 9 km around the
+                  centre with every street
   index.ts        which files there are and what area each one covers
   SOURCES.md      where the data is from, when it was read, and its licence
 
@@ -22,7 +24,7 @@ How to run it (needs Python 3.10 or newer and a network connection):
   /tmp/offline-map-venv/bin/python scripts/build-offline-map.py --cache /tmp/offline-map-cache
 
 Every tile that was fetched is kept in the cache folder, so a second run asks
-the server for nothing. About 600 small requests are made on the first run,
+the server for nothing. About 650 small requests are made on the first run,
 one at a time. Commit the files it writes: building the app needs no network.
 
 The numbers that decide how much detail is kept (and so how big the files get)
@@ -71,32 +73,46 @@ PARK_NAME_KINDS = {'park', 'garden', 'forest', 'cemetery', 'nature_reserve', 'zo
 SIDE_TRACKS = {'siding', 'yard', 'spur', 'crossover'}
 
 """
-The two levels of detail kept around every demo city.
+The levels of detail kept around every demo city, from the coarsest to the
+finest. In the files they are numbered 1, 2 and 3; 0 is the whole Earth.
 
   tile_zoom   which zoom of the archive is read
-  half_km     the box reaches this far from the centre, in each direction
+  half_km     the box reaches this far from the centre, east-west and north-south
   unit_bits   coordinates are whole numbers of 1 / 2^unit_bits of the width of the world
   tolerance   how far, in metres, a simplified line may stray from the real one
   min_area    polygons smaller than this many square metres are left out
+  shortest    unnamed bits of road shorter than this many metres are left out
   green       which kinds of land count as green
   roads       which roads are kept, by their kind in the archive, and what each is drawn as
   named       whether streets keep their names
   place_zoom  names of places, parks and waters are kept if the archive shows them by this zoom
 """
-LEVELS = {
-    'area': {
-        'tile_zoom': 11, 'half_km': 16, 'unit_bits': 23,
+LEVELS = [
+    {
+        'name': 'region', 'tile_zoom': 8, 'half_km': (160, 110), 'unit_bits': 20,
+        'tolerance': {'roads': 150, 'water': 150},
+        'min_area': {'water': 1_000_000, 'hole': 600_000},
+        'shortest': 2500,
+        'green': set(),
+        'roads': {'motorway': MOTORWAY, 'trunk': MAIN},
+        'named': False,
+        'place_zoom': 9,
+    },
+    {
+        'name': 'area', 'tile_zoom': 11, 'half_km': (20, 15), 'unit_bits': 23,
         'tolerance': {'roads': 16, 'rail': 20, 'water': 14, 'green': 30, 'waterway': 60},
         'min_area': {'water': 20_000, 'green': 150_000, 'hole': 60_000},
+        'shortest': 150,
         'green': LARGE_GREEN_KINDS,
         'roads': {'motorway': MOTORWAY, 'trunk': MAIN, 'primary': MAIN, 'secondary': STREET, 'rail': RAIL},
         'named': False,
         'place_zoom': 12,
     },
-    'streets': {
-        'tile_zoom': 14, 'half_km': 4.5, 'unit_bits': 25,
+    {
+        'name': 'streets', 'tile_zoom': 14, 'half_km': (4.5, 4.5), 'unit_bits': 25,
         'tolerance': {'roads': 3.2, 'rail': 4, 'water': 3, 'green': 4.5, 'tint': 6, 'plaza': 3, 'pier': 2.5, 'waterway': 12},
         'min_area': {'water': 350, 'green': 900, 'tint': 6_000, 'plaza': 600, 'pier': 150, 'hole': 500},
+        'shortest': 12,
         'green': GREEN_KINDS,
         'roads': {
             'motorway': MOTORWAY, 'motorway_link': RAMP, 'trunk': MAIN, 'primary': MAIN,
@@ -107,13 +123,13 @@ LEVELS = {
         'named': True,
         'place_zoom': 15,
     },
-}  # fmt: skip
+]  # fmt: skip
 
 # A street shorter than this many metres loses its name: there is no zoom at which the name would fit along it.
 SHORTEST_NAMED = 45
 
 # The whole Earth, read at zoom 4: 256 tiles.
-WORLD = {'tile_zoom': 4, 'unit_bits': 16, 'tolerance_units': 1.0, 'min_area_units': 6, 'city_zoom': 5}
+WORLD = {'tile_zoom': 4, 'unit_bits': 15, 'tolerance_units': 5, 'min_area_units': 6, 'city_zoom': 5}
 
 
 def mercator(lng, lat):
@@ -450,8 +466,8 @@ def city_patch(archive, level_number, level, lat, lng):
     per_unit = EARTH * math.cos(math.radians(lat)) / 2**source_bits  # metres on the ground per unit of the archive
     cx, cy = mercator(lng, lat)
     cx, cy = cx * 2**source_bits, cy * 2**source_bits
-    half = level['half_km'] * 1000 / per_unit
-    west, north, east, south = cx - half, cy - half, cx + half, cy + half
+    half_x, half_y = (km * 1000 / per_unit for km in level['half_km'])
+    west, north, east, south = cx - half_x, cy - half_y, cx + half_x, cy + half_y
     found = gather(archive, zoom, west, north, east, south, ['water', 'landuse', 'roads', 'places', 'pois'])
     patch = Patch(level_number, level['unit_bits'], west, north, east, south, source_bits)
     tolerance = {key: metres / per_unit for key, metres in level['tolerance'].items()}
@@ -479,34 +495,42 @@ def city_patch(archive, level_number, level, lat, lng):
         groups.setdefault((line_class, properties.get('name') if named else None), []).append(line)
     rails = {key: lines for key, lines in groups.items() if key[0] == RAIL}
     roads = {key: lines for key, lines in groups.items() if key[0] != RAIL}
-    for line_class, name, coords in simplified_lines(roads, tolerance['roads'], 2.0, 12 / per_unit):
+    for line_class, name, coords in simplified_lines(roads, tolerance['roads'], 2.0, level['shortest'] / per_unit):
         if name and LineString(coords).length * per_unit < SHORTEST_NAMED:
             name = None
         patch.add_line(line_class, name, coords)
-    for line_class, name, coords in simplified_lines(rails, tolerance['rail'], 2.0, 40 / per_unit):
+    for line_class, name, coords in simplified_lines(rails, tolerance.get('rail', 0), 2.0, max(40, level['shortest']) / per_unit):
         patch.add_line(line_class, name, coords)
 
     # Rivers and canals as lines carry the names that are written along the water; the lines themselves are not drawn.
     waterways = {}
     for properties, line in found['water']:
-        if line.geom_type == 'LineString' and properties.get('name') and properties.get('kind') in ('river', 'canal'):
+        if 'waterway' in tolerance and line.geom_type == 'LineString' and properties.get('name') and properties.get('kind') in ('river', 'canal'):
             waterways.setdefault((WATERWAY, properties['name']), []).append(line)
-    for line_class, name, coords in simplified_lines(waterways, tolerance['waterway'], 2.0, 0):
+    for line_class, name, coords in simplified_lines(waterways, tolerance.get('waterway', 0), 2.0, 0):
         if LineString(coords).length * per_unit >= 400:
             patch.add_line(line_class, name, coords)
 
     seen = set()
     for properties, point in found['places']:
-        name, detail = properties.get('name'), properties.get('kind_detail')
+        name, kind, detail = properties.get('name'), properties.get('kind'), properties.get('kind_detail')
         min_zoom = properties.get('min_zoom', 99)
-        if not name or min_zoom > level['place_zoom'] or (name, detail) in seen:
+        if not name or min_zoom > level['place_zoom'] or (name, kind) in seen:
             continue
-        seen.add((name, detail))
-        if properties.get('kind') == 'locality':
-            layer = CITY if detail == 'city' else TOWN
+        if kind == 'locality':
+            # The archive shows the big cities from far away; "locality" and "hamlet" are named spots rather than places people live in.
+            ranks = {'city': 0, 'town': 1, 'village': 2}
+            if detail not in ranks:
+                continue
+            layer, rank = (CITY, min_zoom) if detail == 'city' and min_zoom <= 6 else (TOWN, ranks[detail])
+        elif kind == 'macrohood' or detail in ('suburb', 'borough', 'quarter'):
+            layer, rank = DISTRICT, 0 if kind == 'macrohood' else 1
+        elif kind == 'neighbourhood':
+            layer, rank = NEIGHBOURHOOD, 0
         else:
-            layer = DISTRICT if detail in ('suburb', 'borough', 'quarter') else NEIGHBOURHOOD
-        patch.add_point(layer, name, point.x, point.y, min_zoom, max(0, 16 - int(properties.get('population_rank') or 0)))
+            continue
+        seen.add((name, kind))
+        patch.add_point(layer, name, point.x, point.y, min_zoom, rank)
     for properties, point in found['pois']:
         name, min_zoom = properties.get('name'), properties.get('min_zoom', 99)
         if name and properties.get('kind') in PARK_NAME_KINDS and min_zoom <= level['place_zoom'] and (name, 'park') not in seen:
@@ -610,7 +634,7 @@ def main():
     for city_id, name, lat, lng in cities:
         if args.only and args.only != city_id:
             continue
-        patches = [city_patch(archive, number, LEVELS[key], lat, lng) for number, key in ((1, 'area'), (2, 'streets'))]
+        patches = [city_patch(archive, number + 1, level, lat, lng) for number, level in enumerate(LEVELS)]
         total += write_file(f'{city_id}.bin', patches)
         areas.append((city_id, name, patches))
     print(f'{total:,} bytes in all; {archive.requests} requests made')
@@ -627,19 +651,17 @@ def main():
         "import world from './world.bin?url';",
         *[f"import {re.sub(r'-(.)', lambda m: m.group(1).upper(), city_id)} from './{city_id}.bin?url';" for city_id, _, _ in areas],
         '',
-        '/** Which version of the file layout the files are written in. */',
-        f'export const OFFLINE_FORMAT = {FORMAT_VERSION};',
-        '',
         '/** The whole Earth: land, lakes, borders and the names of countries, seas and large cities. */',
         "export const OFFLINE_WORLD = { id: 'world', url: world };",
         '',
         '/**',
-        ' * The places with more than that. `area` is the box with water, green and main',
-        ' * roads, `streets` the smaller box inside it with every street. Both are',
-        ' * [west, north, east, south] as fractions of the width of the square world map.',
+        ' * The places with more than that. `boxes` are the areas the file covers, from',
+        ' * the widest to the smallest: the region, the wider area of the city, and the',
+        ' * box with every street. Each is [west, north, east, south] in fractions of',
+        ' * the width of the square world map.',
         ' */',
         'export const OFFLINE_CITIES = [',
-        *[f"  {{ id: '{city_id}', name: '{name}', url: {re.sub(r'-(.)', lambda m: m.group(1).upper(), city_id)}, area: [{box_of(patches[0])}], streets: [{box_of(patches[1])}] }}," for city_id, name, patches in areas],
+        *[f"  {{ id: '{city_id}', name: '{name}', url: {re.sub(r'-(.)', lambda m: m.group(1).upper(), city_id)}, boxes: [{', '.join('[' + box_of(patch) + ']' for patch in patches)}] }}," for city_id, name, patches in areas],
         '] as const;',
         '',
     ]  # fmt: skip
@@ -658,7 +680,7 @@ do not edit them by hand.
 | File | What is in it |
 | --- | --- |
 | `world.bin` | Land, large lakes, country borders and the names of countries, seas and the largest cities, for the whole Earth |
-{''.join(f'| `{city_id}.bin` | {name}: water, green and main roads for about {LEVELS["area"]["half_km"] * 2} km around the centre, and every street for about {LEVELS["streets"]["half_km"] * 2:g} km around it |' + chr(10) for city_id, name, _ in areas)}
+{''.join(f'| `{city_id}.bin` | {name}: coast, lakes and motorways of the region ({LEVELS[0]["half_km"][0] * 2} km across), water, green and main roads of the wider area ({LEVELS[1]["half_km"][0] * 2} km across), and every street in a box of {LEVELS[2]["half_km"][0] * 2:g} km by {LEVELS[2]["half_km"][1] * 2:g} km around the centre |' + chr(10) for city_id, name, _ in areas)}
 ## Sources
 
 - **OpenStreetMap**: streets, railways, water, parks and names. © OpenStreetMap

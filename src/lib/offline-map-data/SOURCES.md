@@ -7,10 +7,10 @@ do not edit them by hand.
 | File | What is in it |
 | --- | --- |
 | `world.bin` | Land, large lakes, country borders and the names of countries, seas and the largest cities, for the whole Earth |
-| `new-york.bin` | New York: water, green and main roads for about 32 km around the centre, and every street for about 9 km around it |
-| `zurich.bin` | Zürich: water, green and main roads for about 32 km around the centre, and every street for about 9 km around it |
-| `berlin.bin` | Berlin: water, green and main roads for about 32 km around the centre, and every street for about 9 km around it |
-| `london.bin` | London: water, green and main roads for about 32 km around the centre, and every street for about 9 km around it |
+| `new-york.bin` | New York: coast, lakes and motorways of the region (320 km across), water, green and main roads of the wider area (40 km across), and every street in a box of 9 km by 9 km around the centre |
+| `zurich.bin` | Zürich: coast, lakes and motorways of the region (320 km across), water, green and main roads of the wider area (40 km across), and every street in a box of 9 km by 9 km around the centre |
+| `berlin.bin` | Berlin: coast, lakes and motorways of the region (320 km across), water, green and main roads of the wider area (40 km across), and every street in a box of 9 km by 9 km around the centre |
+| `london.bin` | London: coast, lakes and motorways of the region (320 km across), water, green and main roads of the wider area (40 km across), and every street in a box of 9 km by 9 km around the centre |
 
 ## Sources
 
