@@ -23,7 +23,7 @@
   /* The fade itself, in the three strengths the interface uses. */
   --grad-brand: linear-gradient(135deg, #bfe6ff 0%, #8bcdff 16%, #4a97f3 40%, #1d49b6 64%, #0a1856 85%, #050a28 100%);
   --grad-accent: linear-gradient(135deg, #cdecff 0%, #9bd7ff 48%, #72bfff 100%);
-  --grad-action: linear-gradient(135deg, #428ef6 0%, #2055c8 46%, #0b1a5c 100%);
+  --grad-action: linear-gradient(135deg, #2b6de0 0%, #1c4fc0 44%, #0b1a5c 100%); /* white text reads on all of it */
   --grad-deep: linear-gradient(120deg, #050a28 0%, #0a1650 52%, #153591 100%);
 
   --calm: #0b8f9c;

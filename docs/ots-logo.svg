@@ -2,6 +2,7 @@
   <title>OTS — On the Spot</title>
   <style>
     .o path { fill: url(#mark); transform-origin: 50px 50px; animation: fly 10s cubic-bezier(.75,0,.15,1) infinite both; }
+    .whole { fill: url(#mark); animation: whole 10s linear infinite both; }
     .rest { animation: rest 10s ease-out infinite both; }
     .tag { font: 600 30px ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #c9dcf7; letter-spacing: .02em; animation: rest 10s ease-out infinite both; }
     @keyframes fly {
@@ -10,12 +11,17 @@
       20%, 94% { opacity: 1; transform: none; }
       100% { opacity: 0; transform: none; }
     }
+    @keyframes whole {
+      0%, 20% { opacity: 0; }
+      21%, 94% { opacity: 1; }
+      100% { opacity: 0; }
+    }
     @keyframes rest {
       0%, 19% { opacity: 0; transform: translateX(14px); }
       25%, 94% { opacity: 1; transform: none; }
       100% { opacity: 0; transform: none; }
     }
-    @media (prefers-reduced-motion: reduce) { .o path, .rest, .tag { animation: none; } }
+    @media (prefers-reduced-motion: reduce) { .o path, .whole, .rest, .tag { animation: none; } }
   </style>
   <defs>
     <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
@@ -40,6 +46,8 @@
       <path d="M72.70 5.45A50 50 0 0 1 99.77 54.79L77.87 52.68A28 28 0 0 0 62.71 25.05Z" style="--x:-60px;--y:120px;--r:150deg;animation-delay:0.21000000000000002s"/>
       <path d="M99.81 54.36A50 50 0 0 1 67.10 96.98L59.58 76.31A28 28 0 0 0 77.89 52.44Z" style="--x:-230px;--y:60px;--r:260deg;animation-delay:0.28s"/>
     </g>
+    <!-- Once the five pieces have met, the ring in one piece lies over them, so that no seam shows. -->
+    <path class="whole" d="M32.90 96.98A50 50 0 1 1 67.10 96.98L59.58 76.31A28 28 0 1 0 40.42 76.31Z"/>
     <g class="rest">
       <path fill="#fff" d="M112 0H192V22H163V100L141 72V22H112Z"/>
       <path fill="#9bd7ff" d="M134 79L156 107H134Z"/>
