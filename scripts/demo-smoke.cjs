@@ -1167,6 +1167,77 @@ async function memoryVisit(browser, frameUrl) {
   await context.close();
 }
 
+/**
+ * As a folder on a web host the demo keeps a copy of itself in the browser
+ * (demo/sw.js), so that it opens without a connection. On this machine it only
+ * does so when the address asks for it. Visit once, cut every connection, and
+ * the demo has to open again, in the window that was open and in a new one.
+ */
+async function keptCopyVisit(browser) {
+  // The map tiles are out of reach from the start, as they are once the connection is cut.
+  const { context, page } = await openWindow(browser, { tilesUnreachable: true });
+  const keptFiles = () =>
+    page.evaluate(async () => {
+      const kept = [];
+      for (const name of await caches.keys()) for (const request of await (await caches.open(name)).keys()) kept.push(request.url);
+      return kept;
+    });
+
+  await step('kept copy: the plain address on this machine keeps none', page, async () => {
+    await page.goto(baseUrl);
+    await waitForMap(page);
+    const workers = await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length);
+    check(workers === 0, `the demo registered ${workers} service worker(s) without being asked to`);
+  });
+
+  await step('kept copy: asked for, every file the build names is kept', page, async () => {
+    await page.goto(`${baseUrl}?offline-copy`);
+    await waitForMap(page);
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    const worker = await (await fetch(new URL('sw.js', baseUrl))).text();
+    const named = JSON.parse(/^const FILES = (\[.*\]);$/m.exec(worker)[1]).map((file) => new URL(file, baseUrl).href);
+    check(named.length > 10, `sw.js names only ${named.length} files`);
+    // Every file the page itself loads has to be among them, or the kept copy would not start.
+    const loaded = await page.evaluate(() => performance.getEntriesByType('resource').map((entry) => entry.name));
+    const own = loaded.filter((url) => url.startsWith(new URL(baseUrl).origin) && !url.endsWith('sw.js'));
+    const unnamed = own.filter((url) => !named.includes(url.split('?')[0]));
+    check(unnamed.length === 0, `the page loads files sw.js does not name: ${unnamed.join(', ')}`);
+    await page.waitForFunction(
+      async (wanted) => {
+        const kept = new Set();
+        for (const name of await caches.keys()) for (const request of await (await caches.open(name)).keys()) kept.add(request.url);
+        return wanted.every((url) => kept.has(url));
+      },
+      named,
+      { timeout: 30_000 },
+    );
+  });
+
+  await step('kept copy: with every connection cut, the demo opens again with its activities', page, async () => {
+    await context.setOffline(true);
+    await page.reload();
+    await waitForMap(page);
+    check((await pins(page).count()) > 0, 'no pins on the map after reloading without a connection');
+    await page.locator('.leaflet-control-attribution', { hasText: 'Offline map' }).waitFor();
+  });
+
+  await step('kept copy: a window opened while cut off starts too, on the screen its address names', page, async () => {
+    const second = watch(await context.newPage(), { tilesUnreachable: true });
+    await second.goto(`${baseUrl}?offline-copy#/tickets`);
+    await second.getByRole('heading', { name: 'My tickets' }).waitFor();
+    await second.close();
+  });
+
+  await step('kept copy: nothing was kept that the build did not name, and nothing from another site', page, async () => {
+    const kept = await keptFiles();
+    const origin = new URL(baseUrl).origin;
+    const foreign = kept.filter((url) => !url.startsWith(origin));
+    check(foreign.length === 0, `kept from another site: ${foreign.join(', ')}`);
+  });
+
+  await context.close();
+}
+
 /** Every visit, by the name SMOKE_ONLY knows it under. Each starts with a browser window of its own. */
 const VISITS = {
   full: fullVisit,
@@ -1174,6 +1245,7 @@ const VISITS = {
   'tile-hiccup': tileHiccupVisit,
   'two-tabs': twoTabsVisit,
   'slow-storage': slowStorageVisit,
+  'kept-copy': keptCopyVisit,
   'cannot-start': async (browser) => {
     await cannotStartVisit(browser, baseUrl, 'folder');
     if (singleFileUrl) await cannotStartVisit(browser, singleFileUrl, 'one file');

@@ -28,7 +28,7 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
 
 **As a single file.** [`OTS.html`](https://cri445.github.io/OTS-On-the-Spot-/OTS.html) is the same demo packed into one self-contained file (about 5 MB, real street maps of four cities included). Open the link and save the page, or take the file from the [`gh-pages` branch](https://github.com/Cri445/OTS-On-the-Spot-/tree/gh-pages). Double-click it, e-mail it, or upload it to any web host — it needs nothing else.
 
-**On a phone, like an app.** Open the live demo and choose *Add to Home Screen* (iPhone: the Share button; Android: the browser menu). It gets its own icon and opens without the browser's address bar.
+**On a phone, like an app.** Open the live demo and choose *Add to Home Screen* (iPhone: the Share button; Android: the browser menu, or **Demo guide → Keep OTS on your home screen**). It gets its own icon and opens without the browser's address bar. The live demo keeps a copy of itself in the browser, so after the first visit it opens without a connection too; the map then is the one the app carries with it.
 
 **On your machine, with the real server.** See [Run it](#run-it).
 
@@ -154,6 +154,8 @@ Open <http://localhost:5173>. The map starts with sample activities in four citi
 There are three ways to put OTS in front of people.
 
 **1. The browser-only demo on GitHub Pages.** `npm run build:demo` writes plain static files that run the whole app — server logic included — inside the visitor's browser, with their data kept in that browser. The workflow in `.github/workflows/ci.yml` publishes it to the `gh-pages` branch on every push to `main`, but only once that same commit has passed the type-check, the tests and the browser checks (`npm run smoke`); a commit that fails any of them leaves the live demo as it was. **Run workflow** on the Actions page does the same by hand. If the live demo link shows "404", switch Pages on once: repository **Settings → Pages → Build and deployment → Deploy from a branch → `gh-pages` / root**.
+
+Served over https, that folder also registers a small service worker (`demo/sw.js`, written to `dist-demo/sw.js` with the names of the built files), which is what lets the demo open without a connection and sit on a home screen. Any static host works the same way: upload the contents of `dist-demo/`.
 
 **2. One file, anywhere.** `npm run build:file` writes `dist-file/OTS.html`. Upload it to any web host, attach it to an e-mail, or open it from disk.
 
