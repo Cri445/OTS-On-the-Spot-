@@ -95,8 +95,11 @@ function watch(page, { tilesUnreachable = false } = {}) {
  * server cannot be reached at all, so the demo falls back to its offline map.
  * With `firstTileFails` it fails once, for the first tile asked for, and
  * answers the others a moment later: the failure is in before any tile is.
+ * `tileServer` is for a visit that changes its mind on the way: its `answers`
+ * says what becomes of a request, given its number: "tile" for a tile, "error"
+ * for a failure, "nothing" to leave it hanging as a line that has gone dead does.
  */
-async function openWindow(browser, { tilesUnreachable = false, firstTileFails = false } = {}) {
+async function openWindow(browser, { tilesUnreachable = false, firstTileFails = false, tileServer = null } = {}) {
   visitBroken = false;
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   context.setDefaultTimeout(15_000);
@@ -111,12 +114,14 @@ async function openWindow(browser, { tilesUnreachable = false, firstTileFails = 
   let tilesAsked = 0;
   await context.route(/\/\/tile\.openstreetmap\.org\//, async (route) => {
     const nth = ++tilesAsked;
-    if (tilesUnreachable || (firstTileFails && nth === 1)) return route.abort();
+    const answer = tileServer ? tileServer.answers(nth) : 'tile';
+    if (tilesUnreachable || (firstTileFails && nth === 1) || answer === 'error') return route.abort();
+    if (answer === 'nothing') return;
     if (firstTileFails) await sleep(300);
     return route.fulfill({ status: 200, contentType: 'image/svg+xml', body: BLANK_TILE });
   });
   await context.route(/\/\/nominatim\.openstreetmap\.org\//, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));
-  const page = watch(await context.newPage(), { tilesUnreachable: tilesUnreachable || firstTileFails });
+  const page = watch(await context.newPage(), { tilesUnreachable: tilesUnreachable || firstTileFails || Boolean(tileServer) });
   return { context, page };
 }
 
@@ -491,6 +496,96 @@ async function tileHiccupVisit(browser) {
   await context.close();
 }
 
+/** The credit line of the first map on the page, on one line. */
+const creditOf = async (page) => (await page.locator('.map-canvas .leaflet-control-attribution').first().innerText()).replace(/\s+/g, ' ').trim();
+
+/** Drag the first map on the page by so many pixels, the way a visitor would. */
+async function dragMap(page, dx, dy) {
+  const box = await page.locator('.map-canvas').first().boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy, { steps: 8 });
+  await page.mouse.up();
+}
+
+/**
+ * A tile server that goes away in the middle of a visit and comes back later,
+ * as on a train: the visitor has the real map, loses the network, moves the
+ * map, and must get the offline map in place of grey squares. When the tiles
+ * can be had again the real map returns. The same when the tile server does
+ * not refuse but simply stops answering. And a browser that still has a tile
+ * or two from an earlier visit is no reason to keep the offline map away.
+ */
+async function tilesCutVisit(browser) {
+  console.log('With a tile server that goes away and comes back: the offline map stands in');
+  const tileServer = { gives: 'tile', answers: () => tileServer.gives };
+  const { context, page } = await openWindow(browser, { tileServer });
+  const map = page.locator('.map-canvas').first();
+  /** Waits for the offline map to be on show, drawn, with nothing of the real map left and its own credit line. */
+  const offlineMapStandsIn = async (timeout) => {
+    await map.locator('.leaflet-control-attribution', { hasText: 'Offline map' }).waitFor({ timeout });
+    let view = null;
+    for (const until = Date.now() + 15_000; Date.now() < until && !(view && view.drawn); await sleep(100)) view = await mapView(page);
+    check(view && view.drawn, `the offline map was never drawn: ${JSON.stringify(view)}`);
+    check((await map.locator('img.leaflet-tile').count()) === 0, 'tiles of the real map are still on the page, under or over the offline map');
+    const credit = await creditOf(page);
+    check(/^Offline map: street detail for .* \| \u00a9 OpenStreetMap contributors, Protomaps$/.test(credit), `the credit line should be the offline map's alone, it reads "${credit}"`);
+  };
+
+  await step('real map: it is on show while the tile server answers', page, async () => {
+    await page.goto(baseUrl);
+    await waitForMap(page);
+    await map.locator('img.leaflet-tile-loaded').nth(5).waitFor();
+    check((await map.locator('canvas.leaflet-tile').count()) === 0, 'the offline map is on show although the tile server answers');
+  });
+
+  await step('real map: when the tile server goes away and the map is moved, the offline map takes over', page, async () => {
+    tileServer.gives = 'error';
+    // Far enough for a column of new tiles, near enough to stay among the streets of the opening city.
+    await dragMap(page, -300, 0);
+    await offlineMapStandsIn(5000);
+    const share = await shareOfColours(page, STREET_COLOURS);
+    check(share >= STREET_SHARE / 2, `expected the streets of the offline map where the real map was, but only ${(share * 100).toFixed(1)}% of the view has their colour`);
+  });
+
+  await step('real map: it comes back when the tile server does and the map is moved again', page, async () => {
+    tileServer.gives = 'tile';
+    // The app waits a little before it tries the tile server again, and tries when the map is moved: keep nudging it.
+    let back = false;
+    for (let nudges = 0; nudges < 40 && !back; nudges++) {
+      await dragMap(page, nudges % 2 ? 30 : -30, 0);
+      await sleep(700);
+      back = (await map.locator('canvas.leaflet-tile').count()) === 0 && (await map.locator('img.leaflet-tile-loaded').count()) >= 6;
+    }
+    check(back, 'the real map did not come back within half a minute of the tile server answering again');
+    const credit = await creditOf(page);
+    check(/OpenStreetMap/.test(credit) && !/Offline map/.test(credit), `the credit line should be the tile server's again, it reads "${credit}"`);
+    check((await map.locator('img.leaflet-tile:not(.leaflet-tile-loaded)').count()) === 0, 'the real map came back with tiles missing');
+  });
+
+  await step('real map: a tile server that stops answering altogether is not waited for long', page, async () => {
+    // No tile and no failure either: a browser left to itself waits for minutes.
+    tileServer.gives = 'nothing';
+    // Down this time, to a row of tiles this visit has not asked for yet: the browser hands out the ones it has without asking again.
+    await dragMap(page, 0, -300);
+    await offlineMapStandsIn(25_000);
+  });
+
+  await context.close();
+
+  // Only the very first tile is answered, as when the browser has kept one from an earlier visit and the network is gone.
+  const kept = await openWindow(browser, { tileServer: { answers: (nth) => (nth === 1 ? 'tile' : 'error') } });
+  await step('real map: one tile the browser still has does not keep the offline map away', kept.page, async () => {
+    await kept.page.goto(baseUrl);
+    await waitForMap(kept.page);
+    await kept.page.locator('.map-canvas .leaflet-control-attribution', { hasText: 'Offline map' }).first().waitFor();
+    let view = null;
+    for (const until = Date.now() + 15_000; Date.now() < until && !(view && view.drawn); await sleep(100)) view = await mapView(kept.page);
+    check(view && view.drawn, `the offline map was never drawn: ${JSON.stringify(view)}`);
+  });
+  await kept.context.close();
+}
+
 /** The demo cities as the server lists them: the offline map has to have the streets of each. */
 function demoCities() {
   const source = fs.readFileSync(path.join(__dirname, '..', 'server', 'config.ts'), 'utf8');
@@ -505,6 +600,8 @@ const STREET_COLOURS = [0xffffff, 0xdce3ef, 0xc8d3e6];
 const STREET_SHARE = 0.04;
 /** The colour of water on the offline map (OFFLINE_MAP_COLOURS.water). */
 const WATER_COLOUR = 0xc4e1ff;
+/** The colour of plain land on the offline map (OFFLINE_MAP_COLOURS.land). */
+const LAND_COLOUR = 0xeef2f9;
 /**
  * Places around each demo city whose kind nobody argues about, as [latitude, longitude], read off the real
  * map: open water, and dry land. A map that is shifted by a few streets, turned or mirrored shows land where
@@ -832,6 +929,87 @@ async function offlineMapVisit(browser) {
   }
 
   await context.close();
+}
+
+/**
+ * The data of the offline map has trouble on the way. The file with the
+ * streets of the opening city fails the first time it is asked for, and takes
+ * its time the second: the map has to show what it has in the meantime, ask
+ * again by itself, and draw the streets when they arrive, with nobody touching
+ * it. Then a file arrives cut in half, which used to freeze the page for good.
+ */
+async function mapDataHiccupVisit(browser) {
+  console.log('With map data that fails on the way: the offline map recovers');
+  const [city] = demoCities();
+  /** A window without a tile server, in which the first answer for one data file is ours to decide. How often the file was asked for is counted. */
+  const openWith = async (file, firstAnswer) => {
+    const opened = await openWindow(browser, { tilesUnreachable: true });
+    const state = { asked: 0, held: null };
+    await opened.context.route(new RegExp(`/${file}-[^/]*\\.bin(\\?|$)`), async (route) => {
+      if (++state.asked === 1) return firstAnswer(route);
+      // The second answer is kept back until the visit lets it go, so that there is time to look at the map without the file.
+      await new Promise((release) => (state.held = release));
+      return route.continue();
+    });
+    return { ...opened, state };
+  };
+  const letGoWhenAsked = async (state, what) => {
+    for (const until = Date.now() + 15_000; Date.now() < until && !state.held; await sleep(100));
+    check(state.held, `${what} was asked for ${state.asked} time(s): it should have been asked for again without anybody touching the map`);
+    state.held();
+  };
+
+  {
+    const { context, page, state } = await openWith(city.id, (route) => route.abort());
+    await step('offline map: while the streets of a city fail to load, the map shows what it has', page, async () => {
+      await page.goto(baseUrl);
+      await waitForMap(page);
+      let view = null;
+      for (const until = Date.now() + 15_000; Date.now() < until && !(view && view.drawn); await sleep(100)) view = await mapView(page);
+      check(view && view.drawn, `the map was never drawn without the streets of ${city.name}: ${JSON.stringify(view)}`);
+      const streets = await shareOfColours(page, STREET_COLOURS, [city.lat, city.lng]);
+      check(streets < STREET_SHARE / 4, `expected no streets while their file has not arrived, but ${(streets * 100).toFixed(1)}% of the centre has their colour`);
+      // What it has is the map of the whole world, which up close is plain land and water.
+      const coarse = await shareOfColours(page, [LAND_COLOUR, WATER_COLOUR], [city.lat, city.lng]);
+      check(coarse > 0.9, `expected the coarse map of the world in the meantime, but only ${(coarse * 100).toFixed(0)}% of the centre is land or water`);
+    });
+    await step('offline map: the file is asked for again, and the streets are drawn when it arrives, with nobody touching the map', page, async () => {
+      await letGoWhenAsked(state, `the file of ${city.name}`);
+      let share = 0;
+      for (const until = Date.now() + 15_000; Date.now() < until && share < STREET_SHARE; await sleep(100)) share = await shareOfColours(page, STREET_COLOURS, [city.lat, city.lng]);
+      check(share >= STREET_SHARE, `expected the streets of ${city.name} once their file had arrived, but only ${(share * 100).toFixed(1)}% of the centre has their colour`);
+    });
+    await context.close();
+  }
+
+  {
+    const cutInHalf = async (route) => {
+      const whole = await (await route.fetch()).body();
+      return route.fulfill({ status: 200, contentType: 'application/octet-stream', body: whole.subarray(0, whole.length >> 1) });
+    };
+    const { context, page, state } = await openWith('world', cutInHalf);
+    await step('offline map: a data file that arrives cut in half does not freeze the page', page, async () => {
+      await page.goto(baseUrl);
+      await waitForMap(page);
+      await page.locator('.map-canvas .leaflet-control-attribution', { hasText: 'Offline map' }).first().waitFor();
+      for (const until = Date.now() + 15_000; Date.now() < until && !state.asked; await sleep(50));
+      check(state.asked, 'the map of the world was never asked for');
+      await staysResponsive(page, 'reading a map file that was cut in half', () => sleep(200), 3000);
+    });
+    await step('offline map: the file is asked for again, and the world is drawn from the whole one', page, async () => {
+      await letGoWhenAsked(state, 'the file of the world');
+      // From far enough out that only the map of the world has anything to show.
+      const zoomOut = page.locator('.leaflet-control-zoom-out');
+      for (let clicks = 0; clicks < 9; clicks++) {
+        await zoomOut.click();
+        await sleep(350);
+      }
+      let land = 0;
+      for (const until = Date.now() + 15_000; Date.now() < until && land < 0.1; await sleep(100)) land = await shareOfColours(page, [LAND_COLOUR]);
+      check(land >= 0.1, `expected the land around ${city.name} on the map of the world, but only ${(land * 100).toFixed(1)}% of the view has its colour`);
+    });
+    await context.close();
+  }
 }
 
 /**
@@ -1242,7 +1420,9 @@ async function keptCopyVisit(browser) {
 const VISITS = {
   full: fullVisit,
   offline: offlineMapVisit,
+  'map-data-hiccup': mapDataHiccupVisit,
   'tile-hiccup': tileHiccupVisit,
+  'tiles-cut': tilesCutVisit,
   'two-tabs': twoTabsVisit,
   'slow-storage': slowStorageVisit,
   'kept-copy': keptCopyVisit,

@@ -3,8 +3,8 @@ import L from 'leaflet';
 import { categoryGlyphMarkup } from './glyphs';
 import type { ActivitySummary, MapArea } from '../../shared/types';
 import { useApp } from '../app-context';
+import { addBaseLayer } from '../lib/base-layer';
 import { phaseOf, type LatLng } from '../lib/format';
-import { offlineLayer } from '../lib/offline-map';
 
 export interface MapView {
   lat: number;
@@ -68,30 +68,6 @@ function baseMap(el: HTMLElement, view: MapView, tileUrl: string, attribution: s
   addBaseLayer(map, tileUrl, attribution);
   if (interactive) L.control.zoom({ position: 'bottomright' }).addTo(map);
   return map;
-}
-
-/**
- * Real map tiles, or the offline map that ships with the app: when the app is
- * set to use it (TILE_URL=offline; "sketch" is its older name), or when the
- * tile server cannot be reached at all (no network, or one that blocks it).
- * One stray failure after tiles have been loading changes nothing.
- */
-function addBaseLayer(map: L.Map, tileUrl: string, attribution: string): void {
-  if (tileUrl === 'offline' || tileUrl === 'sketch') {
-    offlineLayer().addTo(map);
-    return;
-  }
-  const tiles = L.tileLayer(tileUrl, { attribution, maxZoom: 19 }).addTo(map);
-  let loaded = 0;
-  let failed = 0;
-  let swapped = false;
-  tiles.on('tileload', () => loaded++);
-  tiles.on('tileerror', () => {
-    if (swapped || loaded > 0 || ++failed < 2) return;
-    swapped = true;
-    tiles.remove();
-    offlineLayer().addTo(map);
-  });
 }
 
 /** Keep Leaflet's idea of the map size in step with its container. */

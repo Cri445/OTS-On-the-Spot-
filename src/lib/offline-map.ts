@@ -103,16 +103,30 @@ const NAME_BOXES: ReadonlyArray<ReadonlyArray<Box>> = [0, 1, 2].map((level) =>
 // ---- Loading the data -------------------------------------------------------
 
 interface DataFile {
+  url: string;
   state: 'new' | 'loading' | 'ready' | 'failed';
   patches: OfflinePatch[];
-  failedAt: number;
+  /** When it was last asked for. */
+  askedAt: number;
+  /** How many times in a row it has failed to arrive, and when it is due to be asked for again. */
+  failures: number;
+  retryAt: number;
+  retry: ReturnType<typeof setTimeout> | null;
 }
 
 const dataFiles = new Map<string, DataFile>();
-/** Called whenever a file has arrived or has turned out to be unavailable. */
-const onData = new Set<() => void>();
 
-async function unpacked(url: string): Promise<Uint8Array> {
+/** How long a file that failed to arrive is left alone before it is asked for again: longer every time, so a host that is down is not pestered. */
+const RETRY_AFTER_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
+/**
+ * How long tiles wait for a file that is on its way before they are drawn
+ * from what has arrived. Most of the time a file is there well within this,
+ * and waiting saves drawing everything twice. On a slow line it is not, and
+ * a coarse map now is better than a fine one in half a minute.
+ */
+const PATIENCE_MS = 2_000;
+
+async function unpacked(url: string, failures: number): Promise<Uint8Array> {
   let packed: Uint8Array;
   if (url.startsWith('data:')) {
     // A page that is one single file carries the data inside itself (scripts/single-file.cjs puts it there): no network needed.
@@ -120,7 +134,8 @@ async function unpacked(url: string): Promise<Uint8Array> {
     packed = new Uint8Array(text.length);
     for (let i = 0; i < text.length; i++) packed[i] = text.charCodeAt(i);
   } else {
-    const response = await fetch(url, { signal: AbortSignal.timeout?.(15_000) });
+    // A file that failed before is given longer, and fetched afresh: what the browser kept of it may be the damaged copy.
+    const response = await fetch(url, { cache: failures ? 'reload' : 'default', signal: AbortSignal.timeout?.(15_000 * Math.min(4, failures + 1)) });
     if (!response.ok) throw new Error(`${url}: ${response.status}`);
     packed = new Uint8Array(await response.arrayBuffer());
   }
@@ -129,7 +144,7 @@ async function unpacked(url: string): Promise<Uint8Array> {
       const stream = new Blob([packed as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'));
       return new Uint8Array(await new Response(stream).arrayBuffer());
     } catch {
-      // Unpacked the slow way below.
+      // Unpacked the slow way below, which says for certain whether the file is damaged.
     }
   }
   return gunzip(packed);
@@ -155,28 +170,70 @@ function inPortions<T>(steps: Generator<void, T>): Promise<T> {
   });
 }
 
-/** The file with this name, fetched if it has not been asked for yet. A failed fetch is tried again after a while. */
+/** Fetch a file and read it. However that ends, the tiles that want the file hear of it. */
+function load(file: DataFile): void {
+  if (file.retry !== null) clearTimeout(file.retry);
+  file.retry = null;
+  file.state = 'loading';
+  file.askedAt = Date.now();
+  // Tiles wait for a first try only so long; the queue has to look again when that time is up.
+  if (!file.failures) setTimeout(pumpSoon, PATIENCE_MS + 50);
+  unpacked(file.url, file.failures)
+    .then((bytes) => inPortions(readOfflineFileInSteps(bytes)))
+    .then((patches) => {
+      file.patches = patches;
+      for (const patch of patches) siblings.set(patch, patches);
+      file.state = 'ready';
+      file.failures = 0;
+    })
+    .catch(() => {
+      // Cut short, damaged or not there at all: a failed file, to be asked for again after a pause.
+      file.state = 'failed';
+      file.retryAt = Date.now() + RETRY_AFTER_MS[Math.min(file.failures, RETRY_AFTER_MS.length - 1)];
+      file.failures++;
+      retryInTime(file);
+    })
+    .finally(() => arrived(file));
+}
+
+/** Whether a tile on a map is drawn from this file. */
+const wanted = (file: DataFile): boolean => {
+  for (const job of tiles.values()) if (job.files.includes(file)) return true;
+  return false;
+};
+
+/**
+ * See to it that a failed file is asked for again when its pause is over, as
+ * long as a tile on a map wants it. With no such tile nothing is fetched: the
+ * next tile that asks for the file starts this again.
+ */
+function retryInTime(file: DataFile): void {
+  // What is inside the page itself will not be any different the next time.
+  if (file.retry !== null || file.url.startsWith('data:')) return;
+  file.retry = setTimeout(() => {
+    file.retry = null;
+    if (file.state === 'failed' && wanted(file)) load(file);
+  }, Math.max(0, file.retryAt - Date.now()));
+}
+
+// The network is back: no reason to sit out the rest of a pause.
+window.addEventListener('online', () => {
+  for (const file of dataFiles.values()) {
+    if (file.state === 'failed' && !file.url.startsWith('data:') && wanted(file)) load(file);
+  }
+});
+
+/** The file with this name, fetched if it has not been asked for yet. One that failed to arrive is tried again after a while. */
 function dataFile(id: string, url: string): DataFile {
   let file = dataFiles.get(id);
-  if (!file) dataFiles.set(id, (file = { state: 'new', patches: [], failedAt: 0 }));
-  if (file.state === 'new' || (file.state === 'failed' && Date.now() - file.failedAt > 20_000)) {
-    const loading = file;
-    loading.state = 'loading';
-    unpacked(url)
-      .then((bytes) => inPortions(readOfflineFileInSteps(bytes)))
-      .then((patches) => {
-        loading.patches = patches;
-        for (const patch of loading.patches) siblings.set(patch, loading.patches);
-        loading.state = 'ready';
-      })
-      .catch(() => {
-        loading.state = 'failed';
-        loading.failedAt = Date.now();
-      })
-      .finally(() => onData.forEach((tell) => tell()));
-  }
+  if (!file) dataFiles.set(id, (file = { url, state: 'new', patches: [], askedAt: 0, failures: 0, retryAt: 0, retry: null }));
+  if (file.state === 'new') load(file);
+  else if (file.state === 'failed') retryInTime(file);
   return file;
 }
+
+/** Whether tiles wait for a file before they are drawn: only for a first try, and not for long. After that they are drawn without it, and again when it arrives. */
+const awaited = (file: DataFile): boolean => file.state === 'new' || (file.state === 'loading' && !file.failures && Date.now() - file.askedAt < PATIENCE_MS);
 
 /** Whether a tile reaches into a box given as [west, north, east, south] in fractions of the world. */
 function tileTouches(box: Box, z: number, x: number, y: number): boolean {
@@ -1026,6 +1083,7 @@ function drawTile(canvas: HTMLCanvasElement, z: number, x: number, y: number, ra
 
 // ---- Drawing in portions ------------------------------------------------------
 
+/** One tile on a map, from the moment the map asks for it until the map lets go of it. */
 interface Job {
   canvas: HTMLCanvasElement;
   z: number;
@@ -1035,20 +1093,49 @@ interface Job {
   files: DataFile[];
   recipe: Recipe | null;
   layer: OfflineLayerClass;
-  done: L.DoneCallback;
+  /** Tells the map that the tile is there. Null once the map has been told. */
+  done: L.DoneCallback | null;
+  /** Whether the tile is in the queue to be drawn. */
+  queued: boolean;
+  /** The files the tile was last drawn without, because they had not arrived. It is drawn again when one of them does. */
+  owed: DataFile[];
 }
 
+/** Every tile that is on a map now, by its canvas. */
+const tiles = new Map<HTMLElement, Job>();
+/** The tiles to be drawn. */
 const waiting: Job[] = [];
 let pumping = false;
 
 const channel = typeof MessageChannel === 'undefined' ? null : new MessageChannel();
 if (channel) channel.port1.onmessage = () => pump();
-const pumpSoon = (): void => {
+function pumpSoon(): void {
   if (pumping) return;
   pumping = true;
   if (channel) channel.port2.postMessage(0);
   else setTimeout(pump, 0);
-};
+}
+
+/** Take a tile out of the queue. */
+function unqueue(job: Job): void {
+  const at = job.queued ? waiting.indexOf(job) : -1;
+  if (at >= 0) waiting.splice(at, 1);
+  job.queued = false;
+}
+
+/** A file has arrived, or has turned out not to be there for now. */
+function arrived(file: DataFile): void {
+  if (file.state === 'ready') {
+    // Every tile that was drawn without this file is drawn again, now from all there is.
+    for (const job of tiles.values()) {
+      if (job.queued || !job.owed.includes(file)) continue;
+      job.recipe = null;
+      job.queued = true;
+      waiting.push(job);
+    }
+  }
+  pumpSoon();
+}
 
 /**
  * Draw the next waiting tile, then let the page do something else and carry on
@@ -1063,14 +1150,14 @@ function pump(): void {
   let next = -1;
   for (let i = 0; i < waiting.length; i++) {
     const job = waiting[i];
-    if (job.files.some((file) => file.state === 'loading' || file.state === 'new')) continue;
+    if (job.files.some(awaited)) continue;
     if (next < 0) next = i;
     if (job.z === job.layer.currentZoom()) {
       next = i;
       break;
     }
   }
-  // Nothing can be drawn before its data has arrived; `onData` starts this again when it has.
+  // The rest wait for their data; `arrived` starts this again when it is there, or when they have waited long enough.
   if (next < 0) return;
   const job = waiting[next];
   try {
@@ -1082,18 +1169,22 @@ function pump(): void {
         else if (performance.now() >= until) return pumpSoon();
       }
     }
-    waiting.splice(next, 1);
-    drawTile(job.canvas, job.z, job.x, job.y, job.ratio, job.recipe);
-    job.done(undefined, job.canvas);
+    unqueue(job);
+    job.owed = job.files.filter((file) => file.state !== 'ready');
+    // A tile with nothing at all to show yet is left as it is, with the level before it or the plain background showing, until a file arrives.
+    if (job.recipe.shapes.length || !job.owed.length) {
+      drawTile(job.canvas, job.z, job.x, job.y, job.ratio, job.recipe);
+      job.done?.(undefined, job.canvas);
+      job.done = null;
+    }
   } catch (err) {
     // One tile that cannot be drawn must not hold up the others.
-    if (waiting[next] === job) waiting.splice(next, 1);
-    job.done(err instanceof Error ? err : new Error(String(err)), job.canvas);
+    unqueue(job);
+    job.done?.(err instanceof Error ? err : new Error(String(err)), job.canvas);
+    job.done = null;
   }
   if (waiting.length) pumpSoon();
 }
-
-onData.add(pumpSoon);
 
 class OfflineLayerClass extends L.GridLayer {
   private narrow = false;
@@ -1102,7 +1193,9 @@ class OfflineLayerClass extends L.GridLayer {
     const ratio = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = Math.round(TILE * ratio);
-    waiting.push({ canvas, z: coords.z, x: coords.x, y: coords.y, ratio: canvas.width / TILE, files: filesFor(coords.z, coords.x, coords.y), recipe: null, layer: this, done });
+    const job: Job = { canvas, z: coords.z, x: coords.x, y: coords.y, ratio: canvas.width / TILE, files: filesFor(coords.z, coords.x, coords.y), recipe: null, layer: this, done, queued: true, owed: [] };
+    tiles.set(canvas, job);
+    waiting.push(job);
     pumpSoon();
     return canvas;
   }
@@ -1132,15 +1225,19 @@ class OfflineLayerClass extends L.GridLayer {
     map.off('zoomend', this.showBackground, this);
     map.off('resize', this.fitCredit, this);
     map.getContainer().style.background = '';
-    for (let i = waiting.length - 1; i >= 0; i--) if (waiting[i].layer === this) waiting.splice(i, 1);
+    for (const job of [...tiles.values()]) if (job.layer === this) this.letGo(job);
     return super.onRemove(map);
   }
 
-  /** A tile that has left the screen before its turn came is not drawn any more. */
+  /** A tile that has left the map is not drawn any more: not when its turn comes, and not when a file it lacked arrives. */
   private forget(event: L.TileEvent): void {
-    const tile: HTMLElement = event.tile;
-    const at = waiting.findIndex((job) => job.canvas === tile);
-    if (at >= 0) waiting.splice(at, 1);
+    const job = tiles.get(event.tile);
+    if (job) this.letGo(job);
+  }
+
+  private letGo(job: Job): void {
+    unqueue(job);
+    tiles.delete(job.canvas);
   }
 
   /** Behind tiles that are still to come: the colour most of the view will have. From far away that is the sea. */
