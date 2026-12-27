@@ -7,7 +7,7 @@ import { useApp } from '../app-context';
 import { sandboxed } from '../lib/app-url';
 import { copyText } from '../lib/clipboard';
 import { prettyCode } from '../lib/format';
-import { Modal, Spinner } from './ui';
+import { Form, Modal, Spinner } from './ui';
 
 /**
  * Turn two-step login on: give your password, scan the QR with an authenticator
@@ -24,8 +24,7 @@ export function TwoFactorSetup({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function begin(e: React.FormEvent) {
-    e.preventDefault();
+  async function begin() {
     setBusy(true);
     setError(null);
     try {
@@ -39,8 +38,7 @@ export function TwoFactorSetup({ onClose }: { onClose: () => void }) {
     }
   }
 
-  async function confirm(e: React.FormEvent) {
-    e.preventDefault();
+  async function confirm() {
     setBusy(true);
     setError(null);
     try {
@@ -99,7 +97,7 @@ export function TwoFactorSetup({ onClose }: { onClose: () => void }) {
   return (
     <Modal title="Turn on two-step login" onClose={onClose}>
       {!setup && (
-        <form className="stack" onSubmit={begin}>
+        <Form className="stack" onSubmit={begin}>
           <p className="lede">First, your password. It makes sure it is you who changes how this account logs in.</p>
           <label className="field">
             <span>Password</span>
@@ -113,10 +111,10 @@ export function TwoFactorSetup({ onClose }: { onClose: () => void }) {
           <button className="btn btn--primary btn--block" disabled={busy || !password}>
             {busy && <Spinner />} Continue
           </button>
-        </form>
+        </Form>
       )}
       {setup && (
-        <form className="stack" onSubmit={confirm}>
+        <Form className="stack" onSubmit={confirm}>
           <p className="lede">Scan this with an authenticator app — Google Authenticator, Microsoft Authenticator, 1Password, Authy and the like.</p>
           <img className="qr" src={setup.qr} alt="QR code to scan with your authenticator app" width={220} height={220} />
           <p className="fineprint">
@@ -134,7 +132,7 @@ export function TwoFactorSetup({ onClose }: { onClose: () => void }) {
           <button className="btn btn--primary btn--block" disabled={busy || code.length !== 6}>
             {busy && <Spinner />} Turn on
           </button>
-        </form>
+        </Form>
       )}
     </Modal>
   );
@@ -147,8 +145,7 @@ export function TwoFactorDisable({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
+  async function submit() {
     setBusy(true);
     setError(null);
     try {
@@ -164,7 +161,7 @@ export function TwoFactorDisable({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal title="Turn off two-step login?" onClose={onClose}>
-      <form className="stack" onSubmit={submit}>
+      <Form className="stack" onSubmit={submit}>
         <p className="lede">Your account will be protected by your password alone. Enter it to confirm.</p>
         <label className="field">
           <span>Password</span>
@@ -178,7 +175,7 @@ export function TwoFactorDisable({ onClose }: { onClose: () => void }) {
         <button className="btn btn--dangerfill btn--block" disabled={busy || !password}>
           {busy ? <Spinner /> : <KeyRound size={16} aria-hidden />} Turn off
         </button>
-      </form>
+      </Form>
     </Modal>
   );
 }

@@ -10,6 +10,7 @@ import { sweepOrphanImages } from '../server/images';
 import { DemoPaymentProvider } from '../server/payments';
 import { iso, type Ctx } from '../server/util';
 import { demoWelcomed, setDemoWelcomed } from '../src/lib/demo-welcome';
+import { dropAllDrafts } from '../src/lib/drafts';
 import { createAdapter, type Handle } from './adapter';
 import { allCookies, onCookieChange, restoreCookies } from './cookies';
 import { earlierCookies, earlierWelcome, forgetEarlierStorage } from './earlier-storage';
@@ -225,7 +226,11 @@ export async function startBackend(): Promise<Backend> {
     // A new database knows none of the sessions an earlier one handed out, and nobody has been greeted on it
     // yet: the page starts with no cookies and the greeting still to give. Where storage did not answer it may
     // hold a good save all the same, and nothing of this visit is written there (see save.ts).
-    if (save !== 'unreachable') forgetEarlierStorage();
+    if (save !== 'unreachable') {
+      forgetEarlierStorage();
+      // What was half typed into a form belonged to people and activities of the old database.
+      dropAllDrafts();
+    }
     backend = await startOn(null);
     ownDemoUntold = true;
   }

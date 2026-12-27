@@ -4,7 +4,7 @@ import type { Me } from '../../shared/types';
 import { ApiError, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
 import { LogoMark } from '../components/Logo';
-import { Spinner } from '../components/ui';
+import { Form, Spinner } from '../components/ui';
 
 /** Only follow "next" links that stay inside the app. */
 const safeNext = (raw: string | null) => (raw && raw.startsWith('/') && !raw.startsWith('//') ? raw : '/');
@@ -50,14 +50,12 @@ export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
     }
   }
 
-  function submit(e: React.FormEvent) {
-    e.preventDefault();
+  function submit() {
     if (signup && !ageConfirmed) return setError(`You need to be ${config.minAccountAge} or older to use OTS.`);
     void send(signup ? '/auth/register' : '/auth/login', signup ? { email, password, displayName, ageConfirmed } : { email, password });
   }
 
-  async function submitCode(e: React.FormEvent) {
-    e.preventDefault();
+  async function submitCode() {
     setBusy(true);
     setError(null);
     try {
@@ -86,7 +84,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
           {mark}
           <h1>One more step</h1>
           <p className="muted">{useRecovery ? 'Enter one of the recovery codes you saved when you turned on two-step login.' : 'Enter the 6-digit code from your authenticator app.'}</p>
-          <form className="stack" onSubmit={submitCode}>
+          <Form className="stack" onSubmit={submitCode}>
             <label className="field">
               <span>{useRecovery ? 'Recovery code' : 'Code'}</span>
               <input
@@ -107,7 +105,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
             <button className="btn btn--primary btn--block btn--lg" disabled={busy || code.length < 6}>
               {busy && <Spinner />} Log in
             </button>
-          </form>
+          </Form>
           <p className="authcard__switch">
             <button
               className="link"
@@ -144,7 +142,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
         <h1>{signup ? 'Join OTS' : 'Welcome back'}</h1>
         <p className="muted">{signup ? 'Find something to do tonight — or fill your own party.' : next !== '/' ? 'Log in to carry on where you left off.' : 'Log in to join activities and host your own.'}</p>
 
-        <form className="stack" onSubmit={submit}>
+        <Form className="stack" onSubmit={submit}>
           {signup && (
             <label className="field">
               <span>What should people call you?</span>
@@ -175,7 +173,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
           <button className="btn btn--primary btn--block btn--lg" disabled={busy}>
             {busy && <Spinner />} {signup ? 'Create my account' : 'Log in'}
           </button>
-        </form>
+        </Form>
 
         <p className="authcard__switch">
           {signup ? 'Already have an account?' : 'New here?'} <Link to={other}>{signup ? 'Log in' : 'Create an account'}</Link>

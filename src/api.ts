@@ -44,14 +44,18 @@ export function setTransport(next: Transport): void {
   transport = next;
 }
 
-let authLost: (() => void) | null = null;
+let authLost: (() => string | void) | null = null;
 
 /**
  * Be told when the server answers that nobody is logged in to a call that needs
  * an account: the session ran out, or was ended somewhere else. A wrong
  * password at login is a different answer and does not count.
+ *
+ * The listener may answer with the words it has put on screen about it. The
+ * refused call then fails with those same words, so a screen that reports its
+ * own failures has nothing different to say.
  */
-export function onAuthLost(listener: (() => void) | null): void {
+export function onAuthLost(listener: (() => string | void) | null): void {
   authLost = listener;
 }
 
@@ -64,8 +68,8 @@ async function send<T>(request: ApiRequest): Promise<T> {
   }
   if (res.status < 200 || res.status > 299) {
     const error = (res.body as { error?: { message?: string; code?: string } } | null)?.error;
-    if (res.status === 401 && error?.code === 'auth_required') authLost?.();
-    throw new ApiError(res.status, error?.message ?? 'Something went wrong. Please try again.', error?.code ?? 'error');
+    const told = res.status === 401 && error?.code === 'auth_required' ? authLost?.() : undefined;
+    throw new ApiError(res.status, told || (error?.message ?? 'Something went wrong. Please try again.'), error?.code ?? 'error');
   }
   return res.body as T;
 }

@@ -4,7 +4,7 @@ import { Link, useParams } from 'react-router';
 import type { ActivityDetail, Attendee } from '../../shared/types';
 import { api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
-import { Avatar, Empty, LoadState, Spinner, Stat, VerifiedBadge, cx } from '../components/ui';
+import { Avatar, Empty, Form, LoadState, Spinner, Stat, VerifiedBadge, cx } from '../components/ui';
 import { formatTime, formatWhen, prettyCode } from '../lib/format';
 import { sandboxed } from '../lib/app-url';
 import { useLoad } from '../lib/use-load';
@@ -67,8 +67,7 @@ export function DoorList() {
     }
   }
 
-  async function checkInCode(e: React.FormEvent) {
-    e.preventDefault();
+  async function checkInCode() {
     if (!code.trim()) return;
     setBusy(true);
     try {
@@ -133,7 +132,7 @@ export function DoorList() {
         <Stat label="Ticket sales" value={money(attendees.reduce((sum, x) => sum + x.priceCents, 0))} hint={`before OTS's ${config.commissionBps / 100}%`} />
       </div>
 
-      <form className="checkin" onSubmit={checkInCode}>
+      <Form className="checkin" onSubmit={checkInCode}>
         <label className="search">
           <ScanLine size={18} aria-hidden />
           <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="Ticket code, e.g. ABCD-2345" aria-label="Ticket code" autoComplete="off" autoCapitalize="characters" spellCheck={false} />
@@ -141,7 +140,7 @@ export function DoorList() {
         <button className="btn btn--primary" disabled={busy || !code.trim()}>
           {busy ? <Spinner /> : <Check size={18} aria-hidden />} Check in
         </button>
-      </form>
+      </Form>
       <p className="fineprint">Type the code from a guest's ticket, or scan its QR code with your phone's camera — it opens the check-in for you. You can also just tap a name below.</p>
 
       {attendees.length === 0 ? (

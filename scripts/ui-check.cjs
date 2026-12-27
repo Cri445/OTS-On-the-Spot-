@@ -160,6 +160,163 @@ async function keepsTheKeyboard(page, dialog, opener, what) {
   check(await hasFocus(opener), `${what}: after closing, focus did not go back to what opened it`);
 }
 
+/** Wait until no message is left on screen, so that the ones counted next are new. */
+const noToasts = (page) => page.waitForFunction(() => !document.querySelector('.toast'));
+
+/** After the session ended behind a form, sending it must lead to the login screen and say so once, not twice in different words. */
+async function sentToLogIn(page, v, from) {
+  await page.getByRole('heading', { name: 'Welcome back' }).waitFor();
+  check(v.here() === `/login?next=${encodeURIComponent(from)}`, `the login screen should remember where the visitor was, the address is "${v.here()}"`);
+  await page.waitForTimeout(300);
+  const said = await page.locator('.toast').allInnerTexts();
+  check(said.length === 1 && said[0].startsWith('You were logged out.'), `the visitor should be told once that they were logged out, and was told ${JSON.stringify(said)}`);
+}
+
+/**
+ * The host form is filled in, then the session ends (`endSession` sees to that). After logging in again the
+ * form is back as it was typed. Sending it lets go of what was kept, and so does "Start over".
+ *
+ * A photo that was added is kept where its address outlives the page (`photosAreKept`). The static demo shows
+ * pictures from addresses that die with the page; there the form has to say that the photo is gone.
+ */
+async function hostFormKeepsWhatWasTyped(page, v, stamp, endSession, photosAreKept) {
+  const typed = { title: `Typed before the session ended ${stamp}`, description: 'Bring your own cup.', address: '3 Draft Lane', price: '7' };
+  const fields = { title: page.getByLabel('Title', { exact: true }), description: page.getByLabel(/^Description/), address: page.getByLabel('Address or meeting point'), price: page.locator('.moneyinput input') };
+  const onScreen = async () => JSON.stringify({ title: await fields.title.inputValue(), description: await fields.description.inputValue(), address: await fields.address.inputValue(), price: await fields.price.inputValue() });
+  const note = page.getByText('Picking up where you left off');
+  const photo = page.locator('.photogrid__item img');
+  const pay = () => page.getByRole('dialog', { name: 'Put it on the map' }).getByRole('button', { name: /Pay .* & publish/ });
+
+  await v.go('/host');
+  await fields.description.fill(typed.description);
+  await page.locator('.photogrid input[type=file]').setInputFiles({ name: 'venue.png', mimeType: 'image/png', buffer: await page.screenshot() });
+  await photo.waitFor();
+  await v.fillHostForm(typed);
+  await noToasts(page);
+  await endSession();
+  await pay().click();
+  await sentToLogIn(page, v, '/host');
+  await page.getByRole('button', { name: 'Log in as Demo' }).click();
+  await fields.title.waitFor();
+  check((await onScreen()) === JSON.stringify(typed), `after logging in again the form should hold ${JSON.stringify(typed)}, it holds ${await onScreen()}`);
+  check((await page.locator('.map-canvas--picker .pin-dot').count()) === 1, 'the pin that was dropped is gone');
+  check((await page.getByRole('radio', { name: 'Party', exact: true }).getAttribute('aria-checked')) === 'true' && (await page.getByRole('radio', { name: /Lively/ }).getAttribute('aria-checked')) === 'true', 'the category or the vibe that was picked is gone');
+  await note.waitFor();
+  if (photosAreKept) {
+    await page.waitForFunction(() => document.querySelector('.photogrid__item img')?.complete);
+    check((await photo.count()) === 1 && (await photo.evaluate((img) => img.naturalWidth > 0)), 'the photo that was added should be back in the form, and show');
+    check((await page.getByText('The photos could not be kept').count()) === 0, 'the form says the photos are gone although it shows them');
+  } else {
+    check((await photo.count()) === 0, 'the static demo cannot keep a photo over a login, yet the form shows one');
+    await page.getByText('The photos could not be kept').waitFor();
+  }
+
+  // Sent, there is nothing left to bring back.
+  await page.getByRole('button', { name: /^Continue/ }).click();
+  await pay().click();
+  await page.getByRole('heading', { level: 1, name: typed.title }).waitFor();
+  const published = v.here();
+
+  // Changes to an activity that is on the map are kept the same way, and discarding them shows it as it is saved.
+  const changes = page.getByText('Your changes from earlier are back');
+  await v.go(`${published}/edit`);
+  await fields.description.fill('Changed and not saved');
+  // The static demo saves a moment after a change; a reload before that would not find the new activity.
+  await page.waitForTimeout(1200);
+  await page.reload();
+  await changes.waitFor({ timeout: 30_000 });
+  check((await fields.description.inputValue()) === 'Changed and not saved', `after a reload the changed description should still be there, the field holds "${await fields.description.inputValue()}"`);
+  await page.getByRole('button', { name: 'Discard my changes' }).click();
+  check((await fields.description.inputValue()) === typed.description && (await changes.count()) === 0, `"Discard my changes" should show the description as saved, the field holds "${await fields.description.inputValue()}"`);
+  // The button goes away with its note; the keyboard must not be left on nothing.
+  check(await hasFocus(fields.title), `after "Discard my changes" focus should be on the title, it is on ${await page.evaluate(() => document.activeElement?.tagName)}`);
+  // An activity that was only looked at has no changes to bring back. Leaving the spots field puts its number back in, which changes nothing.
+  await page.locator('.stepper__input').focus();
+  await fields.title.focus();
+  await page.reload();
+  await fields.description.waitFor({ timeout: 30_000 });
+  check((await changes.count()) === 0, 'an activity that was only looked at in the edit form came back with "changes from earlier"');
+
+  await v.go('/host');
+  await fields.title.waitFor();
+  check((await fields.title.inputValue()) === '' && (await note.count()) === 0, 'the form that was sent came back as if it had not been');
+
+  // A page that loads anew brings back what was typed, until the visitor throws it away.
+  await fields.title.fill('Typed and then thrown away');
+  await page.reload();
+  await note.waitFor({ timeout: 30_000 });
+  check((await fields.title.inputValue()) === 'Typed and then thrown away', `after a reload the title should still be there, the field holds "${await fields.title.inputValue()}"`);
+  await page.getByRole('button', { name: 'Start over' }).click();
+  check((await fields.title.inputValue()) === '' && (await note.count()) === 0, '"Start over" should leave an empty form');
+  check(await hasFocus(fields.title), `after "Start over" focus should be on the title, it is on ${await page.evaluate(() => document.activeElement?.tagName)}`);
+  await page.reload();
+  await fields.title.waitFor({ timeout: 30_000 });
+  check((await fields.title.inputValue()) === '' && (await note.count()) === 0, 'what was thrown away came back with the next reload');
+
+  // Nor is there anything to bring back of a form that was walked through, or of one that was emptied again by hand.
+  await page.locator('.stepper__input').focus();
+  await fields.title.fill('Typed and deleted again');
+  await fields.title.fill('');
+  await fields.description.focus();
+  await page.reload();
+  await fields.title.waitFor({ timeout: 30_000 });
+  check((await note.count()) === 0, 'a form in which nothing is typed came back as "what you typed earlier"');
+}
+
+/** The same for the profile form: back after logging in again, let go of once it is saved or discarded. */
+async function profileKeepsWhatWasTyped(page, v, endSession) {
+  const bio = page.getByLabel(/^Bio/);
+  const discard = page.getByRole('button', { name: 'Discard it' });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+
+  await v.go('/profile');
+  await bio.waitFor();
+  const before = await bio.inputValue();
+  await bio.fill('Typed before the session ended');
+  await noToasts(page);
+  await endSession();
+  await save.click();
+  await sentToLogIn(page, v, '/profile');
+  await page.getByRole('button', { name: 'Log in as Demo' }).click();
+  await bio.waitFor();
+  check((await bio.inputValue()) === 'Typed before the session ended', `after logging in again the bio should be as it was typed, the field holds "${await bio.inputValue()}"`);
+
+  await discard.click();
+  check((await bio.inputValue()) === before && (await discard.count()) === 0, `"Discard it" should bring back the saved bio, the field holds "${await bio.inputValue()}"`);
+  // The button goes away with its note; the keyboard must not be left on nothing.
+  check(await hasFocus(page.getByLabel('Name shown to others')), `after "Discard it" focus should be on the name field, it is on ${await page.evaluate(() => document.activeElement?.tagName)}`);
+  await page.waitForTimeout(1200);
+  await page.reload();
+  await bio.waitFor({ timeout: 30_000 });
+  check((await bio.inputValue()) === before && (await discard.count()) === 0, 'what was discarded came back with the next reload');
+
+  await bio.fill('Typed, kept over a reload, then saved');
+  await page.reload();
+  await discard.waitFor({ timeout: 30_000 });
+  check((await bio.inputValue()) === 'Typed, kept over a reload, then saved', `after a reload the bio should still be as typed, the field holds "${await bio.inputValue()}"`);
+  await save.click();
+  await toastSaying(page, 'Profile saved.').waitFor();
+  check((await discard.count()) === 0, 'a saved profile still offers to discard what was typed');
+  await page.waitForTimeout(1200);
+  await page.reload();
+  await bio.waitFor({ timeout: 30_000 });
+  check((await bio.inputValue()) === 'Typed, kept over a reload, then saved' && (await discard.count()) === 0, 'the saved profile came back as something still to be saved');
+  // Leave the bio as it was found, so the script can be run against the same server again.
+  await bio.fill(before);
+  await save.click();
+  await toastSaying(page, 'Profile saved.').waitFor({ state: 'detached' });
+}
+
+/** Press the mouse beside an open dialog, on the dimmed layer around it. */
+async function pressBeside(page, what) {
+  const { width, height } = page.viewportSize();
+  // Wherever the dialog leaves room: it is in the middle on a desktop and at the bottom on a phone.
+  const spots = [[8, 8], [width / 2, 8], [8, height / 2], [width - 8, 8]];
+  const free = await page.evaluate((candidates) => candidates.find(([x, y]) => document.elementFromPoint(x, y)?.classList.contains('modal-backdrop')), spots);
+  check(free, `${what}: found no place beside the dialog to press on`);
+  await page.mouse.click(free[0], free[1]);
+}
+
 /** Everything one visit needs to know about the build it is looking at. */
 function visitor(page, size, origin, hashRouter) {
   const phone = size.name === 'phone';
@@ -325,6 +482,20 @@ async function demoVisit(browser, size) {
     check(await hasFocus(map.locator('.pin-anchor')), 'the pin should keep the keyboard after it was moved');
   });
 
+  await step('host form: Enter in the address search looks the address up, Enter in the title sends the form', page, async () => {
+    await v.go('/host');
+    const sheet = page.getByRole('dialog', { name: 'Put it on the map' });
+    const complaint = page.locator('.hostform').getByRole('alert');
+    await page.getByLabel('Search for an address or place').fill('Nowhere Street');
+    await page.getByLabel('Search for an address or place').press('Enter');
+    await page.locator('.places', { hasText: 'No matches' }).waitFor();
+    check((await sheet.count()) === 0 && (await complaint.count()) === 0, 'Enter in the address search sent the whole form');
+    // The form checks its fields itself, so sending it with no title brings its own complaint.
+    await page.getByLabel('Title', { exact: true }).press('Enter');
+    await complaint.filter({ hasText: 'Give your activity a title.' }).waitFor();
+    check((await sheet.count()) === 0, 'a form without a title got as far as the payment');
+  });
+
   // ---- The map and its list ----
 
   await step('map: only what is near is loaded, and "Take me there" still finds the rest', page, async () => {
@@ -422,6 +593,20 @@ async function demoVisit(browser, size) {
     await chip.click();
     await page.getByRole('dialog', { name: 'Demo guide' }).waitFor();
     await keepsTheKeyboard(page, page.getByRole('dialog', { name: 'Demo guide' }), chip, 'demo guide');
+  });
+
+  await step('dialogs: a press beside one closes it, and focus goes back to what opened it', page, async () => {
+    await v.openMap();
+    for (const [name, opener] of [['Filters', page.getByRole('button', { name: /^Filters/ })], ['Demo guide', page.getByRole('button', { name: 'Demo guide' })]]) {
+      await opener.click();
+      const dialog = page.getByRole('dialog', { name });
+      await dialog.waitFor();
+      await pressBeside(page, name);
+      await dialog.waitFor({ state: 'detached' });
+      // The browser moves focus as its own answer to a press, after the page has had its say. Give it the time.
+      await page.waitForTimeout(100);
+      check(await hasFocus(opener), `${name}: closed by a press beside it, focus is on ${await page.evaluate(() => document.activeElement?.tagName)} instead of the button that opened it`);
+    }
   });
 
   await step('an address that cannot be loaded shows an error, not the screen before it', page, async () => {
@@ -531,6 +716,44 @@ async function demoVisit(browser, size) {
     await page.waitForTimeout(200);
     const still = await map.locator('.pin-dot').boundingBox();
     check(Math.abs(still.x - pin.x) + Math.abs(still.y - pin.y) < 1, 'Enter moved the pin of an activity whose place is fixed');
+  });
+
+  await step('forms: Enter in a field sends the form once; in a text area, or with the button disabled, it sends nothing', page, async () => {
+    // Still Maya. A ticket checked in twice would be answered with "was already checked in".
+    await page.getByRole('button', { name: 'Demo guide' }).click();
+    await page.getByRole('dialog', { name: 'Demo guide' }).getByRole('button', { name: /Open her door list/ }).click();
+    const guest = page.locator('.door li').first();
+    await guest.waitFor();
+    if (await guest.evaluate((row) => row.classList.contains('is-in'))) await guest.locator('.checkbtn').click();
+    await guest.locator('.checkbtn[aria-pressed=false]').waitFor();
+    const code = /[A-Z0-9]{4}-[A-Z0-9]{4}/.exec(await guest.locator('.door__who .muted').innerText())?.[0];
+    check(code, 'the door list shows no ticket code to type');
+    const field = page.getByLabel('Ticket code');
+    await field.press('Enter');
+    await field.fill(code);
+    await field.press('Enter');
+    await toastSaying(page, ' is checked in.').waitFor();
+    await guest.locator('.checkbtn[aria-pressed=true]').waitFor();
+    await page.waitForTimeout(300);
+    check((await toastSaying(page, 'was already checked in').count()) === 0, 'one press of Enter checked the ticket in twice');
+    const refused = await page.locator('.toast--error').allInnerTexts();
+    check(refused.length === 0, `Enter in the empty field sent the form, which was answered with "${refused[0]}"`);
+
+    await v.go('/profile');
+    const name = page.getByLabel('Name shown to others');
+    const bio = page.getByLabel(/^Bio/);
+    const saved = toastSaying(page, 'Profile saved.');
+    await name.waitFor();
+    await saved.waitFor({ state: 'detached' });
+    // Nothing has changed yet, so "Save" is switched off.
+    await name.press('Enter');
+    await bio.fill('Hosts on rooftops');
+    await bio.press('Enter');
+    await page.waitForTimeout(300);
+    check((await saved.count()) === 0, 'Enter saved the profile although "Save" was switched off, or from inside the text area');
+    check((await bio.inputValue()) === 'Hosts on rooftops\n', `Enter in the text area should start a new line, the bio reads ${JSON.stringify(await bio.inputValue())}`);
+    await name.press('Enter');
+    await saved.waitFor();
   });
 
   // ---- As a guest who has not verified her ID ----
@@ -762,6 +985,28 @@ async function demoVisit(browser, size) {
     check((await page.getByRole('alert').count()) === 0, 'the sign-up form opens with the error of the failed login');
   });
 
+  await step('forms: a field that is empty or malformed is pointed out by the browser, and nothing is sent', page, async () => {
+    await v.go('/signup');
+    const email = page.getByLabel('E-mail');
+    await page.getByLabel('What should people call you?').fill('Nora Nomail');
+    await page.getByLabel(/^Password/).fill(PASSWORD);
+    await page.getByLabel(/or older/).check();
+    await page.evaluate(() => {
+      window.pointedOut = [];
+      document.addEventListener('invalid', (event) => window.pointedOut.push(event.target.type), true);
+    });
+    const create = page.getByRole('button', { name: 'Create my account' });
+    await create.click();
+    check(await email.evaluate((field) => field === document.activeElement && field.validity.valueMissing), 'the empty e-mail field should get the focus and the browser\'s message');
+    await email.fill('not an address');
+    await create.click();
+    check(await email.evaluate((field) => field === document.activeElement && field.validity.typeMismatch), 'the malformed e-mail should get the focus and the browser\'s message');
+    const pointedOut = await page.evaluate(() => window.pointedOut.join(','));
+    check(pointedOut === 'email,email', `the browser should have pointed at the e-mail field twice, it pointed at "${pointedOut}"`);
+    await page.waitForTimeout(300);
+    check((await page.getByRole('alert').count()) === 0 && (await page.locator('.topbar__me').count()) === 0, 'the form was sent although the browser found a field wrong');
+  });
+
   await step('two-step login: the password comes first, the recovery codes stay until their own button, "copied" only when copied', page, async () => {
     await v.go('/signup');
     await page.getByLabel('What should people call you?').fill('Tess Tester');
@@ -790,6 +1035,12 @@ async function demoVisit(browser, size) {
     await page.mouse.click(4, 4);
     await page.waitForTimeout(300);
     check((await codes.locator('.recovery li').count()) === 8, 'Escape or a press beside the dialog closed the recovery codes');
+    // Nor may such a press take the keyboard out of a dialog that stays.
+    await page.keyboard.press('Tab');
+    check(await codes.evaluate((dialog) => dialog.contains(document.activeElement)), 'Tab did not bring the keyboard into the recovery codes');
+    await page.mouse.click(4, 4);
+    await page.waitForTimeout(100);
+    check(await codes.evaluate((dialog) => dialog.contains(document.activeElement)), 'a press beside the recovery codes took the keyboard out of the dialog');
     check((await codes.getByRole('button', { name: 'Close' }).count()) === 0, 'the recovery codes dialog has a close button besides "I\'ve saved them"');
     // A browser that refuses the clipboard: nothing was copied, so nothing may say so.
     await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.reject(new Error('refused')) } }));
@@ -846,6 +1097,19 @@ async function demoVisit(browser, size) {
     await page.evaluate(() => window.otsDemo.skipTime(24 * 36));
     await page.evaluate(() => void window.dispatchEvent(new Event('focus')));
     await page.getByRole('heading', { name: 'Welcome back' }).waitFor();
+  });
+
+  // Five weeks on, every session has run out (see above).
+  const fiveWeeksPass = () => page.evaluate(() => window.otsDemo.skipTime(24 * 36));
+
+  await step('host form: what was typed is back after the session ended and the visitor logged in again, until it is sent or thrown away', page, async () => {
+    await page.getByRole('button', { name: 'Log in as Demo' }).click();
+    await page.locator('.topbar__me').waitFor();
+    await hostFormKeepsWhatWasTyped(page, v, stamp, fiveWeeksPass, false);
+  });
+
+  await step('profile: what was typed is back after the session ended and the visitor logged in again, until it is saved or discarded', page, async () => {
+    await profileKeepsWhatWasTyped(page, v, fiveWeeksPass);
   });
 
   await step('demo guide: "Open her door list" says so when the host has nothing coming up', page, async () => {
@@ -1153,6 +1417,61 @@ async function serverVisit(browser) {
     await page.getByRole('button', { name: 'Log in as Demo' }).click();
     await page.getByRole('heading', { name: 'Wallet' }).waitFor();
     check(v.here() === '/wallet', `after logging in the visitor should be back on the wallet, the address is "${v.here()}"`);
+  });
+
+  const loggedOutElsewhere = () => page.evaluate(() => fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }));
+
+  await step('server: what was typed into the host form is back after the session ended and the visitor logged in again', page, async () => {
+    await hostFormKeepsWhatWasTyped(page, v, stamp, loggedOutElsewhere, true);
+  });
+
+  await step('server: the same for the profile', page, async () => {
+    await profileKeepsWhatWasTyped(page, v, loggedOutElsewhere);
+  });
+
+  await step('server: a form that comes back while its payment was on its way says the activity may be on the map already', page, async () => {
+    const title = `Paid for while the page loaded anew ${stamp}`;
+    const sheet = await v.fillHostForm({ title });
+    // The server takes the payment and answers. The answer is held back, and the visitor loads the page anew meanwhile.
+    let arrived;
+    let letThrough;
+    const answered = new Promise((resolve) => (arrived = resolve));
+    const reloaded = new Promise((resolve) => (letThrough = resolve));
+    await page.route('**/api/activities', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      const response = await route.fetch();
+      arrived(response.status());
+      await reloaded;
+      await route.fulfill({ response }).catch(() => {});
+    });
+    await sheet.getByRole('button', { name: /Pay .* & publish/ }).click();
+    check((await answered) === 201, 'the server should have put the activity on the map');
+    await page.reload();
+    letThrough();
+    await page.unroute('**/api/activities');
+    const field = page.getByLabel('Title', { exact: true });
+    await field.waitFor();
+    check((await field.inputValue()) === title, `the form should be back as it was typed, the title reads "${await field.inputValue()}"`);
+    await page.getByText('This may be on the map already').waitFor();
+    check((await page.getByText('did not send').count()) === 0, 'the form says it was never sent, although the activity is on the map');
+    // The note leads to where the visitor can see for themselves.
+    await page.locator('.callout').getByRole('link', { name: 'what you host' }).click();
+    await page.locator('.page').getByText(title).first().waitFor();
+    await v.go('/host');
+    await page.getByRole('button', { name: 'Start over' }).click();
+    await page.reload();
+    await field.waitFor();
+    check((await field.inputValue()) === '' && (await page.getByText('This may be on the map already').count()) === 0, 'after "Start over" the form that was paid for came back once more');
+
+    // A payment the server refuses did not go through, and the form may say so.
+    const again = await v.fillHostForm({ title: `Refused and typed on ${stamp}` });
+    await again.locator('.method').nth(1).click();
+    await again.getByRole('button', { name: /Pay .* & publish/ }).click();
+    await again.getByRole('alert').waitFor();
+    await page.reload();
+    await page.getByText('Picking up where you left off').waitFor();
+    check((await page.getByText('This may be on the map already').count()) === 0, 'a payment that was refused left the form saying it may be on the map');
+    await page.getByRole('button', { name: 'Start over' }).click();
   });
 
   await step('server: a login in another tab is noticed when this tab is looked at again', page, async () => {
