@@ -325,6 +325,20 @@ async function demoVisit(browser, size) {
     check(await hasFocus(map.locator('.pin-anchor')), 'the pin should keep the keyboard after it was moved');
   });
 
+  await step('host form: Enter in the address search looks the address up, Enter in the title sends the form', page, async () => {
+    await v.go('/host');
+    const sheet = page.getByRole('dialog', { name: 'Put it on the map' });
+    const complaint = page.locator('.hostform').getByRole('alert');
+    await page.getByLabel('Search for an address or place').fill('Nowhere Street');
+    await page.getByLabel('Search for an address or place').press('Enter');
+    await page.locator('.places', { hasText: 'No matches' }).waitFor();
+    check((await sheet.count()) === 0 && (await complaint.count()) === 0, 'Enter in the address search sent the whole form');
+    // The form checks its fields itself, so sending it with no title brings its own complaint.
+    await page.getByLabel('Title', { exact: true }).press('Enter');
+    await complaint.filter({ hasText: 'Give your activity a title.' }).waitFor();
+    check((await sheet.count()) === 0, 'a form without a title got as far as the payment');
+  });
+
   // ---- The map and its list ----
 
   await step('map: only what is near is loaded, and "Take me there" still finds the rest', page, async () => {
@@ -533,6 +547,44 @@ async function demoVisit(browser, size) {
     check(Math.abs(still.x - pin.x) + Math.abs(still.y - pin.y) < 1, 'Enter moved the pin of an activity whose place is fixed');
   });
 
+  await step('forms: Enter in a field sends the form once; in a text area, or with the button disabled, it sends nothing', page, async () => {
+    // Still Maya. A ticket checked in twice would be answered with "was already checked in".
+    await page.getByRole('button', { name: 'Demo guide' }).click();
+    await page.getByRole('dialog', { name: 'Demo guide' }).getByRole('button', { name: /Open her door list/ }).click();
+    const guest = page.locator('.door li').first();
+    await guest.waitFor();
+    if (await guest.evaluate((row) => row.classList.contains('is-in'))) await guest.locator('.checkbtn').click();
+    await guest.locator('.checkbtn[aria-pressed=false]').waitFor();
+    const code = /[A-Z0-9]{4}-[A-Z0-9]{4}/.exec(await guest.locator('.door__who .muted').innerText())?.[0];
+    check(code, 'the door list shows no ticket code to type');
+    const field = page.getByLabel('Ticket code');
+    await field.press('Enter');
+    await field.fill(code);
+    await field.press('Enter');
+    await toastSaying(page, ' is checked in.').waitFor();
+    await guest.locator('.checkbtn[aria-pressed=true]').waitFor();
+    await page.waitForTimeout(300);
+    check((await toastSaying(page, 'was already checked in').count()) === 0, 'one press of Enter checked the ticket in twice');
+    const refused = await page.locator('.toast--error').allInnerTexts();
+    check(refused.length === 0, `Enter in the empty field sent the form, which was answered with "${refused[0]}"`);
+
+    await v.go('/profile');
+    const name = page.getByLabel('Name shown to others');
+    const bio = page.getByLabel(/^Bio/);
+    const saved = toastSaying(page, 'Profile saved.');
+    await name.waitFor();
+    await saved.waitFor({ state: 'detached' });
+    // Nothing has changed yet, so "Save" is switched off.
+    await name.press('Enter');
+    await bio.fill('Hosts on rooftops');
+    await bio.press('Enter');
+    await page.waitForTimeout(300);
+    check((await saved.count()) === 0, 'Enter saved the profile although "Save" was switched off, or from inside the text area');
+    check((await bio.inputValue()) === 'Hosts on rooftops\n', `Enter in the text area should start a new line, the bio reads ${JSON.stringify(await bio.inputValue())}`);
+    await name.press('Enter');
+    await saved.waitFor();
+  });
+
   // ---- As a guest who has not verified her ID ----
 
   await step('long words: the payment sheet of a guest fits the screen', page, async () => {
@@ -637,6 +689,28 @@ async function demoVisit(browser, size) {
     await page.getByRole('link', { name: 'Create an account' }).click();
     await page.getByRole('heading', { name: 'Join OTS' }).waitFor();
     check((await page.getByRole('alert').count()) === 0, 'the sign-up form opens with the error of the failed login');
+  });
+
+  await step('forms: a field that is empty or malformed is pointed out by the browser, and nothing is sent', page, async () => {
+    await v.go('/signup');
+    const email = page.getByLabel('E-mail');
+    await page.getByLabel('What should people call you?').fill('Nora Nomail');
+    await page.getByLabel(/^Password/).fill(PASSWORD);
+    await page.getByLabel(/or older/).check();
+    await page.evaluate(() => {
+      window.pointedOut = [];
+      document.addEventListener('invalid', (event) => window.pointedOut.push(event.target.type), true);
+    });
+    const create = page.getByRole('button', { name: 'Create my account' });
+    await create.click();
+    check(await email.evaluate((field) => field === document.activeElement && field.validity.valueMissing), 'the empty e-mail field should get the focus and the browser\'s message');
+    await email.fill('not an address');
+    await create.click();
+    check(await email.evaluate((field) => field === document.activeElement && field.validity.typeMismatch), 'the malformed e-mail should get the focus and the browser\'s message');
+    const pointedOut = await page.evaluate(() => window.pointedOut.join(','));
+    check(pointedOut === 'email,email', `the browser should have pointed at the e-mail field twice, it pointed at "${pointedOut}"`);
+    await page.waitForTimeout(300);
+    check((await page.getByRole('alert').count()) === 0 && (await page.locator('.topbar__me').count()) === 0, 'the form was sent although the browser found a field wrong');
   });
 
   await step('two-step login: the password comes first, the recovery codes stay until their own button, "copied" only when copied', page, async () => {

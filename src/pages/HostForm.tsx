@@ -10,7 +10,7 @@ import { PinMap } from '../components/maps';
 import { PaymentSheet } from '../components/PaymentSheet';
 import { MAX_PHOTOS, PhotoPicker } from '../components/Photos';
 import { CategoryGlyph, VibeGlyph } from '../components/glyphs';
-import { LoadState, Spinner, VibeChip, cx } from '../components/ui';
+import { Form, LoadState, Spinner, VibeChip, cx } from '../components/ui';
 import { dayLabel, formatTime, plural, type LatLng } from '../lib/format';
 import { sandboxed } from '../lib/app-url';
 import { reverseGeocode, searchAddress, type Place } from '../lib/geocode';
@@ -212,8 +212,7 @@ export function HostForm() {
     };
   }
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
+  async function submit() {
     const problem = validate();
     setError(problem);
     if (problem) return;
@@ -266,7 +265,7 @@ export function HostForm() {
         </div>
       )}
 
-      <form className="hostform" onSubmit={submit} noValidate>
+      <Form className="hostform" onSubmit={submit} noValidate>
         <div className="hostform__main">
           <section className="card">
             <h2>What are you doing?</h2>
@@ -593,7 +592,7 @@ export function HostForm() {
             {editId === null && <p className="fineprint">You pay the listing fee once. Guests pay you the price you set, minus OTS's {config.commissionBps / 100}%.</p>}
           </div>
         </aside>
-      </form>
+      </Form>
 
       {paying && (
         <PaymentSheet

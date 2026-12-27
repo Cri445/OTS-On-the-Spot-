@@ -1110,9 +1110,10 @@ async function memoryVisit(browser, frameUrl) {
   const framed = Boolean(frameUrl);
   console.log(framed ? `Same build inside a sandboxed frame` : `Memory-router build at ${memoryUrl}`);
   const { context, page } = await openWindow(browser);
+  const where = framed ? 'sandboxed frame' : 'memory router';
   let app = page;
 
-  await step(`${framed ? 'sandboxed frame' : 'memory router'}: the map shows pins`, page, async () => {
+  await step(`${where}: the map shows pins`, page, async () => {
     if (framed) {
       // No allow-same-origin: storage, cookies and service workers are all refused in there.
       await page.setContent(`<body style="margin:0"><iframe sandbox="allow-scripts" src="${frameUrl}" style="border:0;width:100vw;height:100vh"></iframe>`);
@@ -1123,7 +1124,7 @@ async function memoryVisit(browser, frameUrl) {
     await waitForMap(app);
   });
 
-  await step(`${framed ? 'sandboxed frame' : 'memory router'}: log in, party up, open the admin figures`, page, async () => {
+  await step(`${where}: log in, party up, open the admin figures`, page, async () => {
     const address = page.url();
     // A first-time visitor is logged in as Demo on arrival.
     await app.locator('.topbar__me').waitFor();
@@ -1134,6 +1135,41 @@ async function memoryVisit(browser, frameUrl) {
     check((await app.getByLabel('Invite link').count()) === 0, 'the lobby offers an invite link, which nobody could open from here');
     await nav(app, 'Admin').click();
     await app.locator('.stat').first().waitFor();
+    check(page.url() === address, `the address changed from ${address} to ${page.url()}`);
+  });
+
+  // Such a frame refuses to submit a form, and tells the page nothing about it. The app's forms have to work all the same.
+  await step(`${where}: the profile form saves, the login form checks its fields, and Enter logs in`, page, async () => {
+    await app.locator('.topbar__me').click();
+    await app.getByLabel(/^Bio/).fill('Written where forms are not submitted');
+    await app.getByRole('button', { name: 'Save', exact: true }).click();
+    await app.locator('.toast', { hasText: 'Profile saved.' }).waitFor();
+    await logOut(app);
+    await app.locator('.topbar').getByRole('link', { name: 'Log in' }).click();
+    // With the e-mail left out nothing is sent: the browser points at the field instead, as it does for any form.
+    const email = app.getByLabel('E-mail');
+    await app.getByLabel(/^Password/).fill('demo1234');
+    await app.getByRole('button', { name: 'Log in', exact: true }).click();
+    check(await email.evaluate((field) => field === document.activeElement && field.validity.valueMissing), 'pressing "Log in" without an e-mail should point at the empty field');
+    check((await app.getByRole('alert').count()) === 0, 'the login form was sent without an e-mail');
+    await email.fill('demo@ots.app');
+    await app.getByLabel(/^Password/).press('Enter');
+    await app.locator('.topbar__me').waitFor();
+  });
+
+  await step(`${where}: host an activity, from the form through the payment to its page`, page, async () => {
+    const address = page.url();
+    const title = `Hosted without a submission ${Date.now().toString(36)}`;
+    await app.locator('.topbar').getByRole('link', { name: /Host an activity/ }).click();
+    await app.getByLabel('Title', { exact: true }).fill(title);
+    await app.getByRole('radio', { name: 'Party', exact: true }).click();
+    await app.getByRole('radio', { name: /Lively/ }).click();
+    await app.locator('.map-canvas--picker').click({ position: { x: 200, y: 120 } });
+    await app.getByLabel('Address or meeting point').fill('1 Smoke Test Street');
+    await app.locator('.moneyinput input').fill('12');
+    await app.getByRole('button', { name: /^Continue/ }).click();
+    await app.getByRole('dialog', { name: 'Put it on the map' }).getByRole('button', { name: /Pay .* & publish/ }).click();
+    await app.getByRole('heading', { level: 1, name: title }).waitFor();
     check(page.url() === address, `the address changed from ${address} to ${page.url()}`);
   });
 

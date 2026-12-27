@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useRef, useState, type FormHTMLAttributes, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { BadgeCheck, CloudOff, LoaderCircle, ShieldCheck, X, type LucideIcon } from 'lucide-react';
 import { tagLabel, vibeOf } from '../../shared/catalog';
@@ -138,6 +138,60 @@ export function Stat({ label, value, hint, tone }: { label: string; value: React
       <div className="stat__value">{value}</div>
       {hint && <div className="stat__hint">{hint}</div>}
     </div>
+  );
+}
+
+interface FormProps extends Omit<FormHTMLAttributes<HTMLFormElement>, 'onSubmit' | 'onClick' | 'action' | 'method'> {
+  /** What sending the form does. Called once per press, after the browser has checked the fields. */
+  onSubmit: () => void | Promise<void>;
+}
+
+/**
+ * Every form of the app is one of these. It never lets the browser submit:
+ * inside a sandboxed frame, which is how some hosts show the demo, the browser
+ * refuses to, and says nothing to the page about it. So the press on the
+ * submit button is taken here instead. Enter in a field comes the same way:
+ * the browser turns it into a click on the form's first submit button, unless
+ * that button is disabled. A form therefore needs a submit button.
+ */
+export function Form({ onSubmit, noValidate, children, ...rest }: FormProps) {
+  // Set while a handler that returned a promise is still at work, so a second press cannot send the same thing again.
+  const busy = useRef(false);
+
+  function run() {
+    if (busy.current) return;
+    const work = onSubmit();
+    if (!(work instanceof Promise)) return;
+    busy.current = true;
+    void work.finally(() => (busy.current = false));
+  }
+
+  function onClick(e: MouseEvent<HTMLFormElement>) {
+    const form = e.currentTarget;
+    const pressed = e.target instanceof Element ? e.target.closest('button, input') : null;
+    if (!(pressed instanceof HTMLButtonElement || pressed instanceof HTMLInputElement)) return;
+    // For React a dialog opened from inside the form is inside it, wherever on the page it is drawn. Its buttons are not this form's.
+    if (pressed.form !== form || (pressed.type !== 'submit' && pressed.type !== 'image') || e.defaultPrevented) return;
+    e.preventDefault();
+    if (pressed.matches(':disabled')) return;
+    // The browser's own messages for a field that is required or malformed, as when it submits a form itself.
+    if (!noValidate && !form.reportValidity()) return;
+    run();
+  }
+
+  return (
+    <form
+      {...rest}
+      noValidate={noValidate}
+      onClick={onClick}
+      onSubmit={(e) => {
+        // Only reached when a script asks the browser to submit. The fields are checked by then, and the page must not be loaded anew.
+        e.preventDefault();
+        run();
+      }}
+    >
+      {children}
+    </form>
   );
 }
 

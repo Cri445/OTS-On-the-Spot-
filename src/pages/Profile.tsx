@@ -6,7 +6,7 @@ import { api, errorMessage, upload } from '../api';
 import { useApp } from '../app-context';
 import { TwoFactorDisable, TwoFactorSetup } from '../components/TwoFactor';
 import { VerifyIdModal } from '../components/VerifyIdModal';
-import { Spinner, UserAvatar, cx } from '../components/ui';
+import { Form, Spinner, UserAvatar, cx } from '../components/ui';
 import { shrinkImage } from '../lib/images';
 
 export function Profile() {
@@ -21,8 +21,7 @@ export function Profile() {
   const file = useRef<HTMLInputElement>(null);
   const dirty = displayName.trim() !== me.displayName || bio.trim() !== me.bio;
 
-  async function save(e: React.FormEvent) {
-    e.preventDefault();
+  async function save() {
     setSaving(true);
     try {
       const res = await api<{ user: Me }>('/me', { method: 'PATCH', body: { displayName, bio } });
@@ -144,7 +143,7 @@ export function Profile() {
         </div>
       </section>
 
-      <form className="card stack" onSubmit={save}>
+      <Form className="card stack" onSubmit={save}>
         <h2>About you</h2>
         <label className="field">
           <span>Name shown to others</span>
@@ -159,7 +158,7 @@ export function Profile() {
         <button className="btn btn--primary" disabled={!dirty || saving}>
           {saving && <Spinner />} Save
         </button>
-      </form>
+      </Form>
 
       <button className="btn btn--ghost btn--block" onClick={signOut}>
         <LogOut size={18} aria-hidden /> Log out
