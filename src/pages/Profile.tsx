@@ -22,6 +22,7 @@ export function Profile() {
   const [uploading, setUploading] = useState(false);
   const [sheet, setSheet] = useState<'verify' | '2fa-on' | '2fa-off' | null>(null);
   const file = useRef<HTMLInputElement>(null);
+  const nameField = useRef<HTMLInputElement>(null);
   const dirty = displayName.trim() !== me.displayName || bio.trim() !== me.bio;
 
   // Kept for as long as it differs from what is saved: saving it or putting it back by hand lets go of the draft.
@@ -34,6 +35,8 @@ export function Profile() {
     setDisplayName(me.displayName);
     setBio(me.bio);
     setKept(null);
+    // The button that was pressed goes away with its note. Without this the keyboard would be left on nothing at all.
+    nameField.current?.focus();
   }
 
   async function save() {
@@ -163,7 +166,7 @@ export function Profile() {
         <h2>About you</h2>
         <label className="field">
           <span>Name shown to others</span>
-          <input className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={40} minLength={2} required />
+          <input ref={nameField} className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={40} minLength={2} required />
         </label>
         <label className="field">
           <span>

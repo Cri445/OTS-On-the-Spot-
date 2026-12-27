@@ -228,6 +228,14 @@ async function hostFormKeepsWhatWasTyped(page, v, stamp, endSession, photosAreKe
   check((await fields.description.inputValue()) === 'Changed and not saved', `after a reload the changed description should still be there, the field holds "${await fields.description.inputValue()}"`);
   await page.getByRole('button', { name: 'Discard my changes' }).click();
   check((await fields.description.inputValue()) === typed.description && (await changes.count()) === 0, `"Discard my changes" should show the description as saved, the field holds "${await fields.description.inputValue()}"`);
+  // The button goes away with its note; the keyboard must not be left on nothing.
+  check(await hasFocus(fields.title), `after "Discard my changes" focus should be on the title, it is on ${await page.evaluate(() => document.activeElement?.tagName)}`);
+  // An activity that was only looked at has no changes to bring back. Leaving the spots field puts its number back in, which changes nothing.
+  await page.locator('.stepper__input').focus();
+  await fields.title.focus();
+  await page.reload();
+  await fields.description.waitFor({ timeout: 30_000 });
+  check((await changes.count()) === 0, 'an activity that was only looked at in the edit form came back with "changes from earlier"');
 
   await v.go('/host');
   await fields.title.waitFor();
@@ -240,9 +248,19 @@ async function hostFormKeepsWhatWasTyped(page, v, stamp, endSession, photosAreKe
   check((await fields.title.inputValue()) === 'Typed and then thrown away', `after a reload the title should still be there, the field holds "${await fields.title.inputValue()}"`);
   await page.getByRole('button', { name: 'Start over' }).click();
   check((await fields.title.inputValue()) === '' && (await note.count()) === 0, '"Start over" should leave an empty form');
+  check(await hasFocus(fields.title), `after "Start over" focus should be on the title, it is on ${await page.evaluate(() => document.activeElement?.tagName)}`);
   await page.reload();
   await fields.title.waitFor({ timeout: 30_000 });
   check((await fields.title.inputValue()) === '' && (await note.count()) === 0, 'what was thrown away came back with the next reload');
+
+  // Nor is there anything to bring back of a form that was walked through, or of one that was emptied again by hand.
+  await page.locator('.stepper__input').focus();
+  await fields.title.fill('Typed and deleted again');
+  await fields.title.fill('');
+  await fields.description.focus();
+  await page.reload();
+  await fields.title.waitFor({ timeout: 30_000 });
+  check((await note.count()) === 0, 'a form in which nothing is typed came back as "what you typed earlier"');
 }
 
 /** The same for the profile form: back after logging in again, let go of once it is saved or discarded. */
@@ -265,6 +283,8 @@ async function profileKeepsWhatWasTyped(page, v, endSession) {
 
   await discard.click();
   check((await bio.inputValue()) === before && (await discard.count()) === 0, `"Discard it" should bring back the saved bio, the field holds "${await bio.inputValue()}"`);
+  // The button goes away with its note; the keyboard must not be left on nothing.
+  check(await hasFocus(page.getByLabel('Name shown to others')), `after "Discard it" focus should be on the name field, it is on ${await page.evaluate(() => document.activeElement?.tagName)}`);
   await page.waitForTimeout(1200);
   await page.reload();
   await bio.waitFor({ timeout: 30_000 });
@@ -1251,6 +1271,51 @@ async function serverVisit(browser) {
 
   await step('server: the same for the profile', page, async () => {
     await profileKeepsWhatWasTyped(page, v, loggedOutElsewhere);
+  });
+
+  await step('server: a form that comes back while its payment was on its way says the activity may be on the map already', page, async () => {
+    const title = `Paid for while the page loaded anew ${stamp}`;
+    const sheet = await v.fillHostForm({ title });
+    // The server takes the payment and answers. The answer is held back, and the visitor loads the page anew meanwhile.
+    let arrived;
+    let letThrough;
+    const answered = new Promise((resolve) => (arrived = resolve));
+    const reloaded = new Promise((resolve) => (letThrough = resolve));
+    await page.route('**/api/activities', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      const response = await route.fetch();
+      arrived(response.status());
+      await reloaded;
+      await route.fulfill({ response }).catch(() => {});
+    });
+    await sheet.getByRole('button', { name: /Pay .* & publish/ }).click();
+    check((await answered) === 201, 'the server should have put the activity on the map');
+    await page.reload();
+    letThrough();
+    await page.unroute('**/api/activities');
+    const field = page.getByLabel('Title', { exact: true });
+    await field.waitFor();
+    check((await field.inputValue()) === title, `the form should be back as it was typed, the title reads "${await field.inputValue()}"`);
+    await page.getByText('This may be on the map already').waitFor();
+    check((await page.getByText('did not send').count()) === 0, 'the form says it was never sent, although the activity is on the map');
+    // The note leads to where the visitor can see for themselves.
+    await page.locator('.callout').getByRole('link', { name: 'what you host' }).click();
+    await page.locator('.page').getByText(title).first().waitFor();
+    await v.go('/host');
+    await page.getByRole('button', { name: 'Start over' }).click();
+    await page.reload();
+    await field.waitFor();
+    check((await field.inputValue()) === '' && (await page.getByText('This may be on the map already').count()) === 0, 'after "Start over" the form that was paid for came back once more');
+
+    // A payment the server refuses did not go through, and the form may say so.
+    const again = await v.fillHostForm({ title: `Refused and typed on ${stamp}` });
+    await again.locator('.method').nth(1).click();
+    await again.getByRole('button', { name: /Pay .* & publish/ }).click();
+    await again.getByRole('alert').waitFor();
+    await page.reload();
+    await page.getByText('Picking up where you left off').waitFor();
+    check((await page.getByText('This may be on the map already').count()) === 0, 'a payment that was refused left the form saying it may be on the map');
+    await page.getByRole('button', { name: 'Start over' }).click();
   });
 
   await step('server: a login in another tab is noticed when this tab is looked at again', page, async () => {
