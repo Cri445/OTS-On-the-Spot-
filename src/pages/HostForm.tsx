@@ -326,7 +326,8 @@ export function HostForm() {
   }
 
   async function publish(paymentMethod: string) {
-    // Should the page load anew before the answer is here, the form comes back, and it must not say it was never sent.
+    // From here until the answer is in, nobody can tell whether the activity is on the map. Should the page load anew
+    // meanwhile, or the answer get lost on the way, the form comes back, and its note must not say it was never sent.
     const keep = () => writeDraft(me, draftKey, keptOf(d, customAge, addressIsAuto.current, original, maybeSent.current));
     maybeSent.current = true;
     keep();
@@ -383,7 +384,7 @@ export function HostForm() {
             <p>
               {kept.maybeSent ? (
                 <>
-                  You were paying for it when the page loaded anew. Look at <Link to="/hosting">what you host</Link> before you pay again.
+                  A payment for it went off, and the answer never got here. Look at <Link to="/hosting">what you host</Link> before you pay again.
                 </>
               ) : editId ? (
                 'These are the changes you typed earlier and did not save.'
