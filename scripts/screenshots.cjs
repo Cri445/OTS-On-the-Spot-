@@ -7,7 +7,7 @@
  *   node scripts/screenshots.cjs http://localhost:5192/ docs/screenshots
  *
  * Needs Playwright (npm install --no-save playwright). Where the map tile
- * server cannot be reached the app draws its built-in sketch map instead, so
+ * server cannot be reached the app draws its own offline map instead, so
  * the pictures work offline too.
  */
 

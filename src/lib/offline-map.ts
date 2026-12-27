@@ -422,23 +422,26 @@ function drawPatch(ctx: CanvasRenderingContext2D, patch: OfflinePatch, z: number
   const c = OFFLINE_MAP_COLOURS;
   const at = placing(patch, z, x, y, size, ratio, 2 * ratio);
 
+  const borders = (): void => {
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = c.border;
+    ctx.lineWidth = (z < 4 ? 0.8 : z < 7 ? 1.1 : 1.5) * ratio;
+    const agreed = linePath(patch, LAYER.border, at);
+    if (agreed) ctx.stroke(agreed);
+    const disputed = linePath(patch, LAYER.disputed, at);
+    if (disputed) {
+      ctx.setLineDash([3 * ratio, 3 * ratio]);
+      ctx.stroke(disputed);
+      ctx.setLineDash([]);
+    }
+  };
+
   if (patch.level === 0) {
     fillLayer(ctx, patch, LAYER.land, at, c.land);
     fillLayer(ctx, patch, LAYER.water, at, c.water);
-    if (z <= BORDERS_UNTIL) {
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-      ctx.strokeStyle = c.border;
-      ctx.lineWidth = (z < 4 ? 0.8 : z < 7 ? 1.1 : 1.5) * ratio;
-      const borders = linePath(patch, LAYER.border, at);
-      if (borders) ctx.stroke(borders);
-      const disputed = linePath(patch, LAYER.disputed, at);
-      if (disputed) {
-        ctx.setLineDash([3 * ratio, 3 * ratio]);
-        ctx.stroke(disputed);
-        ctx.setLineDash([]);
-      }
-    }
+    // The borders of the world map are drawn with a broad brush: from close by they would be visibly beside the truth.
+    if (z <= BORDERS_UNTIL) borders();
     return;
   }
 
@@ -450,6 +453,7 @@ function drawPatch(ctx: CanvasRenderingContext2D, patch: OfflinePatch, z: number
   fillLayer(ctx, patch, LAYER.water, at, c.water);
   fillLayer(ctx, patch, LAYER.pier, at, c.land);
   if (z >= 15) fillLayer(ctx, patch, LAYER.plaza, at, c.minorStreet);
+  borders();
 
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
@@ -519,20 +523,21 @@ function drawPatchFading(ctx: CanvasRenderingContext2D, patch: OfflinePatch, z: 
   const north = at.offsetY;
   const east = at.offsetX + patch.width * at.scale;
   const south = at.offsetY + patch.height * at.scale;
-  // One ramp per edge that is near this tile; each keeps of the picture what its own share allows.
+  // One ramp per edge that is near this tile: nothing is kept beyond the edge, everything from `fade` inside it.
   soft.globalCompositeOperation = 'destination-in';
-  const ramps: Array<[number, number, number, number]> = [];
-  if (west + fade > 0) ramps.push([west, 0, west + fade, 0]);
-  if (east - fade < size) ramps.push([east, 0, east - fade, 0]);
-  if (north + fade > 0) ramps.push([0, north, 0, north + fade]);
-  if (south - fade < size) ramps.push([0, south, 0, south - fade]);
-  for (const [x0, y0, x1, y1] of ramps) {
-    const ramp = soft.createLinearGradient(x0, y0, x1, y1);
+  const ramp = (x0: number, y0: number, x1: number, y1: number): void => {
+    const gradient = soft.createLinearGradient(x0, y0, x1, y1);
     // Slow at both ends, like a door closer.
-    for (const [stop, strength] of [[0, 0], [0.25, 0.1], [0.5, 0.5], [0.75, 0.9], [1, 1]]) ramp.addColorStop(stop, `rgba(0, 0, 0, ${strength})`);
-    soft.fillStyle = ramp;
-    soft.fillRect(0, 0, size, size);
-  }
+    for (const [stop, strength] of [[0, 0], [0.25, 0.1], [0.5, 0.5], [0.75, 0.9], [1, 1]]) gradient.addColorStop(stop, `rgba(0, 0, 0, ${strength})`);
+    soft.fillStyle = gradient;
+    // Only the strip the ramp runs through, and what lies beyond the edge, needs touching.
+    if (y0 === y1) soft.fillRect(x1 > x0 ? 0 : x1, 0, x1 > x0 ? x1 : size - x1, size);
+    else soft.fillRect(0, y1 > y0 ? 0 : y1, size, y1 > y0 ? y1 : size - y1);
+  };
+  if (west + fade > 0) ramp(west, 0, west + fade, 0);
+  if (east - fade < size) ramp(east, 0, east - fade, 0);
+  if (north + fade > 0) ramp(0, north, 0, north + fade);
+  if (south - fade < size) ramp(0, south, 0, south - fade);
   ctx.drawImage(fadeCanvas, 0, 0);
 }
 
@@ -645,9 +650,12 @@ interface PointStyle {
 function pointStyles(level: number, z: number): PointStyle[] {
   const c = OFFLINE_MAP_COLOURS;
   if (level === 0) {
+    const city = { size: z < 5 ? 11.5 : z < 8 ? 12.5 : 14, weight: 600, colour: c.cityName };
     return [
+      // Rank 0 are the cities this app has something in: their names come before all others.
+      { id: LAYER.city, rank: 0, style: city, space: 6 },
       { id: LAYER.country, style: { size: z < 4 ? 11.5 : 13, weight: 600, colour: c.countryName }, from: 2, until: 7, space: 6 },
-      { id: LAYER.city, style: { size: z < 5 ? 11.5 : z < 8 ? 12.5 : 14, weight: 600, colour: c.cityName }, space: 6 },
+      { id: LAYER.city, style: city, space: 6 },
       { id: LAYER.seaName, style: { size: z < 4 ? 11.5 : 13, weight: 500, italic: true, colour: c.waterName }, until: 8 },
     ];
   }

@@ -23,7 +23,7 @@ do not edit them by hand.
   <https://source.coop/protomaps/openstreetmap>, layers as documented in
   "Protomaps Basemap Layers", version 4).
 
-Read on 2026-12-27.
+The OpenStreetMap data in the archive is from 2026-03-31; it was read on 2026-12-27.
 
 ## Licence
 

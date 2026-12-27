@@ -24,8 +24,9 @@ How to run it (needs Python 3.10 or newer and a network connection):
   /tmp/offline-map-venv/bin/python scripts/build-offline-map.py --cache /tmp/offline-map-cache
 
 Every tile that was fetched is kept in the cache folder, so a second run asks
-the server for nothing. About 650 small requests are made on the first run,
-one at a time. Commit the files it writes: building the app needs no network.
+the server for nothing. About 1,200 small requests are made on the first run,
+one at a time, which takes some ten minutes. Commit the files it writes:
+building the app needs no network.
 
 The numbers that decide how much detail is kept (and so how big the files get)
 are in LEVELS and WORLD below.
@@ -56,7 +57,7 @@ OUT = os.path.join(REPO, 'src', 'lib', 'offline-map-data')
 EARTH = 40075016.686  # metres around the equator
 EXTENT = 4096  # units across one tile of the archive
 
-# What a file is made of. The same numbers are in src/lib/offline-map.ts.
+# What a file is made of. The same numbers are in src/lib/offline-map-format.ts.
 FORMAT_VERSION = 1
 LAND, WATER, GREEN, TINT, PLAZA, PIER = 1, 2, 3, 4, 5, 6
 MOTORWAY, RAMP, MAIN, STREET, MINOR, PEDESTRIAN, RAIL, BORDER, DISPUTED, WATERWAY = 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
@@ -90,7 +91,7 @@ finest. In the files they are numbered 1, 2 and 3; 0 is the whole Earth.
 LEVELS = [
     {
         'name': 'region', 'tile_zoom': 8, 'half_km': (160, 110), 'unit_bits': 20,
-        'tolerance': {'roads': 150, 'water': 150},
+        'tolerance': {'roads': 150, 'water': 150, 'border': 150},
         'min_area': {'water': 1_000_000, 'hole': 600_000},
         'shortest': 2500,
         'green': set(),
@@ -100,7 +101,7 @@ LEVELS = [
     },
     {
         'name': 'area', 'tile_zoom': 11, 'half_km': (20, 15), 'unit_bits': 23,
-        'tolerance': {'roads': 16, 'rail': 20, 'water': 14, 'green': 30, 'waterway': 60},
+        'tolerance': {'roads': 16, 'rail': 20, 'water': 14, 'green': 30, 'waterway': 60, 'border': 20},
         'min_area': {'water': 20_000, 'green': 150_000, 'hole': 60_000},
         'shortest': 150,
         'green': LARGE_GREEN_KINDS,
@@ -128,8 +129,9 @@ LEVELS = [
 # A street shorter than this many metres loses its name: there is no zoom at which the name would fit along it.
 SHORTEST_NAMED = 45
 
-# The whole Earth, read at zoom 4: 256 tiles.
-WORLD = {'tile_zoom': 4, 'unit_bits': 15, 'tolerance_units': 5, 'min_area_units': 6, 'city_zoom': 5}
+# The whole Earth, read at zoom 4: 256 tiles. (The names of countries are also looked up one zoom further in: 1024 more.)
+# `large_country` is the archive's own measure of how many people live in a country: 13 and up are the countries of several million.
+WORLD = {'tile_zoom': 4, 'unit_bits': 15, 'tolerance_units': 5, 'min_area_units': 6, 'city_zoom': 5, 'large_country': 13}
 
 
 def mercator(lng, lat):
@@ -170,6 +172,11 @@ class Archive:
         with open(path, 'wb') as f:
             f.write(data)
         return data
+
+    def data_date(self):
+        """The day the OpenStreetMap data in the archive is from, as the archive itself says, or None."""
+        stamp = self.reader.metadata().get('planetiler:osm:osmosisreplicationtime')
+        return str(stamp)[:10] if stamp else None
 
     def tile(self, z, x, y):
         """The layers of one tile, each a list of (properties, geometry in units of this tile)."""
@@ -468,7 +475,7 @@ def city_patch(archive, level_number, level, lat, lng):
     cx, cy = cx * 2**source_bits, cy * 2**source_bits
     half_x, half_y = (km * 1000 / per_unit for km in level['half_km'])
     west, north, east, south = cx - half_x, cy - half_y, cx + half_x, cy + half_y
-    found = gather(archive, zoom, west, north, east, south, ['water', 'landuse', 'roads', 'places', 'pois'])
+    found = gather(archive, zoom, west, north, east, south, ['water', 'landuse', 'roads', 'places', 'pois', 'boundaries'])
     patch = Patch(level_number, level['unit_bits'], west, north, east, south, source_bits)
     tolerance = {key: metres / per_unit for key, metres in level['tolerance'].items()}
     min_area = {key: square_metres / per_unit**2 for key, square_metres in level['min_area'].items()}
@@ -500,6 +507,14 @@ def city_patch(archive, level_number, level, lat, lng):
             name = None
         patch.add_line(line_class, name, coords)
     for line_class, name, coords in simplified_lines(rails, tolerance.get('rail', 0), 2.0, max(40, level['shortest']) / per_unit):
+        patch.add_line(line_class, name, coords)
+
+    # Country borders, where the level is wide enough to reach one.
+    borders = {}
+    for properties, line in found['boundaries']:
+        if 'border' in tolerance and properties.get('kind') == 'country':
+            borders.setdefault((DISPUTED if properties.get('disputed') else BORDER, None), []).append(line)
+    for line_class, name, coords in simplified_lines(borders, tolerance.get('border', 0), 2.0, level['shortest'] / per_unit):
         patch.add_line(line_class, name, coords)
 
     # Rivers and canals as lines carry the names that are written along the water; the lines themselves are not drawn.
@@ -544,8 +559,36 @@ def city_patch(archive, level_number, level, lat, lng):
     return patch
 
 
-def world_patch(archive):
-    """Land, lakes, borders and the names of countries, seas and large cities, all around the Earth."""
+def home_city(archive, lat, lng):
+    """
+    The city a demo centre lies in, as the archive names it: the most important
+    city within a few kilometres. Returns its name, its place in fractions of
+    the world width, and the zoom from which the archive shows it.
+    """
+    zoom = 8
+    scale = 2 ** (zoom + 12)
+    per_unit = EARTH * math.cos(math.radians(lat)) / scale
+    cx, cy = (value * scale for value in mercator(lng, lat))
+    reach = 12_000 / per_unit
+    found = gather(archive, zoom, cx - reach, cy - reach, cx + reach, cy + reach, ['places'])
+    cities = [
+        (properties.get('min_zoom', 99), -int(properties.get('population_rank') or 0), properties.get('name:en') or properties['name'], point)
+        for properties, point in found['places']
+        if properties.get('kind') == 'locality' and properties.get('kind_detail') == 'city' and properties.get('name')
+    ]
+    if not cities:
+        return None
+    min_zoom, minus_rank, name, point = min(cities, key=lambda city: city[:3])
+    return name, point.x / scale, point.y / scale, min_zoom, -minus_rank
+
+
+def world_patch(archive, homes=()):
+    """
+    Land, lakes, borders and the names of countries, seas and large cities, all
+    around the Earth. `homes` are the cities of the demo: they are on the world
+    map even if the archive's own world tiles leave them out, and their names
+    get a place before any other (rank 0).
+    """
     zoom = WORLD['tile_zoom']
     source_bits = zoom + 12
     size = 2**source_bits
@@ -566,20 +609,49 @@ def world_patch(archive):
         for start in range(0, len(coords) - 1, 24):
             patch.add_line(line_class, None, coords[start : start + 25])
 
+    def country_name(properties):
+        # A remark in brackets after the name of a country is somebody's comment, not its name.
+        return re.sub(r'\s*\(.*\)\s*$', '', properties.get('name:en') or properties.get('name') or '')
+
     seen = set()
+    home_names = {home[0] for home in homes}
+    shown_from = {}
     for properties, point in found['places']:
-        name = properties.get('name:en') or properties.get('name')
         kind, min_zoom = properties.get('kind'), properties.get('min_zoom', 99)
+        name = country_name(properties) if kind == 'country' else properties.get('name:en') or properties.get('name')
         if not name or (kind, name) in seen:
             continue
         if kind == 'country':
             seen.add((kind, name))
-            patch.add_point(COUNTRY, name, point.x, point.y, min_zoom, max(0, 16 - int(properties.get('population_rank') or 0)))
+            size_rank = int(properties.get('population_rank') or 0)
+            shown_from.setdefault(size_rank, []).append(min_zoom)
+            patch.add_point(COUNTRY, name, point.x, point.y, min_zoom, max(0, 16 - size_rank))
         elif kind == 'locality' and min_zoom <= WORLD['city_zoom']:
             seen.add((kind, name))
             # Capitals come before other cities of the same size.
-            rank = max(0, 16 - int(properties.get('population_rank') or 0)) * 2 + (0 if properties.get('capital') == 'yes' else 1)
-            patch.add_point(CITY, name, point.x, point.y, min_zoom, rank)
+            rank = 1 + max(0, 16 - int(properties.get('population_rank') or 0)) * 2 + (0 if properties.get('capital') == 'yes' else 1)
+            patch.add_point(CITY, name, point.x, point.y, min_zoom, 0 if name in home_names else rank)
+    for name, x, y, min_zoom, _ in homes:
+        if ('locality', name) not in seen:
+            seen.add(('locality', name))
+            patch.add_point(CITY, name, x * size, y * size, min_zoom, 0)
+
+    # The archive's world tiles leave out the names of some countries; they are in the tiles one zoom further in.
+    # Most are small and say themselves from which zoom they are worth showing. But some of the largest countries
+    # (India, Poland and South Africa when this was written) are marked there as if they were tiny: those are shown
+    # from as far away as the other countries with as many people.
+    closer = gather(archive, zoom + 1, 0, 0, size * 2, size * 2, ['places'])
+    for properties, point in closer['places']:
+        name = country_name(properties)
+        if properties.get('kind') != 'country' or not name or ('country', name) in seen:
+            continue
+        seen.add(('country', name))
+        size_rank, min_zoom = int(properties.get('population_rank') or 0), properties.get('min_zoom', 99)
+        if min_zoom > zoom + 1 and size_rank >= WORLD['large_country'] and size_rank in shown_from:
+            alike = sorted(shown_from[size_rank])
+            min_zoom = alike[len(alike) // 2]
+        patch.add_point(COUNTRY, name, point.x / 2, point.y / 2, min_zoom, max(0, 16 - size_rank))
+        print(f'  {name}: taken from one zoom further in, shown from zoom {min_zoom}')
     for properties, point in found['water']:
         name = properties.get('name:en') or properties.get('name')
         if point.geom_type == 'Point' and name and (properties.get('kind'), name) not in seen:
@@ -630,7 +702,9 @@ def main():
     areas = []
 
     if not args.only or args.only == 'world':
-        total += write_file('world.bin', [world_patch(archive)])
+        homes = [home for home in (home_city(archive, lat, lng) for _, _, lat, lng in cities) if home]
+        print('The cities of the demo, as the archive names them:', ', '.join(f'{home[0]} (from zoom {home[3]})' for home in homes))
+        total += write_file('world.bin', [world_patch(archive, homes)])
     for city_id, name, lat, lng in cities:
         if args.only and args.only != city_id:
             continue
@@ -669,6 +743,8 @@ def main():
         f.write('\n'.join(lines))
 
     today = datetime.date.today().isoformat()
+    data_date = archive.data_date()
+    extract = f'The OpenStreetMap data in the archive is from {data_date}; it was read on {today}.' if data_date else f'Read on {today}.'
     with open(os.path.join(OUT, 'SOURCES.md'), 'w', encoding='utf-8') as f:
         f.write(
             f"""# Where the offline map comes from
@@ -692,7 +768,7 @@ do not edit them by hand.
   <https://source.coop/protomaps/openstreetmap>, layers as documented in
   "Protomaps Basemap Layers", version 4).
 
-Read on {today}.
+{extract}
 
 ## Licence
 

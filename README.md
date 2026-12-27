@@ -49,7 +49,7 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
   <img src="docs/screenshots/phone-guide.png" alt="The demo guide on a phone" width="260">
 </p>
 
-<sub>The venue photographs are sample content from [Unsplash](https://unsplash.com) (sources in [`server/art/photos`](server/art/photos/README.md)); the profile pictures are drawn by the app itself. The map in these screenshots is the app's built-in sketch map, which takes over whenever real map tiles cannot be loaded.</sub>
+<sub>The venue photographs are sample content from [Unsplash](https://unsplash.com) (sources in [`server/art/photos`](server/art/photos/README.md)); the profile pictures are drawn by the app itself. The map in these screenshots is the app's own offline map, which takes over whenever real map tiles cannot be loaded.</sub>
 
 ## What's in it
 
@@ -169,7 +169,7 @@ Copy `.env.example` to `.env`. Everything is optional; the file lists the defaul
 - `CURRENCY` — ISO code used for all prices.
 - `ADMIN_EMAILS` — who can open `/admin`. Signing up does not prove who owns an address, so a listed address cannot be signed up with from the app. Sign up first and list your address afterwards, or set `ADMIN_SETUP_CODE` and send it along as `adminSetupCode` when creating that one account (`.env.example` shows the command).
 - `MIN_ACCOUNT_AGE` — the youngest age allowed on OTS (default 16). Hosts can set a higher limit per activity, never a lower one.
-- `TILE_URL` — map tiles. The default is OpenStreetMap's public tile server, which is fine for development but [not meant for heavy production use](https://operations.osmfoundation.org/policies/tiles/); switch to a tile provider before launch. Set it to `sketch` to always use the built-in sketch map.
+- `TILE_URL` — map tiles. The default is OpenStreetMap's public tile server, which is fine for development but [not meant for heavy production use](https://operations.osmfoundation.org/policies/tiles/); switch to a tile provider before launch. Set it to `offline` to always use the offline map that ships with the app (`sketch`, its older name, still works). That map also takes over by itself wherever the tile server cannot be reached: it shows the real world, with every street for some 9 km around the centres of New York, Zürich, Berlin and London, and coast, borders and city names everywhere else. Its data is from OpenStreetMap (© OpenStreetMap contributors, Open Database License), read through the Protomaps basemap, with outlines from Natural Earth; see [`src/lib/offline-map-data/SOURCES.md`](src/lib/offline-map-data/SOURCES.md).
 - `GEOCODER_URL` — address search on the host form (OpenStreetMap Nominatim by default; set it empty to turn search off).
 - `TRUST_PROXY` — set it to `1` behind a reverse proxy or on a hosting platform, so the server sees each visitor's own address and knows the page is served over HTTPS. Leave it empty when visitors reach the server directly. A production start without it prints a warning.
 
@@ -193,9 +193,9 @@ server/    Express API + SQLite (Node's built-in driver)
 src/       React web app (Vite)
   pages/          one file per screen
   components/     map, cards, checkout sheet, ID verification, demo guide, logo and opening animation
-  lib/            formatting, the sketch map, small helpers
+  lib/            formatting, the offline map and its data, small helpers
 demo/      The browser-only demo: runs server/ inside the page on an in-browser database
 scripts/   demo-smoke.cjs (drives the demo in a real browser), smoke.cjs (serves the built demo and runs the browser checks),
-           serve-static.cjs, screenshots.cjs, single-file.cjs
+           serve-static.cjs, screenshots.cjs, single-file.cjs, build-offline-map.py (rebuilds the data of the offline map)
 docs/      README pictures
 ```
