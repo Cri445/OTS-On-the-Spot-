@@ -375,6 +375,106 @@ async function demoVisit(browser, size) {
     }
   });
 
+  await step('map: no price lies under another pin, and every activity keeps a pin or a dot that can be pressed and is announced alike', page, async () => {
+    await v.openMap();
+    if (v.phone && (await page.locator('.explore').getAttribute('data-view')) === 'list') await page.locator('.viewtoggle').click();
+    const cities = await page.locator('.citypick select option:not([disabled])').evaluateAll((options) => options.map((option) => ({ id: option.value, name: option.textContent })));
+    let dots = 0;
+    for (const city of [...cities.slice(1), cities[0]]) {
+      await v.jumpTo(city.id);
+      // A pin under the pointer is drawn larger and in full: keep the pointer off the map.
+      await page.mouse.move(1, 1);
+      const seen = await pinsOnMap(page);
+      check(seen.pins.length >= SAMPLES_PER_CITY, `after the jump to ${city.name} the map has ${seen.pins.length} pins`);
+      check(seen.stacked.length === 0, `in ${city.name} (zoom ${seen.zoom}) pins lie on each other: ${seen.stacked.join('; ')}`);
+      check(seen.hidden.length === 0, `in ${city.name} (zoom ${seen.zoom}): ${seen.hidden.join('; ')}`);
+      check(seen.taken.length === 0, `in ${city.name} (zoom ${seen.zoom}) a press on the middle of a dot goes to something else: ${seen.taken.join('; ')}`);
+      for (const pin of seen.pins) {
+        check(pin.role === 'button' && pin.tabIndex === 0, `the pin of "${pin.title}" cannot be reached with the keyboard`);
+        check(pin.name && pin.name.startsWith(`${pin.title}, `) && pin.name.length > pin.title.length + 2, `the pin of "${pin.title}" should be announced by its title and its price, dot or not; it is announced as "${pin.name}"`);
+        // A dot takes a press on 24 pixels across at least. Only where the next dot stands closer than that would reach does it keep to its own 18.
+        if (pin.dot) check(pin.pressable >= (pin.next < 14 ? 18 : 24), `the dot of "${pin.title}" takes a press on ${pin.pressable} px only, with the next dot ${Math.round(pin.next)} px away`);
+      }
+      dots += seen.pins.filter((pin) => pin.dot).length;
+    }
+    // Some of these cities are too dense for all of their prices on any screen. Without a single dot this check has seen nothing of them.
+    check(dots > 0, 'expected some pins to stand as dots in the denser cities');
+  });
+
+  await step('map: a dot is a price pin again when pointed at, reached with the keyboard or pressed, and when zooming in makes room', page, async () => {
+    await v.openMap();
+    if (v.phone && (await page.locator('.explore').getAttribute('data-view')) === 'list') await page.locator('.viewtoggle').click();
+    // Berlin is dense enough for dots on every screen.
+    await v.jumpTo('berlin');
+    await page.mouse.move(1, 1);
+    const before = await pinsOnMap(page);
+    const dot = before.pins.find((pin) => pin.dot && pin.own);
+    check(dot, 'expected a pin that stands as a dot in Berlin');
+    const anchor = page.locator(`.explore__map .leaflet-marker-icon[title=${JSON.stringify(dot.title)}]`);
+    const isDot = () => anchor.evaluate((el) => el.classList.contains('is-mini'));
+    const priceShows = () => anchor.locator('.pin').evaluate((el) => getComputedStyle(el).visibility === 'visible');
+    const dotsNow = async () => (await pinsOnMap(page)).pins.filter((pin) => pin.dot).map((pin) => pin.title).sort().join(' | ');
+    check(!(await priceShows()), `the price of "${dot.title}" shows although it stands as a dot`);
+
+    await page.mouse.move(dot.x, dot.y);
+    check(await priceShows(), 'pointing at a dot should bring its price');
+    await page.mouse.move(1, 1);
+    check(!(await priceShows()), 'the price stayed after the pointer had left the dot');
+
+    // Any key first: the browser shows what the keyboard is on only to somebody who is using the keyboard.
+    await page.keyboard.press('Shift');
+    await anchor.focus();
+    check(await priceShows(), 'a dot the keyboard is on should show its price');
+    const ring = await anchor.locator('.pin').evaluate((el) => getComputedStyle(el).outlineStyle);
+    check(ring === 'solid', `a pin the keyboard is on should have a ring around it, its outline is "${ring}"`);
+    await page.keyboard.press('Enter');
+    await page.locator('.preview .acard', { hasText: dot.title }).waitFor();
+    check(!(await isDot()) && (await priceShows()), 'the selected pin still stands as a dot');
+    const around = await pinsOnMap(page);
+    check(around.stacked.length === 0, `with "${dot.title}" selected, other pins lie on each other: ${around.stacked.join('; ')}`);
+    await page.getByRole('button', { name: 'Close preview' }).click();
+    await page.waitForFunction((el) => el.classList.contains('is-mini'), await anchor.elementHandle());
+
+    await page.mouse.click(dot.x, dot.y);
+    await page.locator('.preview .acard', { hasText: dot.title }).waitFor();
+    check(!(await isDot()), 'a dot that was pressed still stands as a dot');
+    await page.getByRole('button', { name: 'Close preview' }).click();
+    await page.waitForFunction((el) => el.classList.contains('is-mini'), await anchor.elementHandle());
+    await page.mouse.move(1, 1);
+
+    // Sliding the map changes nothing about who is a dot: not on the way, and not once it has come to rest.
+    const settled = await dotsNow();
+    const area = await page.locator('.explore__map .map-canvas').boundingBox();
+    const from = { x: area.x + area.width / 2, y: area.y + area.height * 0.6 };
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    for (let moved = 8; moved <= 40; moved += 8) {
+      await page.mouse.move(from.x + moved, from.y - moved / 2);
+      check((await dotsNow()) === settled, 'pins turned into dots or back while the map was being moved');
+    }
+    await page.waitForTimeout(200);
+    await page.mouse.up();
+    await page.mouse.move(1, 1);
+    await v.mapAtRest();
+    check((await dotsNow()) === settled, 'pins turned into dots or back after the map was moved a little');
+
+    // One step closer there is twice the room between the pins.
+    await page.locator('.explore__map .map-canvas').focus();
+    await page.keyboard.press('Equal');
+    await page.waitForFunction((zoom) => {
+      const found = /scale\(([-+\d.e]+)\)/.exec(document.querySelector('.explore__map .leaflet-proxy')?.style.transform ?? '');
+      return found && Math.abs(Math.log2(Number(found[1])) + 1 - zoom) < 0.01;
+    }, before.zoom + 1);
+    await v.mapAtRest();
+    const closer = await pinsOnMap(page);
+    const wasDot = new Set(before.pins.filter((pin) => pin.dot).map((pin) => pin.title));
+    const grown = closer.pins.filter((pin) => wasDot.has(pin.title) && !pin.dot);
+    const dotsLeft = closer.pins.filter((pin) => pin.dot).length;
+    check(grown.length > 0, `one zoom step closer (zoom ${closer.zoom}) none of the ${wasDot.size} dots has its price back`);
+    check(dotsLeft < wasDot.size, `one zoom step closer (zoom ${closer.zoom}) ${dotsLeft} pins stand as dots, where ${wasDot.size} did from further away`);
+    check(closer.stacked.length === 0, `one zoom step closer (zoom ${closer.zoom}) pins lie on each other: ${closer.stacked.join('; ')}`);
+  });
+
   if (!v.phone) {
     // On the wide screen only: there a city still fits on the map after it has lost a third of its width.
     await step('map: a jump in the same breath as a change of the size of the map still shows every pin', page, async () => {

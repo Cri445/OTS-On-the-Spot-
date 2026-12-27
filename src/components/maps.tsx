@@ -44,6 +44,17 @@ const STREETS_FROM = 12;
 const CITY_ZOOM = 14;
 /** Room for a price pin around the point it stands on: it rises above that point and reaches out to both sides. */
 const PIN_ROOM = { above: 46, below: 10, side: 40 };
+/** How far the label of a price pin hangs above the point the pin stands on, and how much it grows when the pin is selected (styles.css). */
+const PIN_LIFT = 7;
+const PIN_GROWN = 1.14;
+/** How far the dot a pin can shrink to reaches from that point (styles.css). */
+const DOT_REACH = 9;
+/** How many pixels two pins may reach into each other before one of them has to give way. */
+const PIN_OVERLAP = 4;
+/** A dot takes a press this far from its middle at the least, unless that is where the next dot has its own middle. */
+const DOT_PRESS = 12;
+/** How far below the price pins the dots are stacked. Leaflet stacks pins by how far down the map they stand: this is more than any screen is high. */
+const DOTS_BELOW = -10000;
 
 /**
  * The view that shows a stretch of map, with room for the pins on it, in a part of the map nothing lies over:
@@ -127,9 +138,9 @@ function watchSize(el: HTMLElement, map: L.Map): () => void {
   return () => observer.disconnect();
 }
 
+/** A price pin, and next to it the dot it stands as where there is no room for its price (see `pinsAsDots`). */
 function pinHtml(a: ActivitySummary, price: string, now: number): string {
   const classes = [
-    'pin',
     `pin--${a.vibe}`,
     a.featured && 'is-featured',
     phaseOf(a, now) === 'live' && 'is-live',
@@ -138,10 +149,42 @@ function pinHtml(a: ActivitySummary, price: string, now: number): string {
   ]
     .filter(Boolean)
     .join(' ');
-  return `<div class="${classes}"><span class="pin__icon">${categoryGlyphMarkup(a.category)}</span><span class="pin__price">${escapeHtml(price)}</span></div>`;
+  return `<div class="pin ${classes}"><span class="pin__icon">${categoryGlyphMarkup(a.category)}</span><span class="pin__price">${escapeHtml(price)}</span></div><div class="pin-mini ${classes}"></div>`;
 }
 
 const pinIcon = (html: string) => L.divIcon({ className: 'pin-anchor', html, iconSize: [0, 0] });
+
+/** The room a pin takes up on the map, in pixels. */
+type Box = Covered;
+
+/** Whether two of them lie on each other by more than is let pass. */
+const reachInto = (a: Box, b: Box): boolean => Math.min(a.right, b.right) - Math.max(a.left, b.left) > PIN_OVERLAP && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > PIN_OVERLAP;
+
+/**
+ * Which pins have to stand as dots so that no price lies under another pin. The pins come in the order in which
+ * they get their room, with the point each stands on and the size of its label, all in pixels. A pin keeps its
+ * label unless that would lie on a label already placed or on the dot of another pin. One that is `chosen`
+ * (the selected one) keeps it whatever happens, grown as it is drawn then.
+ */
+function pinsAsDots(pins: ReadonlyArray<{ id: number; x: number; y: number; width: number; height: number; chosen: boolean }>): Set<number> {
+  const labels = pins.map((p): Box => {
+    const grown = p.chosen ? PIN_GROWN : 1;
+    return { left: p.x - (p.width / 2) * grown, top: p.y - (PIN_LIFT + p.height) * grown, right: p.x + (p.width / 2) * grown, bottom: p.y - PIN_LIFT * grown };
+  });
+  const dots = pins.map((p): Box => ({ left: p.x - DOT_REACH, top: p.y - DOT_REACH, right: p.x + DOT_REACH, bottom: p.y + DOT_REACH }));
+  // Nobody has a label to begin with, and a pin makes way for every dot there still is. Some of those dots turn
+  // into labels further down the line and leave room behind them: go round again until nobody gets a label back.
+  const labelled = pins.map(() => false);
+  for (let more = true; more; ) {
+    more = false;
+    pins.forEach((pin, i) => {
+      if (labelled[i]) return;
+      labelled[i] = pin.chosen || !pins.some((_, j) => j !== i && reachInto(labels[i], labelled[j] ? labels[j] : dots[j]));
+      more ||= labelled[i];
+    });
+  }
+  return new Set(pins.filter((_, i) => !labelled[i]).map((pin) => pin.id));
+}
 
 interface ExploreMapProps {
   activities: ActivitySummary[];
@@ -169,6 +212,41 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
   const handlers = useRef({ onSelect, onViewChange, covered });
   handlers.current = { onSelect, onViewChange, covered };
 
+  /**
+   * Mark the selected and the hovered pin, and decide which pins show their price and which stand as dots: the
+   * selected one gets its room first, then the featured ones, then the rest, oldest first. This runs when the
+   * pins, the selection or the zoom have changed, not while the map moves: sliding the map shifts all pins alike.
+   */
+  const dress = useRef(() => {});
+  dress.current = () => {
+    const m = map.current;
+    if (!m) return;
+    const rank = (a: ActivitySummary) => (a.id === selectedId ? 0 : a.featured ? 1 : 2);
+    const shown = activities.filter((a) => pins.current.has(a.id)).sort((a, b) => rank(a) - rank(b) || a.id - b.id);
+    const spots = shown.map((a) => {
+      const marker = pins.current.get(a.id)!.marker;
+      const at = m.latLngToLayerPoint(marker.getLatLng());
+      const label = marker.getElement()?.firstElementChild as HTMLElement | null | undefined;
+      return { id: a.id, x: at.x, y: at.y, width: label?.offsetWidth ?? 0, height: label?.offsetHeight ?? 0, chosen: a.id === selectedId };
+    });
+    const dots = pinsAsDots(spots);
+    const dotSpots = spots.filter((spot) => dots.has(spot.id));
+    shown.forEach((a, i) => {
+      const marker = pins.current.get(a.id)!.marker;
+      const node = marker.getElement();
+      node?.classList.toggle('is-selected', a.id === selectedId);
+      node?.classList.toggle('is-hover', a.id === hoverId);
+      node?.classList.toggle('is-mini', dots.has(a.id));
+      // A dot goes below every price, so that the room around it that takes a press does not take one meant for a price.
+      marker.setZIndexOffset(a.id === selectedId ? 2000 : a.id === hoverId ? 1500 : dots.has(a.id) ? DOTS_BELOW : a.featured ? 500 : 0);
+      // Dots that stand close together share the room between them, and none takes a press as far as the middle of the
+      // next one: whoever presses there means that one. Two pixels short of it, as the browser counts a touched edge as a hit.
+      const next = dots.has(a.id) ? Math.min(...dotSpots.filter((other) => other.id !== a.id).map((other) => Math.hypot(other.x - spots[i].x, other.y - spots[i].y))) : Infinity;
+      if (Number.isFinite(next)) node?.style.setProperty('--near', `${Math.min(Math.max(DOT_PRESS, Math.floor(next / 2)), Math.max(DOT_REACH, Math.floor(next) - 2))}px`);
+      else node?.style.removeProperty('--near');
+    });
+  };
+
   useEffect(() => {
     const m = baseMap(el.current!, initialView, config.tileUrl, config.tileAttribution);
     map.current = m;
@@ -184,9 +262,14 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
     m.on('moveend', report);
     m.on('click', () => handlers.current.onSelect(null));
     report();
+    // Closer up there is room for more prices, further out for fewer. A price is also as wide as its letters, which change once the font has arrived.
+    const again = () => dress.current();
+    m.on('zoomend', again);
+    document.fonts?.addEventListener('loadingdone', again);
     const unwatch = watchSize(el.current!, m);
     return () => {
       unwatch();
+      document.fonts?.removeEventListener('loadingdone', again);
       m.remove();
       map.current = null;
       pins.current.clear();
@@ -226,23 +309,27 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
     const seen = new Set<number>();
     for (const a of activities) {
       seen.add(a.id);
-      const html = pinHtml(a, a.priceCents === 0 ? 'Free' : money(a.priceCents), now);
-      const existing = pins.current.get(a.id);
-      if (existing) {
-        existing.marker.setLatLng([a.lat, a.lng]);
-        if (existing.html !== html) {
-          existing.marker.setIcon(pinIcon(html));
-          existing.html = html;
+      const price = a.priceCents === 0 ? 'Free' : money(a.priceCents);
+      const html = pinHtml(a, price, now);
+      let pin = pins.current.get(a.id);
+      if (pin) {
+        pin.marker.setLatLng([a.lat, a.lng]);
+        if (pin.html !== html) {
+          pin.marker.setIcon(pinIcon(html));
+          pin.html = html;
         }
       } else {
-        const marker = L.marker([a.lat, a.lng], { icon: pinIcon(html), title: a.title, alt: a.title, riseOnHover: true });
+        // A pin pointed at comes to the front of all others, the selected one included: as a dot it has just grown into a price.
+        const marker = L.marker([a.lat, a.lng], { icon: pinIcon(html), title: a.title, alt: a.title, riseOnHover: true, riseOffset: 2 * -DOTS_BELOW });
         marker.on('click', () => handlers.current.onSelect(a.id));
         marker.on('keypress', (e) => {
           if ((e as L.LeafletKeyboardEvent).originalEvent.key === 'Enter') handlers.current.onSelect(a.id);
         });
         marker.addTo(m);
-        pins.current.set(a.id, { marker, html });
+        pins.current.set(a.id, (pin = { marker, html }));
       }
+      // Said aloud, a pin is its activity and its price, whether the price is on show or the pin stands as a dot.
+      pin.marker.getElement()?.setAttribute('aria-label', `${a.title}, ${price}`);
     }
     for (const [id, pin] of pins.current) {
       if (!seen.has(id)) {
@@ -252,16 +339,8 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
     }
   }, [activities, money, now]);
 
-  // Highlight the selected / hovered pin. Runs after the effect above, which may have rebuilt the elements.
-  useEffect(() => {
-    const featured = new Set(activities.filter((a) => a.featured).map((a) => a.id));
-    for (const [id, pin] of pins.current) {
-      const node = pin.marker.getElement();
-      node?.classList.toggle('is-selected', id === selectedId);
-      node?.classList.toggle('is-hover', id === hoverId);
-      pin.marker.setZIndexOffset(id === selectedId ? 2000 : id === hoverId ? 1500 : featured.has(id) ? 500 : 0);
-    }
-  }, [activities, selectedId, hoverId, now]);
+  // Highlight the selected / hovered pin and settle which pins are dots. Runs after the effect above, which may have rebuilt the elements.
+  useEffect(() => dress.current(), [activities, money, selectedId, hoverId, now]);
 
   useEffect(() => {
     const m = map.current;
