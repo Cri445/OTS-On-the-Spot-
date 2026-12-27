@@ -9,9 +9,10 @@ import { DemoIdentityProvider } from '../server/identity';
 import { sweepOrphanImages } from '../server/images';
 import { DemoPaymentProvider } from '../server/payments';
 import { iso, type Ctx } from '../server/util';
-import { forgetDemoWelcome, welcomeThisVisitOnly } from '../src/lib/demo-welcome';
+import { demoWelcomed, setDemoWelcomed } from '../src/lib/demo-welcome';
 import { createAdapter, type Handle } from './adapter';
-import { clearAllCookies, setStoredCookiesAside } from './cookies';
+import { allCookies, onCookieChange, restoreCookies } from './cookies';
+import { earlierCookies, earlierWelcome, forgetEarlierStorage } from './earlier-storage';
 import { hearOtherTabs, tellOtherTabs } from './other-tabs';
 import { createPictureLinker, type LinkPictures } from './pictures';
 import { clearSave, loadSave, savedStamp, storageWorks, writeSave, type SavedDemo } from './save';
@@ -55,14 +56,24 @@ let savingStopped = false;
  *   try to save. A tab nobody has touched since it loaded announces nothing:
  *   it may have just reloaded for this very reason, and two tabs must never
  *   keep each other reloading.
+ * - The first save of a demo that began in this tab (nothing was saved yet, or
+ *   the visitor started the demo over) is announced whoever touched what. It
+ *   takes the place of whatever the other tabs are showing, and a tab that
+ *   reloads onto it begins no demo of its own, so this cannot go round.
  * - What a tab changes by itself (sample activities topped up at the start,
  *   housekeeping) is saved without a new stamp. Every tab makes those changes
  *   anyway, so nothing is lost when a save from another tab replaces them.
+ *
+ * Who is logged in (the cookies) and whether the visitor has been greeted are
+ * stored in the save with the database, not beside it. So a tab that reloads
+ * onto another tab's save takes all three from it, and what a tab did on a
+ * copy that was not kept, logging in and out included, goes with that copy.
  */
 let unsavedNews = false;
 let changesBeingMade = 0;
 let touched = false;
-let startedOnNewDatabase = false;
+/** Set while this tab runs a demo it began itself that the other tabs have not been told about. */
+let ownDemoUntold = false;
 let started = false;
 let heardWhileStarting: string | undefined;
 
@@ -75,8 +86,6 @@ function follow(): void {
   if (savingStopped) return;
   savingStopped = true;
   clearTimeout(saveTimer);
-  // The demo this page began by itself is not the one that was kept, so neither is the greeting it gave.
-  if (startedOnNewDatabase) forgetDemoWelcome();
   location.reload();
 }
 
@@ -97,14 +106,17 @@ function saveNow(pageClosing = false): void {
     if (!database) return;
     const news = unsavedNews;
     unsavedNews = false;
-    void writeSave({ database, skippedHours }, { restamp: news, closing: pageClosing }).then((outcome) => {
+    const save: SavedDemo = { database, skippedHours, cookies: allCookies(), welcomed: demoWelcomed() };
+    void writeSave(save, { restamp: news, closing: pageClosing }).then((outcome) => {
       if (outcome === 'behind' && !pageClosing) return follow();
       // Not stored, so still news for the save that does get through.
       if (outcome !== 'saved') unsavedNews ||= news;
       // A page that was put aside rather than closed asks the store itself in a moment, and follows then.
       if (outcome === 'behind') return saveSoon();
       const stamp = savedStamp();
-      if (outcome === 'saved' && news && touched && stamp) tellOtherTabs(stamp);
+      if (outcome !== 'saved' || !stamp) return;
+      if ((news && touched) || ownDemoUntold) tellOtherTabs(stamp);
+      ownDemoUntold = false;
     });
   } catch (err) {
     // Saving is a convenience; the demo carries on without it. The next change tries again.
@@ -200,6 +212,9 @@ export async function startBackend(): Promise<Backend> {
   if (typeof save === 'object') {
     try {
       backend = await startOn(save);
+      // The login and the greeting are part of the demo that was saved.
+      restoreCookies(save.cookies ?? earlierCookies());
+      setDemoWelcomed(save.welcomed ?? earlierWelcome());
     } catch (err) {
       // Whatever is wrong with it, a save that stops the demo from starting must not do so on every visit.
       console.warn('The saved demo could not be opened, so it starts afresh.', err);
@@ -207,23 +222,22 @@ export async function startBackend(): Promise<Backend> {
     }
   }
   if (!backend) {
-    if (save === 'unreachable') {
-      // Storage did not answer; it may hold a good save all the same. This visit gets a demo of its own and
-      // leaves alone what belongs to the saved one: the save itself (see save.ts), its login and its greeting.
-      setStoredCookiesAside();
-      welcomeThisVisitOnly();
-    } else {
-      // A new database knows none of the sessions an earlier one handed out, and nobody has been greeted on it yet.
-      clearAllCookies();
-      forgetDemoWelcome();
-    }
+    // A new database knows none of the sessions an earlier one handed out, and nobody has been greeted on it
+    // yet: the page starts with no cookies and the greeting still to give. Where storage did not answer it may
+    // hold a good save all the same, and nothing of this visit is written there (see save.ts).
+    if (save !== 'unreachable') forgetEarlierStorage();
     backend = await startOn(null);
-    startedOnNewDatabase = true;
+    ownDemoUntold = true;
   }
 
   started = true;
   if (heardWhileStarting !== undefined && isBehind(heardWhileStarting)) follow();
   onDatabaseWrite(onWrite);
+  // Logging in or out always comes with a change to the database. Should it ever not, the save still has to hear of it.
+  onCookieChange(() => {
+    unsavedNews = true;
+    saveSoon();
+  });
   saveSoon();
   // Leaving the page is the last chance to write down a change that is still waiting.
   addEventListener('pagehide', saveIfWaiting);

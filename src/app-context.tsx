@@ -4,10 +4,7 @@ import type { AppConfig, Me } from '../shared/types';
 import { useLocation, useNavigate } from 'react-router';
 import { api, errorMessage, onAuthLost, post } from './api';
 import { Intro, LogoMark, shouldPlayIntro } from './components/Logo';
-import { forgetDemoWelcome, takeDemoWelcome } from './lib/demo-welcome';
-
-// The demo guide's "Start the demo over" reaches it through here.
-export { forgetDemoWelcome };
+import { takeDemoWelcome } from './lib/demo-welcome';
 
 type ToastKind = 'ok' | 'error' | 'info';
 interface Toast {

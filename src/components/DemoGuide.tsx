@@ -3,7 +3,7 @@ import { ArrowRight, Banknote, DoorOpen, FastForward, IdCard, MapPin, Play, Rota
 import { useNavigate } from 'react-router';
 import type { ActivitySummary, DemoPersonaId, HostingItem, Me } from '../../shared/types';
 import { api, errorMessage, post } from '../api';
-import { forgetDemoWelcome, useApp } from '../app-context';
+import { useApp } from '../app-context';
 import { getDemoRuntime } from '../lib/demo-runtime';
 import { requestFlyTo } from '../lib/map-jump';
 import { Avatar, Modal, Spinner, cx } from './ui';
@@ -237,10 +237,7 @@ export function DemoGuide({ onClose }: { onClose: () => void }) {
         {runtime && (
           <button
             className="btn btn--text btn--danger"
-            onClick={() => {
-              forgetDemoWelcome();
-              void runtime.reset();
-            }}
+            onClick={() => void runtime.reset()}
           >
             <RotateCcw size={15} aria-hidden /> Start the demo over
           </button>
