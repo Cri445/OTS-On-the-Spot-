@@ -238,6 +238,8 @@ async function hostFormKeepsWhatWasTyped(page, v, stamp, endSession, photosAreKe
   check((await changes.count()) === 0, 'an activity that was only looked at in the edit form came back with "changes from earlier"');
 
   await v.go('/host');
+  // The edit form has a title field too: wait for the screen itself, or the field of the screen being left answers.
+  await page.getByRole('heading', { level: 1, name: 'Host an activity' }).waitFor();
   await fields.title.waitFor();
   check((await fields.title.inputValue()) === '' && (await note.count()) === 0, 'the form that was sent came back as if it had not been');
 
@@ -1058,7 +1060,8 @@ async function demoVisit(browser, size) {
   await step('demo guide: "Host an activity" leaves a visitor with an account of their own who they are', page, async () => {
     const whoseProfile = async () => {
       await v.go('/profile');
-      return page.locator('h1.pagetitle').innerText();
+      // The screen being left has a title of its own: read the one in the head of the profile.
+      return page.locator('.profilehead h1.pagetitle').innerText();
     };
     check((await whoseProfile()) === 'Tess Tester', 'needs the account that was signed up in the check before this one');
     await shortcut(/Host an activity/);
