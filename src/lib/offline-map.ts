@@ -1,6 +1,6 @@
 import L from 'leaflet';
 import { OFFLINE_CITIES, OFFLINE_WORLD } from './offline-map-data';
-import { gunzip, LAYER, readOfflineFile, TUNNEL, type OfflineLayer, type OfflinePatch } from './offline-map-format';
+import { gunzip, LAYER, readOfflineFileInSteps, TUNNEL, type OfflineLayer, type OfflinePatch } from './offline-map-format';
 
 /*
  * The offline map: a real map, drawn in the browser from data that ships with
@@ -69,7 +69,7 @@ export const offlineAttribution = (narrow = false): string =>
 const TILE = 256;
 const MAX_ZOOM = 19;
 /** The zoom from which each level of detail is drawn: the whole Earth, a region, the area of a city, its streets. */
-const LEVEL_FROM = [0, 8, 10, 13];
+const LEVEL_FROM = [0, 8, 11, 13];
 /** Country borders are only accurate to a kilometre or two: closer than this they would be drawn in the wrong place. */
 const BORDERS_UNTIL = 9;
 /** A level fades out over this share of the shorter side of its box. */
@@ -87,8 +87,17 @@ const SOLID_BOXES: ReadonlyArray<ReadonlyArray<Box>> = CITY_BOXES.map((boxes) =>
     return [box[0] + fade, box[1] + fade, box[2] - fade, box[3] - fade];
   }),
 );
-/** For every level, the boxes in which the next finer level takes over. */
-const FINER_BOXES: ReadonlyArray<ReadonlyArray<Box>> = [0, 1, 2].map((level) => CITY_BOXES.map((boxes) => boxes[level]));
+/**
+ * For every level, the boxes in which the names of the next finer level take over: its own box, less the outer
+ * half of the strip it fades out in. Out there its streets are too faint to carry a name.
+ */
+const NAME_BOXES: ReadonlyArray<ReadonlyArray<Box>> = [0, 1, 2].map((level) =>
+  CITY_BOXES.map((boxes): Box => {
+    const box = boxes[level];
+    const half = (FADE / 2) * Math.min(box[2] - box[0], box[3] - box[1]);
+    return [box[0] + half, box[1] + half, box[2] - half, box[3] - half];
+  }),
+);
 
 // ---- Loading the data -------------------------------------------------------
 
@@ -125,6 +134,26 @@ async function unpacked(url: string): Promise<Uint8Array> {
   return gunzip(packed);
 }
 
+/** Do work that comes in steps a few milliseconds at a time, so that the page can answer in between. */
+function inPortions<T>(steps: Generator<void, T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const carryOn = (): void => {
+      const until = performance.now() + PORTION_MS;
+      try {
+        for (;;) {
+          const step = steps.next();
+          if (step.done) return resolve(step.value);
+          if (performance.now() >= until) break;
+        }
+      } catch (err) {
+        return reject(err instanceof Error ? err : new Error(String(err)));
+      }
+      setTimeout(carryOn, 0);
+    };
+    carryOn();
+  });
+}
+
 /** The file with this name, fetched if it has not been asked for yet. A failed fetch is tried again after a while. */
 function dataFile(id: string, url: string): DataFile {
   let file = dataFiles.get(id);
@@ -133,8 +162,9 @@ function dataFile(id: string, url: string): DataFile {
     const loading = file;
     loading.state = 'loading';
     unpacked(url)
-      .then((bytes) => {
-        loading.patches = readOfflineFile(bytes);
+      .then((bytes) => inPortions(readOfflineFileInSteps(bytes)))
+      .then((patches) => {
+        loading.patches = patches;
         for (const patch of loading.patches) siblings.set(patch, loading.patches);
         loading.state = 'ready';
       })
@@ -530,9 +560,8 @@ function drawPatchFading(ctx: CanvasRenderingContext2D, patch: OfflinePatch, z: 
     // Slow at both ends, like a door closer.
     for (const [stop, strength] of [[0, 0], [0.25, 0.1], [0.5, 0.5], [0.75, 0.9], [1, 1]]) gradient.addColorStop(stop, `rgba(0, 0, 0, ${strength})`);
     soft.fillStyle = gradient;
-    // Only the strip the ramp runs through, and what lies beyond the edge, needs touching.
-    if (y0 === y1) soft.fillRect(x1 > x0 ? 0 : x1, 0, x1 > x0 ? x1 : size - x1, size);
-    else soft.fillRect(0, y1 > y0 ? 0 : y1, size, y1 > y0 ? y1 : size - y1);
+    // The whole tile every time: "destination-in" wipes whatever the filled shape leaves out.
+    soft.fillRect(0, 0, size, size);
   };
   if (west + fade > 0) ramp(west, 0, west + fade, 0);
   if (east - fade < size) ramp(east, 0, east - fade, 0);
@@ -702,13 +731,15 @@ function lineStyles(level: number, z: number): Array<{ id: number; style: NameSt
  * thousands of them, so this stops after every few and is carried on when the
  * page has had its turn. `hidden` are the boxes in which a finer level takes over.
  */
-function* placeNames(patch: OfflinePatch, z: number, hidden: ReadonlyArray<Box>, names: NamePlan['names'], room: Room): Generator<void> {
+function* placeNames(patch: OfflinePatch, z: number, own: Box | null, hidden: ReadonlyArray<Box>, names: NamePlan['names'], room: Room): Generator<void> {
   const perUnit = (TILE * 2 ** z) / 2 ** patch.unitBits;
   const worldPixels = TILE * 2 ** z;
   const xy = patch.xy;
   const lastOf = new Map<string, number[]>();
 
-  const covered = (px: number, py: number): boolean => hidden.some((box) => px > box[0] * worldPixels && px < box[2] * worldPixels && py > box[1] * worldPixels && py < box[3] * worldPixels);
+  const within = (box: Box, px: number, py: number): boolean => px > box[0] * worldPixels && px < box[2] * worldPixels && py > box[1] * worldPixels && py < box[3] * worldPixels;
+  // A name is left out where a finer level writes its own, and where this level itself has all but faded away.
+  const covered = (px: number, py: number): boolean => (own !== null && !within(own, px, py)) || hidden.some((box) => within(box, px, py));
 
   const write = (name: PlacedName, halfWide: number, halfTall: number): void => {
     // A name is drawn on every tile it reaches into; each tile cuts off what is not its own.
@@ -752,16 +783,26 @@ function* placeNames(patch: OfflinePatch, z: number, hidden: ReadonlyArray<Box>,
     if (!layer) continue;
     // The same name is not repeated closer than this along a street, or on a street next to it.
     const apart = id === LAYER.waterway ? 520 : 380;
-    for (let i = 0; i < layer.count; i++) {
+    const lengthOf = (i: number): number => {
+      let length = 0;
+      for (let p = layer.start[layer.first[i]] + 1; p < layer.start[layer.first[i] + 1]; p++) length += Math.hypot(xy[p * 2] - xy[p * 2 - 2], xy[p * 2 + 1] - xy[p * 2 - 1]);
+      return length * perUnit;
+    };
+    // Streets take their turn as they come. Of the waters, the long ones go first: the river before the lock on a side arm.
+    const order = Array.from({ length: layer.count }, (_, i) => i);
+    if (id === LAYER.waterway) {
+      const lengths = order.map(lengthOf);
+      order.sort((a, b) => lengths[b] - lengths[a]);
+    }
+    let since = 0;
+    for (const i of order) {
       if (!layer.name[i]) continue;
       const from = layer.start[layer.first[i]];
       const to = layer.start[layer.first[i] + 1];
-      let length = 0;
-      for (let p = from + 1; p < to; p++) length += Math.hypot(xy[p * 2] - xy[p * 2 - 2], xy[p * 2 + 1] - xy[p * 2 - 1]);
-      length *= perUnit;
+      const length = lengthOf(i);
       // No name is narrower than this: a street shorter still is not worth measuring its name for.
       if (length < style.size * 2.5) continue;
-      if (i % 12 === 0) yield;
+      if (++since % 12 === 0) yield;
       const text = patch.names[layer.name[i] - 1];
       const wide = widthOf(text, style);
       if (length < wide * 1.2 + 12) continue;
@@ -826,7 +867,11 @@ function namePlan(patch: OfflinePatch, z: number): NamePlan {
     const finer = finerShown ? siblings.get(patch)?.find((other) => other.level === patch.level + 1) : undefined;
     const finerPlan = finer && namePlan(finer, z);
     const room = finerPlan?.room ?? new Room();
-    const work = placeNames(patch, z, finerShown ? FINER_BOXES[patch.level] : [], names, room);
+    // The box of a city's level is one of NAME_BOXES: the one around the middle of the patch.
+    const units = 2 ** patch.unitBits;
+    const middle: [number, number] = [(patch.x0 + patch.width / 2) / units, (patch.y0 + patch.height / 2) / units];
+    const own = patch.level === 0 ? null : (NAME_BOXES[patch.level - 1].find((box) => middle[0] > box[0] && middle[0] < box[2] && middle[1] > box[1] && middle[1] < box[3]) ?? null);
+    const work = placeNames(patch, z, own, finerShown ? NAME_BOXES[patch.level] : [], names, room);
     byZoom.set(z, (plan = { names, room, work: finerPlan ? after(finerPlan, work) : work }));
   }
   return plan;

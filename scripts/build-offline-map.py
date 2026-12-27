@@ -521,7 +521,9 @@ def city_patch(archive, level_number, level, lat, lng):
     waterways = {}
     for properties, line in found['water']:
         if 'waterway' in tolerance and line.geom_type == 'LineString' and properties.get('name') and properties.get('kind') in ('river', 'canal'):
-            waterways.setdefault((WATERWAY, properties['name']), []).append(line)
+            # A river that runs in a pipe under the streets (a negative "layer") has no water to write its name on.
+            if int(properties.get('layer') or 0) >= 0:
+                waterways.setdefault((WATERWAY, properties['name']), []).append(line)
     for line_class, name, coords in simplified_lines(waterways, tolerance.get('waterway', 0), 2.0, 0):
         if LineString(coords).length * per_unit >= 400:
             patch.add_line(line_class, name, coords)
@@ -553,7 +555,8 @@ def city_patch(archive, level_number, level, lat, lng):
             patch.add_point(PARK_NAME, name, point.x, point.y, min_zoom, min_zoom)
     for properties, point in found['water']:
         name, min_zoom = properties.get('name'), properties.get('min_zoom', 99)
-        if point.geom_type == 'Point' and name and min_zoom <= level['place_zoom'] and (name, 'water') not in seen:
+        # A name given as a point belongs to a lake, a bay or a strait. On a canal or a river it is a lock or a weir.
+        if point.geom_type == 'Point' and name and min_zoom <= level['place_zoom'] and (name, 'water') not in seen and properties.get('kind') not in ('canal', 'river', 'stream'):
             seen.add((name, 'water'))
             patch.add_point(WATER_NAME, name, point.x, point.y, min_zoom, min_zoom)
     return patch

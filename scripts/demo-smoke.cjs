@@ -481,8 +481,8 @@ const BUSY_MS = 250;
  * of the view onto a hidden element once a move has ended (to six digits, which
  * is some tens of metres). Also says whether every tile of the map has been drawn.
  */
-function mapView(page) {
-  return page.evaluate(() => {
+function mapView(scope) {
+  return scope.evaluate(() => {
     const map = document.querySelector('.map-canvas');
     const proxy = map?.querySelector('.leaflet-proxy');
     const found = /translate3d\(([-+\d.e]+)px, ([-+\d.e]+)px, 0(?:px)?\) scale\(([-+\d.e]+)\)/.exec(proxy?.style.transform ?? '');
@@ -500,8 +500,8 @@ function mapView(page) {
 }
 
 /** How much of the middle of the map (a square of 320 pixels) is in one of the given colours, from 0 to 1. */
-function shareOfColours(page, colours) {
-  return page.evaluate((wanted) => {
+function shareOfColours(scope, colours) {
+  return scope.evaluate((wanted) => {
     const map = document.querySelector('.map-canvas');
     const view = map.getBoundingClientRect();
     const middle = { left: view.left + view.width / 2 - 160, top: view.top + view.height / 2 - 160, right: view.left + view.width / 2 + 160, bottom: view.top + view.height / 2 + 160 };
@@ -642,6 +642,28 @@ async function offlineMapVisit(browser) {
     const view = await mapView(page);
     check(view && view.zoom >= 18, `expected to get as close as zoom 18, got to ${view && view.zoom}`);
   });
+
+  if (singleFileUrl) {
+    await step('offline map: the one-file demo has the map inside it, also in a sandboxed frame', page, async () => {
+      const asked = [];
+      page.on('request', (request) => asked.push(request.url()));
+      // No allow-same-origin, as on the hosts that show the file in a frame: nothing can be fetched or stored in there.
+      await page.setContent(`<body style="margin:0"><iframe sandbox="allow-scripts" src="${singleFileUrl}" style="border:0;width:100vw;height:100vh"></iframe>`);
+      const app = page.frameLocator('iframe');
+      await waitForMap(app);
+      await app.locator('.map-canvas .leaflet-control-attribution', { hasText: 'Offline map' }).first().waitFor();
+      const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
+      // The opening view is the centre of the first demo city: its streets have to turn up without one request for map data.
+      let share = 0;
+      for (const until = Date.now() + 15_000; Date.now() < until && share < STREET_SHARE; await sleep(100)) {
+        const view = await mapView(frame);
+        share = view && view.drawn ? await shareOfColours(frame, STREET_COLOURS) : 0;
+      }
+      check(share >= STREET_SHARE, `expected streets on the opening view of the one-file demo, but only ${(share * 100).toFixed(1)}% of it has their colour`);
+      const fetched = asked.filter((url) => url !== singleFileUrl && !/^(data|blob|about):/.test(url) && !OUTSIDE_WORLD.test(new URL(url).hostname));
+      check(fetched.length === 0, `the one-file demo should need nothing but itself, it asked for ${fetched.join(', ')}`);
+    });
+  }
 
   await context.close();
 }

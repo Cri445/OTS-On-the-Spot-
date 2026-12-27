@@ -118,6 +118,18 @@ function index(layer: OfflineLayer, width: number, height: number): void {
 
 /** Read one unpacked file. Throws if it is not a file of the offline map, or one written for another version of this code. */
 export function readOfflineFile(bytes: Uint8Array): OfflinePatch[] {
+  const steps = readOfflineFileInSteps(bytes);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/**
+ * The same, stopping after every layer: the file of a city takes a moment to
+ * read, and a page that has other things to do can spread that out.
+ */
+export function* readOfflineFileInSteps(bytes: Uint8Array): Generator<void, OfflinePatch[]> {
   let at = 0;
   const number = (): number => {
     let value = 0;
@@ -206,6 +218,7 @@ export function readOfflineFile(bytes: Uint8Array): OfflinePatch[] {
       const layer: OfflineLayer = { id, kind, count, first, start: Uint32Array.from(starts), box, name, zoom, rank, grid: 1, cellStart: new Uint32Array(2), cellItems: new Uint32Array(0) };
       index(layer, width, height);
       layers.set(id, layer);
+      yield;
     }
     patches.push({ level, unitBits, x0, y0, width, height, names, xy: xy.slice(0, points * 2), layers });
   }
