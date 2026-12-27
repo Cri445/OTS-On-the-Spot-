@@ -1,12 +1,21 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ArrowRight, Banknote, DoorOpen, FastForward, IdCard, MapPin, Play, RotateCcw, Ticket, Users, type LucideIcon } from 'lucide-react';
+import { ArrowRight, Banknote, DoorOpen, FastForward, IdCard, MapPin, Play, RotateCcw, Smartphone, Ticket, Users, type LucideIcon } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import type { ActivitySummary, DemoPersonaId, HostingItem, Me } from '../../shared/types';
 import { api, errorMessage, post } from '../api';
 import { forgetDemoWelcome, useApp } from '../app-context';
 import { getDemoRuntime } from '../lib/demo-runtime';
+import { install, useInstallState, type InstallState } from '../lib/install';
 import { requestFlyTo } from '../lib/map-jump';
 import { Avatar, Modal, Spinner, cx } from './ui';
+
+/** How to put the app on the home screen, for each way a browser offers it. */
+const INSTALL_HOW: Record<Exclude<InstallState, 'unavailable'>, string> = {
+  installed: 'It opens like any other app, and works without a connection too.',
+  offer: 'It then opens like any other app, full screen, and works without a connection too.',
+  'by-hand-ios': 'In Safari, tap Share, then “Add to Home Screen”. It then opens like any other app, and works without a connection too.',
+  'by-hand': 'Choose “Install” or “Add to Home Screen” in your browser’s menu. It then opens like any other app, and works without a connection too.',
+};
 
 /**
  * The demo guide: who you are right now, and one-tap ways to see every side of
@@ -93,6 +102,12 @@ export function DemoGuide({ onClose }: { onClose: () => void }) {
     onClose();
   }
 
+  const installState = useInstallState();
+
+  async function putOnHomeScreen(): Promise<void> {
+    if (await install()) toast('OTS is on your home screen.', 'ok');
+  }
+
   const Try = ({ id, icon: Icon, title, children, actions }: { id: string; icon: LucideIcon; title: string; children: ReactNode; actions: ReactNode }) => (
     <li className="try" key={id}>
       <span className="try__icon" aria-hidden>
@@ -101,7 +116,7 @@ export function DemoGuide({ onClose }: { onClose: () => void }) {
       <div className="try__text">
         <strong>{title}</strong>
         <p>{children}</p>
-        <div className="try__actions">{actions}</div>
+        {actions ? <div className="try__actions">{actions}</div> : null}
       </div>
     </li>
   );
@@ -200,6 +215,21 @@ export function DemoGuide({ onClose }: { onClose: () => void }) {
               </>
             ),
           })}
+          {/* Only for the demo that runs in the browser, which keeps a copy of itself there, and only where that copy can be installed at all: not the one-file copy, not inside a frame. */}
+          {runtime &&
+            installState !== 'unavailable' &&
+            Try({
+              id: 'install',
+              icon: Smartphone,
+              title: installState === 'installed' ? 'OTS is on your home screen' : 'Keep OTS on your home screen',
+              children: INSTALL_HOW[installState],
+              actions:
+                installState === 'offer' ? (
+                  <button className="btn btn--ghost btn--sm" onClick={putOnHomeScreen}>
+                    Install OTS <ArrowRight size={15} aria-hidden />
+                  </button>
+                ) : null,
+            })}
         </ul>
       </section>
 
