@@ -475,6 +475,53 @@ async function demoVisit(browser, size) {
     check(closer.stacked.length === 0, `one zoom step closer (zoom ${closer.zoom}) pins lie on each other: ${closer.stacked.join('; ')}`);
   });
 
+  await step('map: on every kind of pin the price and the icon stand out from what is behind them', page, async () => {
+    await v.openMap();
+    const weak = await page.evaluate(() => {
+      const colours = (text) => [...text.matchAll(/rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/g)].filter((found) => found[4] === undefined || Number(found[4]) > 0).map((found) => found.slice(1, 4).map(Number));
+      const light = ([r, g, b]) => [r, g, b].map((c) => (c / 255 <= 0.03928 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4)).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+      const between = (a, b) => (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05);
+      // The least contrast of one colour against a surface, which may be a fade from one colour to another.
+      const least = (colour, surface) => Math.min(...surface.map((behind) => between(colour, behind)));
+      const surfaceOf = (style) => (style.backgroundImage !== 'none' ? colours(style.backgroundImage) : colours(style.backgroundColor));
+      const anchor = document.querySelector('.explore__map .leaflet-marker-icon');
+      const label = anchor.querySelector('.pin');
+      const mini = anchor.querySelector('.pin-mini');
+      const kept = [anchor.className, label.className, mini?.className];
+      const found = [];
+      try {
+        for (const vibe of ['calm', 'lively', 'active']) {
+          for (const kind of ['', 'is-featured', 'is-full', 'is-featured is-full', 'is-approx', 'is-live']) {
+            for (const selected of [false, true]) {
+              const what = `${selected ? 'selected ' : ''}${vibe} pin${kind ? ` (${kind.replace(/is-/g, '')})` : ''}`;
+              anchor.classList.remove('is-mini', 'is-hover');
+              anchor.classList.toggle('is-selected', selected);
+              label.className = `pin pin--${vibe} ${kind}`;
+              const behind = surfaceOf(getComputedStyle(label));
+              const price = least(colours(getComputedStyle(label.querySelector('.pin__price')).color)[0], behind);
+              const icon = least(colours(getComputedStyle(label.querySelector('.pin__icon')).color)[0], behind);
+              if (price < 4.5) found.push(`the price of a ${what} has ${price.toFixed(1)}:1`);
+              if (icon < 3) found.push(`the icon of a ${what} has ${icon.toFixed(1)}:1`);
+            }
+            if (!mini) continue;
+            // As a dot, a pin is a disc with a ring around it: the two have to differ, whatever part of the map is behind them.
+            anchor.classList.remove('is-selected');
+            anchor.classList.add('is-mini');
+            mini.className = `pin-mini pin--${vibe} ${kind}`;
+            const disc = getComputedStyle(mini, '::before');
+            const dot = least(colours(disc.borderTopColor)[0], surfaceOf(disc));
+            if (dot < 3) found.push(`the dot of a ${vibe} pin${kind ? ` (${kind.replace(/is-/g, '')})` : ''} has ${dot.toFixed(1)}:1 between disc and ring`);
+          }
+        }
+      } finally {
+        [anchor.className, label.className] = kept;
+        if (mini) mini.className = kept[2];
+      }
+      return found;
+    });
+    check(weak.length === 0, `too little contrast (a price needs 4.5:1, an icon or a dot 3:1): ${weak.join('; ')}`);
+  });
+
   if (!v.phone) {
     // On the wide screen only: there a city still fits on the map after it has lost a third of its width.
     await step('map: a jump in the same breath as a change of the size of the map still shows every pin', page, async () => {

@@ -1890,6 +1890,11 @@ textarea.input {
   color: #fff;
 }
 
+/* On the dark selected pin the icon takes the light blue a featured pin has: the dark tone of a vibe cannot be read there. */
+.pin-anchor.is-selected .pin .pin__icon {
+  color: var(--sky);
+}
+
 /* Reached with the keyboard, a price pin shows the ring: its anchor has no size to put one around. */
 .pin-anchor:focus-visible .pin {
   outline: 3px solid var(--info);
