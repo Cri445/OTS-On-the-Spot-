@@ -258,7 +258,16 @@ export function Modal({ title, onClose, children, footer, dismissable = true }: 
 
   // Drawn straight under <body>, so no sticky or transformed part of the page can end up on top of it.
   return createPortal(
-    <div className="modal-backdrop" onMouseDown={(e) => dismissable && e.target === e.currentTarget && onClose()}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        // The browser answers a press on something that takes no focus by taking focus away from whatever has it. That
+        // would be the button that opened the dialog, which gets focus back as the dialog closes, or the dialog itself if it stays.
+        e.preventDefault();
+        if (dismissable) onClose();
+      }}
+    >
       <div className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={panel}>
         <header className="modal__head">
           <h2 id={titleId}>{title}</h2>

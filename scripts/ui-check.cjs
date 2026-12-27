@@ -273,6 +273,16 @@ async function profileKeepsWhatWasTyped(page, v, endSession) {
   await toastSaying(page, 'Profile saved.').waitFor({ state: 'detached' });
 }
 
+/** Press the mouse beside an open dialog, on the dimmed layer around it. */
+async function pressBeside(page, what) {
+  const { width, height } = page.viewportSize();
+  // Wherever the dialog leaves room: it is in the middle on a desktop and at the bottom on a phone.
+  const spots = [[8, 8], [width / 2, 8], [8, height / 2], [width - 8, 8]];
+  const free = await page.evaluate((candidates) => candidates.find(([x, y]) => document.elementFromPoint(x, y)?.classList.contains('modal-backdrop')), spots);
+  check(free, `${what}: found no place beside the dialog to press on`);
+  await page.mouse.click(free[0], free[1]);
+}
+
 /** Everything one visit needs to know about the build it is looking at. */
 function visitor(page, size, origin, hashRouter) {
   const phone = size.name === 'phone';
@@ -549,6 +559,20 @@ async function demoVisit(browser, size) {
     await chip.click();
     await page.getByRole('dialog', { name: 'Demo guide' }).waitFor();
     await keepsTheKeyboard(page, page.getByRole('dialog', { name: 'Demo guide' }), chip, 'demo guide');
+  });
+
+  await step('dialogs: a press beside one closes it, and focus goes back to what opened it', page, async () => {
+    await v.openMap();
+    for (const [name, opener] of [['Filters', page.getByRole('button', { name: /^Filters/ })], ['Demo guide', page.getByRole('button', { name: 'Demo guide' })]]) {
+      await opener.click();
+      const dialog = page.getByRole('dialog', { name });
+      await dialog.waitFor();
+      await pressBeside(page, name);
+      await dialog.waitFor({ state: 'detached' });
+      // The browser moves focus as its own answer to a press, after the page has had its say. Give it the time.
+      await page.waitForTimeout(100);
+      check(await hasFocus(opener), `${name}: closed by a press beside it, focus is on ${await page.evaluate(() => document.activeElement?.tagName)} instead of the button that opened it`);
+    }
   });
 
   await step('an address that cannot be loaded shows an error, not the screen before it', page, async () => {
@@ -854,6 +878,12 @@ async function demoVisit(browser, size) {
     await page.mouse.click(4, 4);
     await page.waitForTimeout(300);
     check((await codes.locator('.recovery li').count()) === 8, 'Escape or a press beside the dialog closed the recovery codes');
+    // Nor may such a press take the keyboard out of a dialog that stays.
+    await page.keyboard.press('Tab');
+    check(await codes.evaluate((dialog) => dialog.contains(document.activeElement)), 'Tab did not bring the keyboard into the recovery codes');
+    await page.mouse.click(4, 4);
+    await page.waitForTimeout(100);
+    check(await codes.evaluate((dialog) => dialog.contains(document.activeElement)), 'a press beside the recovery codes took the keyboard out of the dialog');
     check((await codes.getByRole('button', { name: 'Close' }).count()) === 0, 'the recovery codes dialog has a close button besides "I\'ve saved them"');
     // A browser that refuses the clipboard: nothing was copied, so nothing may say so.
     await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.reject(new Error('refused')) } }));
