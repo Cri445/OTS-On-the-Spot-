@@ -74,6 +74,9 @@ PARK_NAME_KINDS = {'park', 'garden', 'forest', 'cemetery', 'nature_reserve', 'zo
 SIDE_TRACKS = {'siding', 'yard', 'spur', 'crossover'}
 # What the archive calls the large districts of a city in its "kind_detail"; its "quarter" is a part of one of them.
 LARGE_DISTRICTS = {'suburb', 'borough'}
+# Two districts of one name less than this many metres apart are one place, which gets its name once. Further apart
+# they are two places that happen to share a name, as the Upton in the east of London and the one in its south-east.
+SAME_PLACE = 2000
 
 """
 The levels of detail kept around every demo city, from the coarsest to the
@@ -533,6 +536,15 @@ def city_patch(archive, level_number, level, lat, lng):
             patch.add_line(line_class, name, coords)
 
     seen = set()
+    districts = {}
+
+    def new_district(name, x, y):
+        """Whether no district of this name has been put on the map close by yet. If so, this one is remembered."""
+        if any(math.hypot(x - other_x, y - other_y) * per_unit < SAME_PLACE for other_x, other_y in districts.get(name, [])):
+            return False
+        districts.setdefault(name, []).append((x, y))
+        return True
+
     if level.get('district_zoom'):
         # The tiles this level is read from do not have the large districts yet: the archive brings them in one zoom
         # later. Without them the wider area of Berlin would name its quarters but not Kreuzberg or Neukölln. Here
@@ -541,14 +553,14 @@ def city_patch(archive, level_number, level, lat, lng):
         found_closer = gather(archive, level['district_zoom'], west * closer, north * closer, east * closer, south * closer, ['places'])
         for properties, point in found_closer['places']:
             name = properties.get('name')
-            if name and properties.get('kind_detail') in LARGE_DISTRICTS and (name, 'district') not in seen:
-                seen.add((name, 'district'))
+            if name and properties.get('kind_detail') in LARGE_DISTRICTS and new_district(name, point.x / closer, point.y / closer):
                 patch.add_point(DISTRICT, name, point.x / closer, point.y / closer, min(properties.get('min_zoom', 99), level['place_zoom']), 0)
     # The large districts take their turn first, so that one of them keeps its name where a quarter inside it is called the same.
     for properties, point in sorted(found['places'], key=lambda place: place[0].get('kind_detail') not in LARGE_DISTRICTS):
         name, kind, detail = properties.get('name'), properties.get('kind'), properties.get('kind_detail')
         min_zoom = properties.get('min_zoom', 99)
-        if not name or min_zoom > level['place_zoom'] or (name, kind) in seen:
+        is_district = kind == 'macrohood' or detail in LARGE_DISTRICTS or detail == 'quarter'
+        if not name or min_zoom > level['place_zoom'] or (not is_district and (name, kind) in seen):
             continue
         if kind == 'locality':
             # The archive shows the big cities from far away; "locality" and "hamlet" are named spots rather than places people live in.
@@ -556,12 +568,11 @@ def city_patch(archive, level_number, level, lat, lng):
             if detail not in ranks:
                 continue
             layer, rank = (CITY, min_zoom) if detail == 'city' and min_zoom <= 6 else (TOWN, ranks[detail])
-        elif kind == 'macrohood' or detail in LARGE_DISTRICTS or detail == 'quarter':
+        elif is_district:
             # The districts everybody knows (Kreuzberg, Islington, Manhattan) come before the quarters inside them,
             # although the archive shows the quarters from further away.
-            if (name, 'district') in seen:
+            if not new_district(name, point.x, point.y):
                 continue
-            seen.add((name, 'district'))
             layer, rank = DISTRICT, 0 if detail in LARGE_DISTRICTS else 1
         elif kind == 'neighbourhood':
             layer, rank = NEIGHBOURHOOD, 0
