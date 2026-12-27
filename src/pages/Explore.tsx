@@ -73,22 +73,25 @@ function areaAround(b: Bounds): string {
   return box.map((n) => n.toFixed(5)).join(',');
 }
 
-/** How many of the filters tucked away in the sheet are switched on. */
 /**
- * How much of the map is out of sight. On a phone the search field and the filters float over its top edge and the
- * button to the list over its bottom edge; on a wide screen they stand beside the map and cover nothing.
+ * The parts of the map that are out of sight under something else. On a phone the search field and the filters
+ * float over its top edge and the buttons over its bottom edge; on a wide screen the filters stand beside the map
+ * and only the buttons in its corners lie over it.
  */
-function coveredByFilters(): Covered {
+function coveredParts(): Covered[] {
   const map = document.querySelector('.explore__map')?.getBoundingClientRect();
-  const filters = document.querySelector('.explore__filters')?.getBoundingClientRect();
-  if (!map || !filters) return { top: 0, bottom: 0 };
-  const beside = filters.right <= map.left + 1 || filters.left >= map.right - 1;
-  const over = Math.min(filters.bottom, map.bottom) - Math.max(filters.top, map.top);
-  if (beside || over <= 0) return { top: 0, bottom: 0 };
-  const toggle = document.querySelector('.viewtoggle')?.getBoundingClientRect();
-  return { top: filters.bottom - map.top, bottom: toggle ? Math.max(0, map.bottom - toggle.top) : 0 };
+  if (!map) return [];
+  const parts: Covered[] = [];
+  for (const el of document.querySelectorAll('.explore__filters, .viewtoggle, .citypick, .mapbtn, .explore__map .leaflet-control-zoom')) {
+    const box = el.getBoundingClientRect();
+    // What is not shown has no size, and what stands beside the map does not reach into it: neither covers anything.
+    const over = box.width > 0 && box.height > 0 && box.left < map.right && box.right > map.left && box.top < map.bottom && box.bottom > map.top;
+    if (over) parts.push({ left: box.left - map.left, top: box.top - map.top, right: box.right - map.left, bottom: box.bottom - map.top });
+  }
+  return parts;
 }
 
+/** How many of the filters tucked away in the sheet are switched on. */
 const sheetCount = (f: Filters) => f.tags.length + Number(f.when !== 'any') + Number(f.price !== 'any') + Number(f.verifiedOnly) + Number(f.groupSize > 1);
 
 export function Explore() {
@@ -351,7 +354,7 @@ export function Explore() {
           hoverId={hoverId}
           initialView={arriveAt ? { ...arriveAt, zoom: 14 } : (memory.view ?? config.mapCenter)}
           initialArea={arriveAt ? arriveAt.area : memory.view ? undefined : homeCity?.area}
-          covered={coveredByFilters}
+          covered={coveredParts}
           userPos={userPos}
           now={now}
           onSelect={select}

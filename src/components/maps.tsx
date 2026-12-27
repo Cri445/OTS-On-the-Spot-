@@ -27,29 +27,55 @@ export interface ExploreMapHandle {
   center(): LatLng;
 }
 
-/** How much of the map's top and bottom something else lies over, in pixels. */
+/** A part of the map something else lies over (a bar, a button): its edges in pixels from the map's top left corner. */
 export interface Covered {
+  left: number;
   top: number;
+  right: number;
   bottom: number;
 }
 
-/** Streets can be read from this zoom on, on real tiles and on the map the app carries with it. */
-const STREETS_FROM = 13;
+/**
+ * Streets can be read from this zoom on, on real tiles and on the map the app carries with it. A phone is too
+ * narrow to show a whole city from any closer, so a jump to a city never ends further out than this.
+ */
+const STREETS_FROM = 12;
 /** The closest a whole city is shown. */
 const CITY_ZOOM = 14;
 /** Room for a price pin around the point it stands on: it rises above that point and reaches out to both sides. */
 const PIN_ROOM = { above: 46, below: 10, side: 40 };
 
-/** The view that shows a stretch of map in the part of the map nothing lies over. */
-function viewOfArea(m: L.Map, area: MapArea, covered: Covered = { top: 0, bottom: 0 }): { center: L.LatLng; zoom: number } {
-  const box = L.latLngBounds([area.south, area.west], [area.north, area.east]);
-  const top = covered.top + PIN_ROOM.above;
-  const bottom = covered.bottom + PIN_ROOM.below;
-  const fits = m.getBoundsZoom(box, false, L.point(2 * PIN_ROOM.side, top + bottom));
+/**
+ * The view that shows a stretch of map, with room for the pins on it, in a part of the map nothing lies over:
+ * the closest one at which all of it fits. Where no zoom with streets fits, the furthest one with streets it is.
+ */
+function viewOfArea(m: L.Map, area: MapArea, covered: Covered[] = []): { center: L.LatLng; zoom: number } {
+  const size = m.getSize();
+  const corner = m.project([area.north, area.west], 0);
+  const stretch = m.project([area.south, area.east], 0).subtract(corner);
+  // The free rectangle the stretch can be largest in has each of its sides on an edge of the map or of something that covers it.
+  const edges = (first: number, side: 'left' | 'top' | 'right' | 'bottom') => [first, ...covered.map((c) => c[side])];
+  let free: Covered = { left: 0, top: 0, right: size.x, bottom: size.y };
+  // How many times larger than on the map of the whole world (zoom 0) the stretch can be there. Zero or less: no room at all.
+  let scale = -Infinity;
+  for (const left of edges(0, 'right')) {
+    for (const right of edges(size.x, 'left')) {
+      for (const top of edges(0, 'bottom')) {
+        for (const bottom of edges(size.y, 'top')) {
+          if (covered.some((c) => c.left < right && c.right > left && c.top < bottom && c.bottom > top)) continue;
+          const here = Math.min((right - left - 2 * PIN_ROOM.side) / stretch.x, (bottom - top - PIN_ROOM.above - PIN_ROOM.below) / stretch.y);
+          if (here > scale) [free, scale] = [{ left, top, right, bottom }, here];
+        }
+      }
+    }
+  }
+  // Leaflet's own getBoundsZoom is no help here: with less than no room it answers Infinity, the closest zoom there is.
+  const fits = scale > 0 ? Math.floor(Math.log2(scale)) : -Infinity;
   const zoom = Math.min(CITY_ZOOM, Math.max(STREETS_FROM, fits));
-  // The middle of the stretch goes to the middle of the free part of the map, which is not the middle of the map itself.
-  const middle = m.project(box.getCenter(), zoom).subtract([0, (top - bottom) / 2]);
-  return { center: m.unproject(middle, zoom), zoom };
+  // The middle of the stretch and of the room for its pins goes to the middle of that free part, which is not the middle of the map itself.
+  const middle = corner.add(stretch.divideBy(2)).multiplyBy(2 ** zoom);
+  const onScreen = L.point((free.left + free.right) / 2, (free.top + free.bottom + PIN_ROOM.above - PIN_ROOM.below) / 2);
+  return { center: m.unproject(middle.subtract(onScreen).add(size.divideBy(2)), zoom), zoom };
 }
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -124,8 +150,8 @@ interface ExploreMapProps {
   initialView: MapView;
   /** Open on this stretch of map instead: as close as shows all of it. */
   initialArea?: MapArea;
-  /** How much of the map something else lies over at this moment (the floating filters on a phone). */
-  covered?: () => Covered;
+  /** The parts of the map something else lies over at this moment: the floating filters on a phone, the buttons in its corners. */
+  covered?: () => Covered[];
   userPos: LatLng | null;
   now: number;
   onSelect: (id: number | null) => void;
@@ -177,6 +203,8 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
       showArea: (area) => {
         const m = map.current;
         if (!m) return;
+        // The map hears of a new size a moment after its container has it. What covers it is measured now, so its size has to be of now too.
+        m.invalidateSize();
         const to = viewOfArea(m, area, handlers.current.covered?.());
         m.flyTo(to.center, to.zoom, { duration: 0.8 });
       },

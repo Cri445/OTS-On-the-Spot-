@@ -29,6 +29,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { pinsOnMap } = require('./map-pins.cjs');
 
 const [baseUrl, memoryUrl, singleFileUrl] = process.argv.slice(2);
 if (!baseUrl) {
@@ -503,6 +504,15 @@ function demoCities() {
 const STREET_COLOURS = [0xffffff, 0xdce3ef, 0xc8d3e6];
 /** The least share of the middle of the view that streets take up in the centre of a city, at the zoom a jump ends on. Open sea or bare land has none. */
 const STREET_SHARE = 0.04;
+/** The colours the offline map fills plain ground with: land, water, green and built-up land (OFFLINE_MAP_COLOURS). Everything else is a line or a name. */
+const PLAIN_COLOURS = [0xeef2f9, 0xc4e1ff, 0xd6ecdf, 0xe6ebf5];
+/**
+ * The least share of the view around the centre of a city that is lines and names where every street is drawn, from as far
+ * out as a phone shows a whole city. With all streets it is well over half; with the main roads alone, between a quarter and a half.
+ */
+const ALL_STREETS_SHARE = 0.5;
+/** A phone held upright. */
+const PHONE = { width: 390, height: 844 };
 /** The colour of water on the offline map (OFFLINE_MAP_COLOURS.water). */
 const WATER_COLOUR = 0xc4e1ff;
 /**
@@ -690,12 +700,12 @@ async function offlineMapVisit(browser) {
    * sample activities: from the zoom at which streets are read best (14), or one step further out where the
    * window is too small for that. So the view ends near the centre, not on it.
    */
-  const jumpTo = async (city) => {
+  const jumpTo = async (city, zooms = [13, 14]) => {
     await jump.selectOption(city.id);
     let view = null;
     let before = null;
     let rested = false;
-    const there = (v) => v && v.drawn && [13, 14].some((zoom) => Math.abs(v.zoom - zoom) < 0.01) && Math.abs(v.lat - city.lat) < 0.03 && Math.abs(v.lng - city.lng) < 0.05;
+    const there = (v) => v && v.drawn && zooms.some((zoom) => Math.abs(v.zoom - zoom) < 0.01) && Math.abs(v.lat - city.lat) < 0.03 && Math.abs(v.lng - city.lng) < 0.05;
     for (const until = Date.now() + 15_000; Date.now() < until && !rested; await sleep(150)) {
       view = await mapView(page);
       // At rest: complete, and where it was a moment ago.
@@ -729,6 +739,27 @@ async function offlineMapVisit(browser) {
       check(share >= STREET_SHARE / 2, `expected streets on the map the jump to ${city.name} ends on, but only ${(share * 100).toFixed(1)}% around its centre has their colour`);
     }
     await longestBusy();
+  });
+
+  await step('offline map: on a phone a jump shows every pin of the city, from one step further out and still with its streets', page, async () => {
+    // A phone is narrower than most of the cities are wide at zoom 13, so there the jump ends on 12. The offline map has to draw streets from there on.
+    await page.setViewportSize(PHONE);
+    try {
+      for (const city of cities) {
+        const view = await jumpTo(city, [12, 13, 14]);
+        // The pins come a moment after the map has landed: wait for those of this city.
+        let seen = await pinsOnMap(page);
+        for (const until = Date.now() + 10_000; Date.now() < until && (seen.pins.length < 20 || seen.hidden.length > 0); await sleep(150)) seen = await pinsOnMap(page);
+        check(seen.pins.length >= 20, `after the jump to ${city.name} the map of a phone has ${seen.pins.length} pins`);
+        check(seen.hidden.length === 0, `after the jump to ${city.name} on a phone (zoom ${view.zoom}): ${seen.hidden.join('; ')}`);
+        const lines = 1 - (await shareOfColours(page, PLAIN_COLOURS, [city.lat, city.lng]));
+        check(lines >= ALL_STREETS_SHARE, `expected every street of ${city.name} on the map a phone lands on (zoom ${view.zoom}), but only ${(lines * 100).toFixed(0)}% around its centre is lines and names`);
+        const busy = await longestBusy();
+        check(busy <= BUSY_MS, `the page was busy for ${busy} ms in one go while a phone jumped to ${city.name}`);
+      }
+    } finally {
+      await page.setViewportSize({ width: 1280, height: 900 });
+    }
   });
 
   await step('offline map: every demo city has its real streets at the centre', page, async () => {

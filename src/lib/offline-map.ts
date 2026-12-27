@@ -70,7 +70,7 @@ export const offlineAttribution = (narrow = false): string =>
 const TILE = 256;
 const MAX_ZOOM = 19;
 /** The zoom from which each level of detail is drawn: the whole Earth, a region, the area of a city, its streets. */
-const LEVEL_FROM = [0, 8, 11, 13];
+const LEVEL_FROM = [0, 8, 11, 12];
 /** Country borders are only accurate to a kilometre or two: closer than this they would be drawn in the wrong place. */
 const BORDERS_UNTIL = 9;
 /** A level fades out over this share of the shorter side of its box. */
@@ -452,7 +452,7 @@ const ROAD_WIDTHS: Record<number, number[]> = {
   [LAYER.main]: [0.5, 0.7, 0.9, 1.2, 1.7, 2.4, 3.4, 5, 7.5, 12, 21, 36],
   [LAYER.street]: [0, 0, 0.5, 0.8, 1.1, 1.7, 2.5, 3.8, 6, 10, 18, 30],
   [LAYER.ramp]: [0, 0, 0, 0, 0.8, 1.2, 1.8, 2.8, 4.5, 7.5, 13, 22],
-  [LAYER.minor]: [0, 0, 0, 0, 0, 0.7, 1.2, 2.2, 4, 7.5, 14, 24],
+  [LAYER.minor]: [0, 0, 0, 0, 0.5, 0.7, 1.2, 2.2, 4, 7.5, 14, 24],
   [LAYER.pedestrian]: [0, 0, 0, 0, 0, 0, 0.8, 1.4, 2.6, 5, 9, 15],
 };
 const RAIL_WIDTHS = [0, 0, 0.5, 0.6, 0.7, 0.9, 1, 1.2, 1.5, 2, 2.6, 3.2];

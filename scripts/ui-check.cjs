@@ -28,6 +28,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { pinsOnMap } = require('./map-pins.cjs');
 
 const [baseUrl, serverUrl] = process.argv.slice(2);
 if (!baseUrl) {
@@ -51,6 +52,12 @@ const LONG_LINK = 'https://www.instagram.com/maximilian.hohenzollern.official.fa
 const TERMS_CHANGED = { status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'terms_changed', message: 'The host changed the price or the guest rules. Have another look before you pay.' } }) };
 // Far from every sample city: the middle of the South Pacific.
 const NOWHERE = { latitude: -40, longitude: -140 };
+// The other screens a jump to a city is tried on, by the kind of layout they get: a small phone and a tablet held upright, a large monitor.
+const MORE_SCREENS = { phone: [{ width: 360, height: 740 }, { width: 768, height: 1024 }], desktop: [{ width: 1920, height: 1080 }] };
+// A phone held sideways: the bar with the filters and the buttons at the bottom leave nothing of the map free.
+const NO_ROOM = { width: 640, height: 300 };
+// Every demo city has this many sample activities at least.
+const SAMPLES_PER_CITY = 20;
 
 let failed = false;
 const problems = [];
@@ -176,7 +183,8 @@ function visitor(page, size, origin, hashRouter) {
     const look = () =>
       page.evaluate(() => {
         const map = document.querySelector('.explore__map');
-        const moving = [...(map?.querySelectorAll('.leaflet-map-pane, .leaflet-proxy') ?? [])].map((el) => el.style.transform).join(' ');
+        // On a flight to another city Leaflet leaves the first two where they are until it has landed: what moves then is the pins and the tiles.
+        const moving = [...(map?.querySelectorAll('.leaflet-map-pane, .leaflet-proxy, .leaflet-marker-icon, .leaflet-tile-container') ?? [])].map((el) => el.style.transform).join(' ');
         return `${moving} | ${map?.querySelectorAll('.leaflet-marker-icon').length} | ${document.querySelector('.listhead h1')?.textContent}`;
       });
     let last = await look();
@@ -186,6 +194,22 @@ function visitor(page, size, origin, hashRouter) {
       quiet = now === last ? quiet + 1 : 0;
       last = now;
     }
+  }
+
+  /** Wait until the map has landed where it was sent and the list has caught up. */
+  async function landed() {
+    // The list is asked for again once the map has landed: wait for the landing, for the answer, and for the pins that come with it.
+    for (let i = 0; i < 2; i++) {
+      await mapAtRest();
+      await page.waitForFunction(() => /^\d+ activit/.test(document.querySelector('.listhead h1')?.textContent ?? ''));
+    }
+    await mapAtRest();
+  }
+
+  /** Jump to a demo city by its id and wait until the map is there. */
+  async function jumpTo(city) {
+    await page.locator('.citypick select').selectOption(city);
+    await landed();
   }
 
   /** The map over the home city, with what is there loaded. An earlier check may have left it anywhere. */
@@ -255,7 +279,7 @@ function visitor(page, size, origin, hashRouter) {
   /** The main menu: across the top on a desktop, along the bottom on a phone. */
   const menu = (name) => (phone ? page.locator('.tabbar').getByRole('link', { name }) : page.locator('.topnav').getByRole('link', { name, exact: true }));
 
-  return { phone, go, here, mapAtRest, openMap, openList, openSample, become, fillHostForm, host, menu };
+  return { phone, go, here, mapAtRest, landed, jumpTo, openMap, openList, openSample, become, fillHostForm, host, menu };
 }
 
 // ---- The static demo, once per screen size ---------------------------------
@@ -326,6 +350,75 @@ async function demoVisit(browser, size) {
   });
 
   // ---- The map and its list ----
+
+  await step('map: a jump to each demo city shows all of its pins, clear of the bars, the buttons and the edge', page, async () => {
+    await v.openMap();
+    if (v.phone && (await page.locator('.explore').getAttribute('data-view')) === 'list') await page.locator('.viewtoggle').click();
+    const cities = await page.locator('.citypick select option:not([disabled])').evaluateAll((options) => options.map((option) => ({ id: option.value, name: option.textContent })));
+    check(cities.length >= 2, 'expected several demo cities to jump between');
+    try {
+      for (const screen of [size.viewport, ...MORE_SCREENS[size.name]]) {
+        await page.setViewportSize(screen);
+        const on = `on a ${screen.width}x${screen.height} screen`;
+        // The map is over the first city: that one comes last, so that every jump is a jump.
+        for (const city of [...cities.slice(1), cities[0]]) {
+          await v.jumpTo(city.id);
+          const seen = await pinsOnMap(page);
+          const listed = Number(/(\d+) activit/.exec(await page.locator('.listhead h1').textContent())?.[1]);
+          check(seen.pins.length >= SAMPLES_PER_CITY, `after the jump to ${city.name} ${on} the map has ${seen.pins.length} pins`);
+          check(listed === seen.pins.length, `after the jump to ${city.name} ${on} (zoom ${seen.zoom}) ${listed} of its ${seen.pins.length} activities are in view`);
+          check(seen.hidden.length === 0, `after the jump to ${city.name} ${on} (zoom ${seen.zoom}): ${seen.hidden.join('; ')}`);
+        }
+      }
+    } finally {
+      await page.setViewportSize(size.viewport);
+    }
+  });
+
+  if (!v.phone) {
+    // On the wide screen only: there a city still fits on the map after it has lost a third of its width.
+    await step('map: a jump in the same breath as a change of the size of the map still shows every pin', page, async () => {
+      await v.openMap();
+      try {
+        await page.evaluate(() => {
+          // All in one go: the map is asked to jump before it has heard of its new size.
+          const map = document.querySelector('.explore__map');
+          const box = map.getBoundingClientRect();
+          map.style.maxWidth = `${Math.round(box.width * 0.7)}px`;
+          map.style.maxHeight = `${Math.round(box.height * 0.8)}px`;
+          const jump = document.querySelector('.citypick select');
+          jump.value = 'berlin';
+          jump.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        await v.landed();
+        const seen = await pinsOnMap(page);
+        check(seen.pins.length >= SAMPLES_PER_CITY, `after the jump to Berlin the smaller map has ${seen.pins.length} pins`);
+        check(seen.hidden.length === 0, `after a jump to Berlin on a map that had just become smaller (zoom ${seen.zoom}): ${seen.hidden.join('; ')}`);
+      } finally {
+        await page.evaluate(() => {
+          const map = document.querySelector('.explore__map');
+          map.style.maxWidth = '';
+          map.style.maxHeight = '';
+        });
+        await v.mapAtRest();
+      }
+    });
+  }
+
+  if (v.phone) {
+    await step('map: where the bars leave no room at all, a jump shows the city from afar and not from close up', page, async () => {
+      await v.openMap();
+      try {
+        await page.setViewportSize(NO_ROOM);
+        await v.jumpTo('berlin');
+        const seen = await pinsOnMap(page);
+        // With no room for the pins the best there is to show is the most of the city: the furthest zoom that still has its streets.
+        check(seen.zoom === 12, `with no room on the map the jump to Berlin ended on zoom ${seen.zoom}`);
+      } finally {
+        await page.setViewportSize(size.viewport);
+      }
+    });
+  }
 
   await step('map: only what is near is loaded, and "Take me there" still finds the rest', page, async () => {
     await v.openMap();
