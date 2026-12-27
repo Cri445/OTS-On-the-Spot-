@@ -8,7 +8,8 @@ import { TileHealth } from './tile-health';
  * two is on show can change during a visit, in both directions: a visitor who
  * loses the network gets the offline map in place of grey squares, and gets
  * the real map back when its tiles arrive again. src/lib/tile-health.ts has
- * the rule for when.
+ * the rule for tiles that fail; a tile server that says nothing at all is
+ * dealt with here, by the clock.
  */
 
 /** How long the offline map stays before the real tiles are given another try, in milliseconds. Twice as long after every try that fails. */
