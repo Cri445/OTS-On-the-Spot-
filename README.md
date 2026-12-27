@@ -26,7 +26,7 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
 
 **In your browser, nothing to install.** The [live demo](https://cri445.github.io/OTS-On-the-Spot-/) is the complete app running inside the page: there is no server behind it, no real money moves, and everything you do stays in your browser. You arrive logged in; press **Demo guide** in the top bar and it walks you through every side of the app.
 
-**As a single file.** [`OTS.html`](https://cri445.github.io/OTS-On-the-Spot-/OTS.html) is the same demo packed into one self-contained file (about 2 MB). Open the link and save the page, or take the file from the [`gh-pages` branch](https://github.com/Cri445/OTS-On-the-Spot-/tree/gh-pages). Double-click it, e-mail it, or upload it to any web host — it needs nothing else.
+**As a single file.** [`OTS.html`](https://cri445.github.io/OTS-On-the-Spot-/OTS.html) is the same demo packed into one self-contained file (about 5 MB, real street maps of four cities included). Open the link and save the page, or take the file from the [`gh-pages` branch](https://github.com/Cri445/OTS-On-the-Spot-/tree/gh-pages). Double-click it, e-mail it, or upload it to any web host — it needs nothing else.
 
 **On a phone, like an app.** Open the live demo and choose *Add to Home Screen* (iPhone: the Share button; Android: the browser menu). It gets its own icon and opens without the browser's address bar.
 
@@ -40,6 +40,7 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
 | ![A group of three with their spots held while everyone pays](docs/screenshots/group.png) **Party up** — the whole group gets in, or nobody is charged. | ![A 16-year-old turned away from an 18+ activity](docs/screenshots/age-limit.png) **Age limits** — checked against the guest's scanned ID. |
 | ![A host's door list with guests checked in](docs/screenshots/door-list.png) **Door list** — check guests in by name, code or QR. | ![A ticket with its QR code](docs/screenshots/ticket.png) **Ticket** — a QR code and a door code. |
 | ![The host form](docs/screenshots/host.png) **Hosting** — title, photos, price, who can join. | ![The platform's revenue page](docs/screenshots/admin.png) **Revenue** — listing fees plus 5% of every ticket. |
+| ![Zürich on the real map, every sample activity at a real place](docs/screenshots/city.png) **Four cities** — New York, Zürich, Berlin and London, each activity at a real place that fits it. | ![Berlin on the map the app carries with it](docs/screenshots/offline-map.png) **No connection, still a real map** — real streets for the four cities travel inside the app. |
 
 <p align="center">
   <img src="docs/screenshots/phone-map.png" alt="The map on a phone" width="260">
@@ -49,13 +50,14 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
   <img src="docs/screenshots/phone-guide.png" alt="The demo guide on a phone" width="260">
 </p>
 
-<sub>The venue photographs are sample content from [Unsplash](https://unsplash.com) (sources in [`server/art/photos`](server/art/photos/README.md)); the profile pictures are drawn by the app itself. The map in these screenshots is the app's own offline map, which takes over whenever real map tiles cannot be loaded.</sub>
+<sub>The venue photographs are sample content from [Unsplash](https://unsplash.com) (sources in [`server/art/photos`](server/art/photos/README.md)); the profile pictures are drawn by the app itself. The maps in these pictures are [OpenStreetMap](https://www.openstreetmap.org/copyright)'s (© OpenStreetMap contributors); the last one is the app's own offline map, drawn from the same data, which takes over whenever map tiles cannot be loaded.</sub>
 
 ## What's in it
 
 **For guests**
 
 - A map of activities with price pins coloured by vibe — **calm** (bowling, board games), **lively** (parties, karaoke), **active** (tennis, football).
+- **The real world map**, always: OpenStreetMap while there is a connection, and a real map the app carries with it when there is none — every street of New York, Zürich, Berlin and London, and the true outline of the world everywhere else. Nothing on it is made up.
 - Filters that combine: vibe, category, tags, when, price, ID-verified only, and "room for my group of N".
 - Join in two taps: pick a payment method, get a ticket with a QR code and a door code.
 - **Party up**: start a group, share the invite link, and get in together. Either the whole group gets a spot or nobody is charged. The leader can pay for everyone, or everyone pays their own share while the spots are held for 10 minutes.

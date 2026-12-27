@@ -6,9 +6,10 @@
  *   (serve dist-demo/ with any static file server)
  *   node scripts/screenshots.cjs http://localhost:5192/ docs/screenshots
  *
- * Needs Playwright (npm install --no-save playwright). Where the map tile
- * server cannot be reached the app draws its own offline map instead, so
- * the pictures work offline too.
+ * Needs Playwright (npm install --no-save playwright). The pictures show the
+ * real map where its tiles can be loaded. Where they cannot, the app draws the
+ * offline map it carries with it, so the pictures work without a connection
+ * too; the one named offline-map always shows that map.
  */
 
 const fs = require('node:fs');
@@ -28,9 +29,22 @@ async function settle(page, ms = 700) {
   await page.locator('.toast').first().waitFor({ state: 'detached', timeout: 8000 }).catch(() => {});
 }
 
-async function open(browser, viewport, phone) {
+/** Wait for the map's own pictures: every tile of it has arrived. */
+async function mapReady(page) {
+  await page
+    .waitForFunction(() => {
+      const tiles = [...document.querySelectorAll('.map-canvas .leaflet-tile')];
+      return tiles.length > 0 && tiles.every((tile) => tile.classList.contains('leaflet-tile-loaded'));
+    }, null, { timeout: 20_000 })
+    .catch(() => {});
+  await page.waitForTimeout(400);
+}
+
+async function open(browser, viewport, phone, withoutTiles = false) {
   const context = await browser.newContext({ viewport, deviceScaleFactor: phone ? 2 : Number(scale), ...(phone ? { isMobile: true, hasTouch: true } : {}) });
   context.setDefaultTimeout(20_000);
+  // As on a machine without a connection: no map tile can be fetched, so the app's own map takes over.
+  if (withoutTiles) await context.route(/^https?:\/\/[^/]*tile[^/]*\//, (route) => route.abort());
   // The opening animation plays once per session; skip it here.
   await context.addInitScript(() => sessionStorage.setItem('ots:intro-played', '1'));
   const page = await context.newPage();
@@ -53,7 +67,16 @@ async function guide(page, button) {
 
   const page = await open(browser, { width: 1280, height: 800 });
   await settle(page, 1800);
+  await mapReady(page);
   await shot(page, 'map');
+
+  // Another of the four cities: every sample activity at a real place.
+  await page.getByLabel('Jump to a demo city').selectOption('zurich');
+  await settle(page, 2500);
+  await mapReady(page);
+  await shot(page, 'city');
+  await page.getByLabel('Jump to a demo city').selectOption('new-york');
+  await settle(page, 2500);
 
   await page.getByRole('button', { name: 'Demo guide' }).click();
   await page.getByRole('dialog', { name: 'Demo guide' }).waitFor();
@@ -114,9 +137,19 @@ async function guide(page, button) {
   await settle(page);
   await shot(page, 'admin');
 
+  // Without a connection: the map the app carries with it.
+  const offline = await open(browser, { width: 1280, height: 800 }, false, true);
+  await offline.locator('.map-canvas .leaflet-control-attribution', { hasText: 'Offline map' }).first().waitFor();
+  await offline.getByLabel('Jump to a demo city').selectOption('berlin');
+  await settle(offline, 2500);
+  await mapReady(offline);
+  await shot(offline, 'offline-map');
+  await offline.context().close();
+
   // On a phone.
   const phone = await open(browser, { width: 390, height: 844 }, true);
   await settle(phone, 1800);
+  await mapReady(phone);
   await shot(phone, 'phone-map');
   await phone.locator('.viewtoggle').click();
   await phone.getByRole('link', { name: /Rooftop/ }).first().click();
