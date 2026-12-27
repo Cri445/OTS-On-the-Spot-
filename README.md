@@ -88,10 +88,12 @@ In demo mode a **Demo guide** button sits in the top bar. It offers:
 
 - **Five people to become**, each with one tap: *Demo* (a verified adult who can also see the platform's revenue), *Maya* (a host with guests on her door list), *Sam* (a verified friend), *Lia* (not ID-verified, so ID-only doors stay shut) and *Tim* (verified and 16, so he is let into 16+ activities and turned away from anything older).
 - **Things to try**, each one tap away: join an activity, party up with sample friends, see an age limit at work, run a host's door, host your own, and follow the money from a ticket to the host's wallet and the platform's books.
-- **Four cities** with sample activities — New York, Zürich, Berlin and London — and a "Jump to a city" control on the map.
+- **Four cities** with sample activities — New York, Zürich, Berlin and London — and a "Jump to a city" control on the map. In each of them every sample sits at a real place that fits it: the picnic on a park lawn, the tennis on public courts, the kayaks on the water.
 - In the browser-only demo: **skip a day ahead** (activities end and earnings become payable) and **start over**.
 
 Every sample activity comes with photographs of its venue and every sample member with a profile picture, so the demo shows what the app looks like with real content in it. The profile pictures are drawn by the app rather than taken from photographs, so that no real person's face stands in for a made-up member.
+
+The places are real, the events are not, so no real business appears to host one. Outdoor samples are at public places: parks, public courts and pitches, riverside paths, market squares. What happens indoors is only ever placed at a street corner, a street or a square, with no venue named and no house number, and the homes and the courtyard party keep their exact spot hidden until you have joined. The list is in [`server/demo-places.ts`](server/demo-places.ts); its coordinates come from [OpenStreetMap](https://www.openstreetmap.org/copyright). "Drop sample activities here" works anywhere else on Earth too: there the samples are scattered around the middle of the map under the address "Sample meeting point near you", because nothing is known about the neighbourhood.
 
 ## How the money works
 
@@ -188,6 +190,7 @@ server/    Express API + SQLite (Node's built-in driver)
   twofactor.ts    two-step login (totp.ts holds the code maths)
   db.ts           schema and migrations — older databases upgrade themselves on start
   demo.ts         demo mode: sample activities in four cities, personas, helpers
+  demo-places.ts  the real place of every sample activity in each of the four cities
   art/            demo mode's pictures: venue photographs (photos/), drawn scenes for the rest, drawn profile pictures
   test/           API tests
 src/       React web app (Vite)
