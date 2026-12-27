@@ -624,6 +624,129 @@ async function demoVisit(browser, size) {
     await page.getByRole('link', { name: 'See the activity' }).waitFor();
   });
 
+  // ---- The demo guide's shortcuts, for a visitor who has already been around ----
+  //
+  // Each shortcut is taken as a persona, and by now the visitor has been that persona: they hold tickets, are in
+  // groups and host activities. A shortcut that sends them where one of those turns them away is of no use.
+
+  const guide = page.getByRole('dialog', { name: 'Demo guide' });
+  const firstShortcut = guide.locator('.try').first().getByRole('button');
+  const titles = page.locator('.detail__head h1, .lobby__activity h1');
+
+  /**
+   * Press one of the guide's shortcuts and wait for the screen it leads to. A shortcut that has somewhere to go
+   * closes the guide; one that is turned away leaves it open under an error. And it has to lead somewhere: back
+   * on the screen the visitor came from, they are shown what they have already done.
+   */
+  async function shortcut(button) {
+    await page.locator('.toast--error').first().waitFor({ state: 'detached' });
+    const from = v.here();
+    const shown = (await titles.count()) ? await titles.first().innerText() : '';
+    if (!(await guide.isVisible())) await page.getByRole('button', { name: 'Demo guide' }).click();
+    await (typeof button === 'string' || button instanceof RegExp ? guide.getByRole('button', { name: button }) : button).click();
+    await Promise.race([guide.waitFor({ state: 'detached' }), page.locator('.toast--error').first().waitFor()]);
+    const refusal = await page.locator('.toast--error').allInnerTexts();
+    check(refusal.length === 0, `the shortcut was turned away: "${refusal[0]}"`);
+    check(v.here() !== from, `the shortcut led back to ${shown ? `"${shown}"` : 'the screen the visitor was on'}`);
+    // The activity that was on screen stays there for a moment. Let it go before anything is read off the new screen.
+    if (shown) await page.waitForFunction((old) => ![...document.querySelectorAll('.detail__head h1, .lobby__activity h1')].some((h) => h.textContent === old), shown);
+  }
+
+  /** The lobby a shortcut led to: which activity, and that the visitor and two friends are in it. */
+  async function lobbyOfThree() {
+    await page.locator('.members li').nth(2).waitFor();
+    const people = await page.locator('.members li').count();
+    check(people === 3, `the guide's group should be the visitor and two friends, it has ${people} people`);
+    return titles.first().innerText();
+  }
+
+  /** The activity a shortcut led to, where this visitor must still be able to get a ticket. */
+  async function stillToJoin() {
+    await page.locator('.joinbox').waitFor();
+    const name = await titles.first().innerText();
+    check((await page.locator('.ticketcode').count()) === 0, `the shortcut opened "${name}", where the visitor already has a ticket`);
+    check((await page.locator('.joinbox').getByText("You're hosting this").count()) === 0, `the shortcut opened "${name}", which the visitor hosts`);
+    const join = page.getByRole('button', { name: /^Join · / });
+    check((await join.count()) === 1 && (await join.isEnabled()), `the shortcut opened "${name}", where the visitor cannot join`);
+    return name;
+  }
+
+  async function buyTicket() {
+    await page.getByRole('button', { name: /^Join · / }).click();
+    await page.getByRole('dialog', { name: 'Get your spot' }).getByRole('button', { name: /^Pay / }).click();
+    await page.locator('.ticketcode').waitFor();
+  }
+
+  await step('demo guide: "Start a group" goes somewhere else once the visitor has a ticket where it went before', page, async () => {
+    await v.become('Demo');
+    await shortcut(/Start a group/);
+    const first = await lobbyOfThree();
+    // The visitor thinks again: no group, a ticket of their own.
+    await page.getByRole('button', { name: 'Dissolve the group' }).click();
+    await page.locator('.joinbox').waitFor();
+    await buyTicket();
+    await shortcut(/Start a group/);
+    const second = await lobbyOfThree();
+    check(second !== first, `the guide started a group for "${second}" again, where the visitor has a ticket`);
+  });
+
+  await step('demo guide: "Start a group" starts a new one while the spots of the last group are held', page, async () => {
+    await shortcut(/Start a group/);
+    const held = await lobbyOfThree();
+    await page.getByRole('button', { name: /Everyone pays their own/ }).click();
+    await page.locator('.holdclock').waitFor();
+    // A group under a hold takes nobody in, so the two friends cannot be brought to it once more.
+    await shortcut(/Start a group/);
+    const next = await lobbyOfThree();
+    check(next !== held, `the guide went back to the group for "${next}", whose spots are being held`);
+  });
+
+  await step('demo guide: "Join an activity" names one the visitor can still join, and another once they have', page, async () => {
+    await page.getByRole('button', { name: 'Demo guide' }).click();
+    // The button names the activity once the guide has looked at the map as this visitor.
+    await firstShortcut.filter({ hasText: '“' }).waitFor();
+    const named = (await firstShortcut.innerText()).replace(/^.*“(.*)”.*$/s, '$1');
+    await shortcut(firstShortcut);
+    const first = await stillToJoin();
+    check(first === named, `the button said "${named}" and opened "${first}"`);
+    await buyTicket();
+    await page.getByRole('button', { name: 'Demo guide' }).click();
+    await firstShortcut.filter({ hasText: '“' }).waitFor();
+    check(!(await firstShortcut.innerText()).includes(`“${first}”`), `the button still names "${first}", where the visitor has a ticket now`);
+    await shortcut(firstShortcut);
+    await stillToJoin();
+  });
+
+  await step('demo guide: a persona the visitor has renamed is not sent to join what they host', page, async () => {
+    check(longPath, 'needs the activity Demo hosted earlier');
+    const rename = async (name) => {
+      await v.go('/profile');
+      await page.getByLabel('Name shown to others').fill(name);
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await page.locator('h1.pagetitle', { hasText: name }).waitFor();
+    };
+    await rename('Alex');
+    try {
+      // What Demo hosts starts sooner than any sample with room, so it is the first the guide comes to.
+      await shortcut(firstShortcut);
+      await stillToJoin();
+    } finally {
+      // The checks after this one look for Demo by name.
+      await rename('Demo');
+    }
+  });
+
+  await step('demo guide: the 18+ door stays shut for the teenager, and the 16+ shortcut finds a door he has not been through', page, async () => {
+    await shortcut(/Try an 18\+ activity/);
+    await page.locator('.joinbox').getByText(/This one is for ages \d+ and up/).waitFor();
+    await shortcut(/Try a 16\+ one/);
+    await stillToJoin();
+    await buyTicket();
+    // Pressed again, it must not lead back to the door he has just been through.
+    await shortcut(/Try a 16\+ one/);
+    await stillToJoin();
+  });
+
   // ---- Logging in ----
 
   await step('a failed login leaves no error on the sign-up form', page, async () => {
@@ -681,6 +804,18 @@ async function demoVisit(browser, size) {
     await codes.waitFor({ state: 'detached' });
   });
 
+  await step('demo guide: "Host an activity" leaves a visitor with an account of their own who they are', page, async () => {
+    const whoseProfile = async () => {
+      await v.go('/profile');
+      return page.locator('h1.pagetitle').innerText();
+    };
+    check((await whoseProfile()) === 'Tess Tester', 'needs the account that was signed up in the check before this one');
+    await shortcut(/Host an activity/);
+    await page.getByLabel('Title', { exact: true }).waitFor();
+    const now = await whoseProfile();
+    check(now === 'Tess Tester', `Tess Tester pressed "Host an activity" in the guide and is ${now} now`);
+  });
+
   // ---- Checks that move the demo's clock come last ----
 
   await step('an activity that is already under way can still be edited', page, async () => {
@@ -711,6 +846,27 @@ async function demoVisit(browser, size) {
     await page.evaluate(() => window.otsDemo.skipTime(24 * 36));
     await page.evaluate(() => void window.dispatchEvent(new Event('focus')));
     await page.getByRole('heading', { name: 'Welcome back' }).waitFor();
+  });
+
+  await step('demo guide: "Open her door list" says so when the host has nothing coming up', page, async () => {
+    await shortcut(/Open her door list/);
+    check(/\/door$/.test(v.here()), `"Open her door list" should lead to a door list, the address is "${v.here()}"`);
+    // She calls everything off.
+    for (;;) {
+      await v.go('/hosting');
+      await page.locator('.hostrow').first().waitFor();
+      const upcoming = page.locator('.hostrow:not(.is-past) .hostrow__title');
+      if ((await upcoming.count()) === 0) break;
+      await upcoming.first().click();
+      await page.getByRole('button', { name: 'Cancel this activity' }).click();
+      const sure = page.getByRole('dialog', { name: 'Cancel this activity?' });
+      await sure.getByRole('button', { name: 'Cancel activity' }).click();
+      await sure.waitFor({ state: 'detached' });
+    }
+    await v.go('/');
+    await shortcut(/Open her door list/);
+    await toastSaying(page, 'has nothing coming up right now').waitFor();
+    await page.getByRole('heading', { name: 'Hosting' }).waitFor();
   });
 
   await context.close();
