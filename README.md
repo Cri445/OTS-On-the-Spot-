@@ -26,7 +26,7 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
 
 **In your browser, nothing to install.** The [live demo](https://cri445.github.io/OTS-On-the-Spot-/) is the complete app running inside the page: there is no server behind it, no real money moves, and everything you do stays in your browser. You arrive logged in; press **Demo guide** in the top bar and it walks you through every side of the app.
 
-**As a single file.** [`OTS.html`](https://cri445.github.io/OTS-On-the-Spot-/OTS.html) is the same demo packed into one self-contained file (about 2 MB). Open the link and save the page, or take the file from the [`gh-pages` branch](https://github.com/Cri445/OTS-On-the-Spot-/tree/gh-pages). Double-click it, e-mail it, or upload it to any web host — it needs nothing else.
+**As a single file.** [`OTS.html`](https://cri445.github.io/OTS-On-the-Spot-/OTS.html) is the same demo packed into one self-contained file (about 5 MB, real street maps of four cities included). Open the link and save the page, or take the file from the [`gh-pages` branch](https://github.com/Cri445/OTS-On-the-Spot-/tree/gh-pages). Double-click it, e-mail it, or upload it to any web host — it needs nothing else.
 
 **On a phone, like an app.** Open the live demo and choose *Add to Home Screen* (iPhone: the Share button; Android: the browser menu). It gets its own icon and opens without the browser's address bar.
 
@@ -40,6 +40,7 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
 | ![A group of three with their spots held while everyone pays](docs/screenshots/group.png) **Party up** — the whole group gets in, or nobody is charged. | ![A 16-year-old turned away from an 18+ activity](docs/screenshots/age-limit.png) **Age limits** — checked against the guest's scanned ID. |
 | ![A host's door list with guests checked in](docs/screenshots/door-list.png) **Door list** — check guests in by name, code or QR. | ![A ticket with its QR code](docs/screenshots/ticket.png) **Ticket** — a QR code and a door code. |
 | ![The host form](docs/screenshots/host.png) **Hosting** — title, photos, price, who can join. | ![The platform's revenue page](docs/screenshots/admin.png) **Revenue** — listing fees plus 5% of every ticket. |
+| ![Zürich on the real map, every sample activity at a real place](docs/screenshots/city.png) **Four cities** — New York, Zürich, Berlin and London, each activity at a real place that fits it. | ![Berlin on the map the app carries with it](docs/screenshots/offline-map.png) **No connection, still a real map** — real streets for the four cities travel inside the app. |
 
 <p align="center">
   <img src="docs/screenshots/phone-map.png" alt="The map on a phone" width="260">
@@ -49,13 +50,14 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
   <img src="docs/screenshots/phone-guide.png" alt="The demo guide on a phone" width="260">
 </p>
 
-<sub>The venue photographs are sample content from [Unsplash](https://unsplash.com) (sources in [`server/art/photos`](server/art/photos/README.md)); the profile pictures are drawn by the app itself. The map in these screenshots is the app's built-in sketch map, which takes over whenever real map tiles cannot be loaded.</sub>
+<sub>The venue photographs are sample content from [Unsplash](https://unsplash.com) (sources in [`server/art/photos`](server/art/photos/README.md)); the profile pictures are drawn by the app itself. The maps in these pictures are [OpenStreetMap](https://www.openstreetmap.org/copyright)'s (© OpenStreetMap contributors); the last one is the app's own offline map, drawn from the same data, which takes over whenever map tiles cannot be loaded.</sub>
 
 ## What's in it
 
 **For guests**
 
 - A map of activities with price pins coloured by vibe — **calm** (bowling, board games), **lively** (parties, karaoke), **active** (tennis, football).
+- **The real world map**, always: OpenStreetMap while there is a connection, and a real map the app carries with it when there is none — every street of New York, Zürich, Berlin and London, and the true outline of the world everywhere else. Nothing on it is made up.
 - Filters that combine: vibe, category, tags, when, price, ID-verified only, and "room for my group of N".
 - Join in two taps: pick a payment method, get a ticket with a QR code and a door code.
 - **Party up**: start a group, share the invite link, and get in together. Either the whole group gets a spot or nobody is charged. The leader can pay for everyone, or everyone pays their own share while the spots are held for 10 minutes.
@@ -88,10 +90,12 @@ In demo mode a **Demo guide** button sits in the top bar. It offers:
 
 - **Five people to become**, each with one tap: *Demo* (a verified adult who can also see the platform's revenue), *Maya* (a host with guests on her door list), *Sam* (a verified friend), *Lia* (not ID-verified, so ID-only doors stay shut) and *Tim* (verified and 16, so he is let into 16+ activities and turned away from anything older).
 - **Things to try**, each one tap away: join an activity, party up with sample friends, see an age limit at work, run a host's door, host your own, and follow the money from a ticket to the host's wallet and the platform's books.
-- **Four cities** with sample activities — New York, Zürich, Berlin and London — and a "Jump to a city" control on the map.
+- **Four cities** with sample activities — New York, Zürich, Berlin and London — and a "Jump to a city" control on the map. In each of them every sample sits at a real place that fits it: the picnic on a park lawn, the tennis on public courts, the kayaks on the water.
 - In the browser-only demo: **skip a day ahead** (activities end and earnings become payable) and **start over**.
 
 Every sample activity comes with photographs of its venue and every sample member with a profile picture, so the demo shows what the app looks like with real content in it. The profile pictures are drawn by the app rather than taken from photographs, so that no real person's face stands in for a made-up member.
+
+The places are real, the events are not, so no real business appears to host one. Outdoor samples are at public places: parks, public courts and pitches, riverside paths, market squares. What happens indoors is only ever placed at a street corner, a street or a square, with no venue named and no house number, and the homes and the courtyard party keep their exact spot hidden until you have joined. The list is in [`server/demo-places.ts`](server/demo-places.ts); its coordinates come from [OpenStreetMap](https://www.openstreetmap.org/copyright). "Drop sample activities here" works anywhere else on Earth too: there the samples are scattered around the middle of the map under the address "Sample meeting point near you", because nothing is known about the neighbourhood.
 
 ## How the money works
 
@@ -169,7 +173,7 @@ Copy `.env.example` to `.env`. Everything is optional; the file lists the defaul
 - `CURRENCY` — ISO code used for all prices.
 - `ADMIN_EMAILS` — who can open `/admin`. Signing up does not prove who owns an address, so a listed address cannot be signed up with from the app. Sign up first and list your address afterwards, or set `ADMIN_SETUP_CODE` and send it along as `adminSetupCode` when creating that one account (`.env.example` shows the command).
 - `MIN_ACCOUNT_AGE` — the youngest age allowed on OTS (default 16). Hosts can set a higher limit per activity, never a lower one.
-- `TILE_URL` — map tiles. The default is OpenStreetMap's public tile server, which is fine for development but [not meant for heavy production use](https://operations.osmfoundation.org/policies/tiles/); switch to a tile provider before launch. Set it to `sketch` to always use the built-in sketch map.
+- `TILE_URL` — map tiles. The default is OpenStreetMap's public tile server, which is fine for development but [not meant for heavy production use](https://operations.osmfoundation.org/policies/tiles/); switch to a tile provider before launch. Set it to `offline` to always use the offline map that ships with the app (`sketch`, its older name, still works). That map also takes over by itself wherever the tile server cannot be reached: it shows the real world, with every street for some 9 km around the centres of New York, Zürich, Berlin and London, and coast, borders and city names everywhere else. Its data is from OpenStreetMap (© OpenStreetMap contributors, Open Database License), read through the Protomaps basemap, with outlines from Natural Earth; see [`src/lib/offline-map-data/SOURCES.md`](src/lib/offline-map-data/SOURCES.md).
 - `GEOCODER_URL` — address search on the host form (OpenStreetMap Nominatim by default; set it empty to turn search off).
 - `TRUST_PROXY` — set it to `1` behind a reverse proxy or on a hosting platform, so the server sees each visitor's own address and knows the page is served over HTTPS. Leave it empty when visitors reach the server directly. A production start without it prints a warning.
 
@@ -188,14 +192,15 @@ server/    Express API + SQLite (Node's built-in driver)
   twofactor.ts    two-step login (totp.ts holds the code maths)
   db.ts           schema and migrations — older databases upgrade themselves on start
   demo.ts         demo mode: sample activities in four cities, personas, helpers
+  demo-places.ts  the real place of every sample activity in each of the four cities
   art/            demo mode's pictures: venue photographs (photos/), drawn scenes for the rest, drawn profile pictures
   test/           API tests
 src/       React web app (Vite)
   pages/          one file per screen
   components/     map, cards, checkout sheet, ID verification, demo guide, logo and opening animation
-  lib/            formatting, the sketch map, small helpers
+  lib/            formatting, the offline map and its data, small helpers
 demo/      The browser-only demo: runs server/ inside the page on an in-browser database
 scripts/   demo-smoke.cjs (drives the demo in a real browser), smoke.cjs (serves the built demo and runs the browser checks),
-           serve-static.cjs, screenshots.cjs, single-file.cjs
+           serve-static.cjs, screenshots.cjs, single-file.cjs, build-offline-map.py (rebuilds the data of the offline map)
 docs/      README pictures
 ```

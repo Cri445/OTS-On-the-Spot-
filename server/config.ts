@@ -1,4 +1,5 @@
 import type { AppConfig, DemoCity, DemoPersona } from '../shared/types';
+import { areaOfPlaces } from './demo-places';
 
 function num(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
   const raw = env[name];
@@ -20,16 +21,17 @@ function flag(env: NodeJS.ProcessEnv, name: string): boolean {
 }
 
 /**
- * Where demo mode has sample activities to show. Each centre sits where the
- * pins scattered around it stay on dry land: clear of Zürich's lake and of
- * the Thames.
+ * Where demo mode has sample activities to show. Every sample has a real
+ * place within 3.5 km of its city's centre (see demo-places.ts), so a centre
+ * cannot be moved without looking at those places again; a test fails if a
+ * place ends up outside that circle.
  */
 const DEMO_CITIES: DemoCity[] = [
   { id: 'new-york', name: 'New York', lat: 40.7359, lng: -73.9911 },
   { id: 'zurich', name: 'Zürich', lat: 47.385, lng: 8.522 },
   { id: 'berlin', name: 'Berlin', lat: 52.52, lng: 13.405 },
   { id: 'london', name: 'London', lat: 51.53, lng: -0.123 },
-];
+].map((city) => ({ ...city, area: areaOfPlaces(city.id) }));
 
 export interface Config {
   port: number;

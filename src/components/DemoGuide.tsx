@@ -32,11 +32,14 @@ export function DemoGuide({ onClose }: { onClose: () => void }) {
   // Prefer what is around the home city, so the shortcuts land where the map opens.
   const home = activities.filter((a) => Math.abs(a.lat - config.mapCenter.lat) < 0.2 && Math.abs(a.lng - config.mapCenter.lng) < 0.3);
   const pool = home.length ? home : activities;
-  const roomy = pool.filter((a) => a.priceCents > 0 && a.security === 'open' && a.spotsLeft >= 4);
+  // Each shortcut is taken as one of the personas, and nobody can join what they host themselves:
+  // an activity the visitor has put on the map as that persona is left out.
+  const notHostedBy = (id: DemoPersonaId) => (a: ActivitySummary) => a.host.displayName !== nameOf(id);
+  const roomy = pool.filter((a) => a.priceCents > 0 && a.security === 'open' && a.spotsLeft >= 4).filter(notHostedBy('you'));
   const toJoin = roomy[0];
   const toGroup = roomy[1] ?? roomy[0];
-  const adultsOnly = pool.find((a) => (a.minAge ?? 0) >= 18 && a.spotsLeft > 0);
-  const sixteenUp = pool.find((a) => a.minAge === 16 && a.spotsLeft > 0);
+  const adultsOnly = pool.filter(notHostedBy('teen')).find((a) => (a.minAge ?? 0) >= 18 && a.spotsLeft > 0);
+  const sixteenUp = pool.filter(notHostedBy('teen')).find((a) => a.minAge === 16 && a.spotsLeft > 0);
 
   async function become(id: DemoPersonaId): Promise<void> {
     if (current === id) return;
@@ -122,7 +125,7 @@ export function DemoGuide({ onClose }: { onClose: () => void }) {
           {config.demoPersonas.map((p) => (
             <li key={p.id}>
               <button className={cx('persona', current === p.id && 'is-on')} onClick={() => switchTo(p.id)} disabled={busy !== null} aria-pressed={current === p.id}>
-                <Avatar name={p.name} color="#12131a" src={p.avatarUrl} size={44} />
+                <Avatar name={p.name} color="#0a1650" src={p.avatarUrl} size={44} />
                 <span>
                   <strong>
                     {p.name}

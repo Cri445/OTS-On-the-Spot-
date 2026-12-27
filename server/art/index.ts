@@ -23,6 +23,6 @@ export type SceneId = (typeof SCENE_IDS)[number];
 export function scene(id: string): string {
   return (
     SCENES[id] ??
-    frame(`<circle cx="600" cy="400" r="210" fill="${C.spot}"/><circle cx="600" cy="400" r="118" fill="${C.ink}"/>`, C.ink)
+    frame(`<circle cx="600" cy="400" r="210" fill="${C.brand}"/><circle cx="600" cy="400" r="118" fill="${C.navy}"/>`, C.navy)
   );
 }

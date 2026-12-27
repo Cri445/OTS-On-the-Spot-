@@ -2,12 +2,14 @@
 // pictures) used by demo mode. Everything here is plain SVG text built from
 // code: no image files, no downloads, and the same picture every time.
 
-/** Brand palette — scenes should draw from these so they sit well together. */
+/** The pictures' palette — scenes should draw from these so they sit well together. (`spot` is the pictures' sunny yellow: suns, balls, lamps. The brand's own blues are `brand` and `navy`.) */
 export const C = {
-  ink: '#12131a',
-  inkSoft: '#2a2d3a',
-  night: '#1b1f3a',
-  paper: '#f7f5ef',
+  ink: '#070c2e',
+  inkSoft: '#232a4d',
+  night: '#141a45',
+  brand: '#9bd7ff',
+  navy: '#0a1650',
+  paper: '#f2f6fc',
   cream: '#fff3d6',
   white: '#ffffff',
   spot: '#ffd400',

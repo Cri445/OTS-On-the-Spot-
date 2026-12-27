@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /*
  * Packs a built static demo into ONE self-contained HTML file: styles, fonts,
- * scripts and icon all inside it. That file can be e-mailed, uploaded to any
- * host, or opened straight from disk with a double-click.
+ * scripts, icon and the data of the offline map all inside it. That file can
+ * be e-mailed, uploaded to any host, or opened straight from disk with a
+ * double-click.
  *
  *   node scripts/single-file.cjs dist-demo dist-file/OTS.html
  *
@@ -38,7 +39,15 @@ html = html.replace(/<link rel="stylesheet"[^>]*href="\.\/([^"]+)"[^>]*>/, (_tag
 
 // The script. "</script" inside it would end the tag early, so it is written in a way the browser reads as plain text.
 html = html.replace(/<script type="module"[^>]*src="\.\/([^"]+)"[^>]*><\/script>/, (_tag, file) => {
-  const js = read(file).toString().replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '<\\!--');
+  const folder = path.dirname(file);
+  const js = read(file)
+    .toString()
+    // Files the script would fetch from next to itself (the data of the offline map) go inside it, as text it can unpack without the network.
+    .replace(/new URL\((["'`])([^"'`]+)\1,\s*import\.meta\.url\)\.href/g, (reference, _quote, ref) =>
+      fs.existsSync(path.join(fromDir, folder, ref)) ? JSON.stringify(dataUrl(path.join(folder, ref))) : reference,
+    )
+    .replace(/<\/script/gi, '<\\/script')
+    .replace(/<!--/g, '<\\!--');
   return `<script type="module">${js}</script>`;
 });
 
@@ -60,6 +69,13 @@ if (option === '--embed') {
 
 if (/(src|href)="\.\//.test(html)) {
   console.error('Something in the page still points at a separate file:', html.match(/(src|href)="\.\/[^"]+"/g));
+  process.exit(1);
+}
+// The same for what the script would fetch: every file of the built folder has to be inside the page by now.
+const assets = path.join(fromDir, 'assets');
+const left = (fs.existsSync(assets) ? fs.readdirSync(assets) : []).filter((file) => !/\.(js|css)$/.test(file) && html.includes(file));
+if (left.length) {
+  console.error('The script in the page still points at separate files:', left);
   process.exit(1);
 }
 

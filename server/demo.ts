@@ -5,6 +5,7 @@ import { hashPassword, loadUser, pickAvatarColor, verifyPassword, type UserRow }
 import { getActivityView, insertActivity, recordListingFee } from './activities';
 import { hasLiveTicket, insertTicket, issueTicket, joinSolo } from './booking';
 import { getGroup, joinGroup, payShare } from './groups';
+import { DEMO_PLACES, HIDDEN_SAMPLES, PLACES_REACH_KM, type SampleId, type SamplePlace } from './demo-places';
 import { cancelActivity, setCheckedIn } from './hosting';
 import { ageOn } from './identity';
 import { DRAWING_TYPE, imageUrl, saveSeedImage } from './images';
@@ -14,8 +15,10 @@ import { HttpError, iso, nowIso, type Ctx } from './util';
  * Sample content for demo mode, so there is something to see — and someone to
  * be — the first time the app is opened:
  *
- *  - sample activities scattered over the map, with pictures and guests
- *    already going. Their hosts and guests are flagged is_demo and cannot log in;
+ *  - sample activities on the map, with pictures and guests already going:
+ *    at real, fitting places in the demo cities (see demo-places.ts), and
+ *    scattered around the spot anywhere else. Their hosts and guests are
+ *    flagged is_demo and cannot log in;
  *  - personas: a few ready-made accounts a visitor can step into with one tap,
  *    to see the app as a host, as a friend, without a verified ID or under 18;
  *  - helpers that let one person try what normally takes several: friends
@@ -252,7 +255,7 @@ async function ensurePersonas(ctx: Ctx): Promise<void> {
         passwordHash: p.email === DEMO_EMAIL ? demoHash : NO_PASSWORD,
         name: p.name,
         bio: p.bio,
-        avatarColor: p.email === DEMO_EMAIL ? '#12131a' : pickAvatarColor(p.avatarSeed),
+        avatarColor: p.email === DEMO_EMAIL ? '#0a1650' : pickAvatarColor(p.avatarSeed),
         avatarSeed: p.avatarSeed,
         identity: p.identity ? { legalName: p.identity.legalName, birthDate: p.identity.birthDate(ctx) } : null,
         sample: false,
@@ -333,10 +336,11 @@ function sampleGuests(ctx: Ctx): SampleGuest[] {
 type When = { inMinutes: number } | { day: number; hour: number; minute?: number };
 
 interface Sample {
+  /** Which sample this is. Its place in each demo city goes by this name. */
+  id: SampleId;
   title: string;
+  /** True wherever the sample is put: the place itself is only named in the address. */
   description: string;
-  /** Where to meet, in the host's words. */
-  place: string;
   category: CategoryId;
   vibe: VibeId;
   tags: TagId[];
@@ -344,7 +348,6 @@ interface Sample {
   capacity: number;
   security?: Security;
   minAge?: number;
-  hideExact?: boolean;
   featured?: boolean;
   when: When;
   hours: number;
@@ -367,169 +370,169 @@ interface Sample {
 
 const SAMPLES: Sample[] = [
   {
+    id: 'house-party',
     title: 'Rooftop house party — need 15 more!',
-    description: 'Half the guest list bailed, the speakers did not. Roof terrace with a skyline view, DJ from 10, first drink is on me. It is my home, so ID-verified guests only — you get the address once you are in.',
-    place: 'Roof terrace, 6th floor · 18 Sample Street',
+    description: 'Half the guest list bailed, the speakers did not. Roof terrace with a view over the city, DJ from 10, first drink is on me. It is my home, so ID-verified guests only — you get the address once you are in.',
     category: 'party', vibe: 'lively', tags: ['drinks', 'dancing', 'big-crowd'], price: 1200, capacity: 40,
-    security: 'verified', minAge: 18, hideExact: true, featured: true, when: { day: 0, hour: 21 }, hours: 5, fill: 0.45,
+    security: 'verified', minAge: 18, featured: true, when: { day: 0, hour: 21 }, hours: 5, fill: 0.45,
     scenes: ['rooftop-party', 'techno-courtyard'], host: 'Nico', personaHost: { arrived: 2 },
   },
   {
+    id: 'board-games',
     title: 'Board games & craft beer',
     description: 'Catan, Codenames and a fridge full of local IPAs. We are mid-game but there is room at the table — walk in, grab a chair, pick a colour.',
-    place: 'Back room of the Meeple Café',
     category: 'games', vibe: 'calm', tags: ['indoor', 'drinks', 'small-group'], price: 400, capacity: 6,
     when: { inMinutes: -35 }, hours: 3, fill: 0.5,
     scenes: ['board-games', 'pub-quiz'], host: 'Nico', personaHost: { arrived: 2 },
   },
   {
+    id: 'scooter-ride',
     title: 'E-scooter sunset ride along the river',
-    description: 'Eight scooters, charged and waiting. An easy 12 km loop along the water, a photo stop on the lawn by the bridge, and we finish at the street-food market. Helmets included. You have to be 16 to ride, so it is ID-verified guests only.',
-    place: 'Scooter dock by the footbridge',
+    description: 'Eight scooters, charged and waiting. An easy 12 km loop along the water, a photo stop at the best view on the way, and we finish with something to eat from a street stall. Helmets included. You have to be 16 to ride, so it is ID-verified guests only.',
     category: 'other', vibe: 'active', tags: ['outdoor', 'gear-provided', 'beginner-friendly'], price: 900, capacity: 8,
     security: 'verified', minAge: 16, featured: true, when: { day: 1, hour: 18, minute: 30 }, hours: 1.5, fill: 0.5,
     scenes: ['scooter-ride', 'street-food', 'picnic'], host: 'Nico', personaHost: { arrived: 0 },
   },
   {
+    id: 'tennis',
     title: 'Doubles tennis — 2 players wanted',
-    description: 'Court is booked, two of us are warmed up, two cancelled. Intermediate level, friendly, but we do keep score. Spare rackets in my bag.',
-    place: 'Court 3, Riverside Tennis Club',
+    description: 'We have the court, two of us are warmed up, two cancelled. Intermediate level, friendly, but we do keep score. Spare rackets in my bag.',
     category: 'sports', vibe: 'active', tags: ['outdoor', 'competitive'], price: 600, capacity: 2,
     when: { inMinutes: 50 }, hours: 1.5, fill: 0,
     scenes: ['tennis'], host: 'Jonas',
   },
   {
+    id: 'bowling',
     title: 'Chill bowling night',
     description: 'Two lanes reserved, shoes included. Nobody here is good at this, which is the whole point.',
-    place: 'Lanes 7 & 8, Lucky Strike Bowl',
     category: 'games', vibe: 'calm', tags: ['indoor', 'beginner-friendly', 'gear-provided'], price: 900, capacity: 8,
     when: { day: 0, hour: 19, minute: 30 }, hours: 2, fill: 0.4,
     scenes: ['bowling'], host: 'Theo',
   },
   {
+    id: 'beach-volleyball',
     title: 'Beach volleyball pickup',
     description: 'Net is up, ball is pumped. Rotating teams of four — jump in whenever a set ends. Barefoot or sand socks, your call.',
-    place: 'Sand court behind the boathouse',
     category: 'sports', vibe: 'active', tags: ['outdoor', 'beginner-friendly'], price: 300, capacity: 12,
     when: { day: 0, hour: 17 }, hours: 2, fill: 0.5,
     scenes: ['beach-volleyball'], host: 'Jonas',
   },
   {
+    id: 'picnic',
     title: 'Big-blanket picnic in the park',
-    description: 'Blankets, a speaker and way too much hummus. Bring a snack to share and a friend if you like. Dogs are very welcome.',
-    place: 'By the big oak on the Central Lawn',
-    category: 'outdoors', vibe: 'calm', tags: ['outdoor', 'byo', 'pet-friendly'], price: 0, capacity: 20,
+    description: 'Blankets, a speaker and way too much hummus. Bring a snack to share and a friend if you like.',
+    category: 'outdoors', vibe: 'calm', tags: ['outdoor', 'byo'], price: 0, capacity: 20,
     when: { day: 1, hour: 18 }, hours: 3, fill: 0.3,
     scenes: ['picnic', 'yoga-park'], host: 'Noor',
   },
   {
+    id: 'football',
     title: '5-a-side football',
-    description: 'We are two short for a proper game. Bibs and ball provided, all levels welcome, no studs on the turf.',
-    place: 'Pitch B, Canalside Cages',
+    description: 'We are two short for a proper game. Bibs and ball provided, all levels welcome, trainers are fine.',
     category: 'sports', vibe: 'active', tags: ['outdoor', 'gear-provided'], price: 500, capacity: 10,
     when: { day: 1, hour: 19 }, hours: 1.5, fill: 0.8,
     scenes: ['football'], host: 'Jonas',
   },
   {
+    id: 'karaoke',
     title: 'Karaoke night — bring your worst voice',
     description: 'Private room for 25 and a song book the size of a phone directory. Duets strongly encouraged. It is 16 and up, checked by ID, with soft drinks for anyone under 18.',
-    place: 'Room 2, Golden Mic Karaoke',
     category: 'music', vibe: 'lively', tags: ['indoor', 'drinks', 'lgbtq-friendly'], price: 800, capacity: 25,
     security: 'verified', minAge: 16, when: { day: 1, hour: 21 }, hours: 3, fill: 0.45,
     scenes: ['karaoke', 'jam-session'], host: 'Luca',
   },
   {
+    id: 'run-club',
     title: 'Morning run club · easy 5K',
-    description: 'Conversational pace along the water, coffee afterwards. Nobody gets left behind — we loop back for the last runner.',
-    place: 'Meet at the boathouse steps',
-    category: 'sports', vibe: 'active', tags: ['outdoor', 'beginner-friendly', 'alcohol-free'], price: 0, capacity: 30,
+    description: 'Conversational pace along the water, coffee afterwards. Nobody gets left behind — we loop back for the last runner. Dogs on a lead are welcome to run along.',
+    category: 'sports', vibe: 'active', tags: ['outdoor', 'beginner-friendly', 'alcohol-free', 'pet-friendly'], price: 0, capacity: 30,
     when: { day: 1, hour: 7, minute: 30 }, hours: 1, fill: 0.35,
     scenes: ['run-club'], host: 'Aiko',
   },
   {
+    id: 'language-cafe',
     title: 'Language exchange: Spanish and English',
     description: 'Half an hour in each language, small tables, no teachers. Come to practise, stay for the churros.',
-    place: 'Café Palabra, upstairs',
     category: 'learning', vibe: 'calm', tags: ['indoor', 'alcohol-free', 'beginner-friendly'], price: 0, capacity: 15,
     when: { day: 1, hour: 18, minute: 30 }, hours: 2, fill: 0.5,
     scenes: ['language-cafe'], host: 'Zoe',
   },
   {
+    id: 'pasta-dinner',
     title: 'Pasta-making dinner at mine',
     description: 'We roll, cut and eat fresh tagliatelle together in my kitchen. Wine and aprons provided. It is a small table in my own home, so verified guests only — and it fills fast.',
-    place: 'Flat 3A · 62 Sample Street',
     category: 'food', vibe: 'calm', tags: ['indoor', 'food-included', 'small-group'], price: 1800, capacity: 6,
-    security: 'verified', hideExact: true, when: { day: 2, hour: 19 }, hours: 3, fill: 0.5,
+    security: 'verified', when: { day: 2, hour: 19 }, hours: 3, fill: 0.5,
     scenes: ['pasta-dinner'], host: 'Priya',
   },
   {
+    id: 'techno',
     title: 'Open-air techno in the courtyard',
-    description: 'Three DJs, one courtyard, sound until late. There is a bar, so it is 21 and up, and everyone is on the door list by name.',
-    place: 'Courtyard of the old print works',
+    description: 'Three DJs, one courtyard, sound until late. There is a bar, so it is 21 and up, and everyone is on the door list by name — the way in is shared with guests only.',
     category: 'party', vibe: 'lively', tags: ['outdoor', 'dancing', 'big-crowd', 'live-music', 'lgbtq-friendly'], price: 1500, capacity: 60,
     security: 'verified', minAge: 21, featured: true, when: { day: 2, hour: 22 }, hours: 6, fill: 0.3,
     scenes: ['techno-courtyard', 'rooftop-party'], host: 'Luca',
   },
   {
+    id: 'bouldering',
     title: 'Bouldering for beginners',
     description: 'I will show you the basics, you will fall off a lot, it will be great. Shoes and chalk included.',
-    place: 'Blockwerk bouldering gym, front desk',
     category: 'sports', vibe: 'active', tags: ['indoor', 'beginner-friendly', 'gear-provided'], price: 1400, capacity: 8,
     when: { day: 2, hour: 18 }, hours: 2, fill: 0.25,
     scenes: ['bouldering'], host: 'Aiko',
   },
   {
+    id: 'life-drawing',
     title: 'Life drawing session',
     description: 'Two hours, one model, short and long poses. Paper and charcoal are on the table; bring your own sketchbook if you prefer.',
-    place: 'Studio 4, The Old Bakery',
     category: 'arts', vibe: 'calm', tags: ['indoor', 'beginner-friendly', 'step-free'], price: 1000, capacity: 12,
     when: { day: 3, hour: 18, minute: 30 }, hours: 2, fill: 0.4,
     scenes: ['life-drawing'], host: 'Noor',
   },
   {
+    id: 'jam-session',
     title: 'Jam session — bring an instrument',
     description: 'Drum kit and amps are here. Blues, funk, whatever happens. Listeners are welcome too.',
-    place: 'Rehearsal room B, Soundhaus',
     category: 'music', vibe: 'lively', tags: ['indoor', 'live-music', 'byo'], price: 500, capacity: 10,
     when: { day: 3, hour: 20 }, hours: 3, fill: 0.3,
     scenes: ['jam-session'], host: 'Luca',
   },
   {
+    id: 'pub-quiz',
     title: 'Pub quiz team needs brains',
     description: 'We know sport and music. We know nothing about geography. Please help.',
-    place: 'Corner table, The Fox & Fiddle',
     category: 'food', vibe: 'lively', tags: ['indoor', 'drinks', 'competitive'], price: 0, capacity: 4,
     when: { day: 4, hour: 19, minute: 30 }, hours: 2.5, fill: 0.5,
     scenes: ['pub-quiz'], host: 'Theo',
   },
   {
+    id: 'yoga',
     title: 'Slow-flow yoga in the park',
     description: 'An hour of gentle stretching under the trees, all levels. Bring a mat or a towel; I have three spare. Tea from the flask afterwards.',
-    place: 'Under the plane trees, East Meadow',
     category: 'outdoors', vibe: 'calm', tags: ['outdoor', 'beginner-friendly', 'alcohol-free', 'byo'], price: 500, capacity: 16,
     when: { day: 2, hour: 8 }, hours: 1, fill: 0.4,
     scenes: ['yoga-park', 'picnic'], host: 'Noor',
   },
   {
+    id: 'kayak',
     title: 'Kayaking after work',
-    description: 'Two hours on flat water while the city winds down. Kayaks, paddles and life vests are included, and you will get a little wet. Swimmers only, and I want to know who is on the water, so verified guests please.',
-    place: 'Dock 2, City Paddle Club',
+    description: 'Two hours on the water while the city winds down. Kayaks, paddles and life vests are included, and you will get a little wet. Swimmers only, and I want to know who is on the water, so verified guests please.',
     category: 'sports', vibe: 'active', tags: ['outdoor', 'gear-provided', 'small-group'], price: 1600, capacity: 8,
     security: 'verified', when: { day: 2, hour: 17, minute: 30 }, hours: 2, fill: 0.4,
     scenes: ['kayak'], host: 'Aiko',
   },
   {
+    id: 'street-food',
     title: 'Street-food crawl: five stalls, five bites',
-    description: 'I have eaten my way round this market so you do not have to guess. Dumplings, tacos, something on a stick — one tasting at every stop is included. Come hungry.',
-    place: 'Under the neon noodle sign, Night Market',
+    description: 'I have eaten my way round these stalls so you do not have to guess. Dumplings, tacos, something on a stick — one tasting at every stop is included. Come hungry.',
     category: 'food', vibe: 'lively', tags: ['outdoor', 'food-included', 'small-group'], price: 1500, capacity: 10,
     when: { day: 3, hour: 18, minute: 30 }, hours: 2, fill: 0.5,
     scenes: ['street-food'], host: 'Priya',
   },
   {
+    id: 'cinema',
     title: 'Open-air cinema: bring a blanket',
-    description: 'A projector, a white wall and a film you have been meaning to rewatch. Popcorn is on the house; bring a blanket or a camping chair. We start when it gets dark.',
-    place: 'Courtyard behind the library',
+    description: 'A projector, a big screen and a film you have been meaning to rewatch. Popcorn is on the house; bring a blanket or a camping chair. We start when it gets dark.',
     category: 'arts', vibe: 'calm', tags: ['outdoor', 'byo', 'step-free'], price: 600, capacity: 30,
     when: { day: 4, hour: 21 }, hours: 2.5, fill: 0.5,
     scenes: ['cinema-night', 'picnic'], host: 'Zoe',
@@ -554,29 +557,10 @@ function resolveStart(ctx: Ctx, when: When, tzOffsetMinutes: number): Date {
 
 // ---- Where the pins go -----------------------------------------------------
 
-/** The area the pins of one place cover: an ellipse. `bearing` is the direction of its long side, in degrees east of north. */
-interface Spread {
-  alongKm: number;
-  acrossKm: number;
-  bearing: number;
+interface Point {
+  lat: number;
+  lng: number;
 }
-
-/**
- * Manhattan is a strip of land between two rivers. A circle wide enough to
- * keep the pins apart would drop a third of them into the water, so around the
- * default map centre they follow the island instead.
- */
-const CITY_SPREAD: Record<string, Spread> = {
-  // Chinatown to Times Square, and a good block clear of the East River where the island narrows around 23rd Street.
-  'new-york': { alongKm: 2.7, acrossKm: 1.05, bearing: 11 },
-};
-
-/**
- * Everywhere else the pins fill a circle. Web maps stretch the further they
- * are from the equator, so the circle shrinks by the same amount: it takes up
- * the same room on screen in every city — most of the map at the default zoom.
- */
-const CIRCLE_KM_AT_EQUATOR = 3;
 
 const KM_PER_DEGREE = 111.32;
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
@@ -584,82 +568,101 @@ const radians = (degrees: number): number => (degrees * Math.PI) / 180;
 /** How much shorter a degree of longitude is at this latitude. */
 const lngShrink = (lat: number): number => Math.max(0.2, Math.cos(radians(lat)));
 
-function spreadAround(ctx: Ctx, lat: number, lng: number): Spread {
-  const city = ctx.config.demoCities.find((c) => Math.abs(c.lat - lat) < 0.01 && Math.abs(c.lng - lng) < 0.01);
-  const radius = CIRCLE_KM_AT_EQUATOR * lngShrink(lat);
-  return (city && CITY_SPREAD[city.id]) ?? { alongKm: radius, acrossKm: radius, bearing: 0 };
-}
-
-interface Point {
-  lat: number;
-  lng: number;
-}
-
 const kmBetween = (a: Point, b: Point): number => Math.hypot((a.lat - b.lat) * KM_PER_DEGREE, (a.lng - b.lng) * KM_PER_DEGREE * lngShrink(a.lat));
 
 /**
- * Where to put `count` pins around a point: a sunflower pattern, which keeps
- * every pin about the same distance from its neighbours, cut to the shape of
- * the place. The first pin is the one nearest the middle. `turn` spins the
- * whole pattern around the centre.
+ * The ground a set of samples is put on. In a demo city that is the city
+ * itself: every sample has a real place there, wherever in the city the map
+ * happened to be looking. Anywhere else nothing is known about the
+ * neighbourhood, and the samples are scattered around the point.
  */
-function pinSpots(count: number, centre: Point, spread: Spread, turn: number): Point[] {
-  const { alongKm, acrossKm } = spread;
-  // The spacing at which `count` seeds of the pattern fall inside the ellipse.
-  const step = Math.sqrt((alongKm * acrossKm) / count);
-  const reach = Math.max(alongKm, acrossKm);
-  const seeds = Array.from({ length: Math.ceil((reach / step) ** 2) }, (_, k) => {
-    const distance = step * Math.sqrt(k + 0.5);
-    const along = distance * Math.cos(k * GOLDEN_ANGLE + turn);
-    const across = distance * Math.sin(k * GOLDEN_ANGLE + turn);
-    // 0 in the middle of the ellipse, 1 on its edge.
-    return { k, along, across, edge: Math.hypot(along / alongKm, across / acrossKm) };
-  });
-  const inside = seeds.sort((a, b) => a.edge - b.edge).slice(0, count).sort((a, b) => a.k - b.k);
-  const bearing = radians(spread.bearing);
-  return inside.map(({ along, across }) => {
-    const north = along * Math.cos(bearing) - across * Math.sin(bearing);
-    const east = along * Math.sin(bearing) + across * Math.cos(bearing);
+interface Ground {
+  centre: Point;
+  /** The real places of a demo city. Left out anywhere else. */
+  places?: Record<SampleId, SamplePlace>;
+}
+
+function groundAt(ctx: Ctx, lat: number, lng: number): Ground {
+  const here = { lat, lng };
+  for (const city of ctx.config.demoCities) {
+    const places = DEMO_PLACES[city.id];
+    if (places && kmBetween(city, here) <= PLACES_REACH_KM) return { centre: { lat: city.lat, lng: city.lng }, places };
+  }
+  return { centre: here };
+}
+
+/** What a scattered sample has for an address: its pin is just a point near the visitor, not a place anyone picked. */
+const ADDRESS_ANYWHERE = 'Sample meeting point near you';
+
+/**
+ * Scattered pins fill a circle. Web maps stretch the further they are from
+ * the equator, so the circle shrinks by the same amount: it takes up the same
+ * room on screen everywhere — most of the map at the default zoom.
+ */
+const CIRCLE_KM_AT_EQUATOR = 3;
+
+/**
+ * Where to put `count` pins around a point: a sunflower pattern, which keeps
+ * every pin about the same distance from its neighbours. The first pin is the
+ * one nearest the middle. `turn` spins the whole pattern around the centre.
+ */
+function pinSpots(count: number, centre: Point, turn: number): Point[] {
+  const radiusKm = CIRCLE_KM_AT_EQUATOR * lngShrink(centre.lat);
+  return Array.from({ length: count }, (_, k) => {
+    const distance = radiusKm * Math.sqrt((k + 0.5) / count);
+    const north = distance * Math.cos(k * GOLDEN_ANGLE + turn);
+    const east = distance * Math.sin(k * GOLDEN_ANGLE + turn);
     return { lat: centre.lat + north / KM_PER_DEGREE, lng: centre.lng + east / (KM_PER_DEGREE * lngShrink(centre.lat)) };
   });
 }
 
 /** "Around here": the stretch of map one set of samples covers, as SQL bounds for a latitude and a longitude. */
-const boxAround = (lat: number, lng: number): [number, number, number, number] => [lat - 0.04, lat + 0.04, lng - 0.06, lng + 0.06];
+const boxAround = ({ lat, lng }: Point): [number, number, number, number] => [lat - 0.04, lat + 0.04, lng - 0.06, lng + 0.06];
 
 /** How many sample activities are still to come or under way around a point. */
-function upcomingSamplesNear(ctx: Ctx, lat: number, lng: number): number {
+function upcomingSamplesNear(ctx: Ctx, centre: Point): number {
   return ctx.db.get<{ n: number }>(
     `SELECT COUNT(*) AS n FROM activities a JOIN users u ON u.id = a.host_id
      WHERE u.is_demo = 1 AND a.status = 'active' AND a.ends_at > ?
        AND a.public_lat BETWEEN ? AND ? AND a.public_lng BETWEEN ? AND ?`,
-    nowIso(ctx), ...boxAround(lat, lng),
+    nowIso(ctx), ...boxAround(centre),
   )!.n;
 }
 
-/** Every pin on the map around a point right now, whoever put it there. */
-function pinsNear(ctx: Ctx, lat: number, lng: number): Point[] {
+/** Every pin on the map around a point right now, whoever put it there, where the map shows it. */
+function pinsNear(ctx: Ctx, centre: Point): Point[] {
   return ctx.db.all<Point>(
     `SELECT public_lat AS lat, public_lng AS lng FROM activities
      WHERE status = 'active' AND ends_at > ? AND public_lat BETWEEN ? AND ? AND public_lng BETWEEN ? AND ?`,
-    nowIso(ctx), ...boxAround(lat, lng),
+    nowIso(ctx), ...boxAround(centre),
   );
 }
+
+/** The same pins where they really are: a hidden address is shown shifted on the map. */
+function exactSpotsNear(ctx: Ctx, centre: Point): Point[] {
+  return ctx.db.all<Point>(
+    `SELECT lat, lng FROM activities WHERE status = 'active' AND ends_at > ? AND lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?`,
+    nowIso(ctx), ...boxAround(centre),
+  );
+}
+
+/** Two activities this close are at the same place. Real places are never nearer to each other than a few hundred metres. */
+const SAME_PLACE_KM = 0.03;
 
 const TURNS_TO_TRY = 12;
 
 /**
- * Spots for all samples, chosen with those about to be planted in mind
- * (`wanted`: their places in SAMPLES). On an empty map the pattern is turned
- * any which way. When a place is being topped up, a handful of turns are tried
- * and the one that keeps the new pins furthest from the pins already there wins.
+ * Scattered spots for all samples, chosen with those about to be planted in
+ * mind (`wanted`: their places in SAMPLES). On an empty map the pattern is
+ * turned any which way. When a place is being topped up, a handful of turns
+ * are tried and the one that keeps the new pins furthest from the pins already
+ * there wins.
  */
-function freeSpots(ctx: Ctx, lat: number, lng: number, wanted: number[]): Point[] {
-  const spread = spreadAround(ctx, lat, lng);
-  const taken = pinsNear(ctx, lat, lng);
+function freeSpots(ctx: Ctx, centre: Point, wanted: number[]): Point[] {
+  const taken = pinsNear(ctx, centre);
   let best: { spots: Point[]; clearance: number } | undefined;
   for (let attempt = 0; attempt < (taken.length > 0 ? TURNS_TO_TRY : 1); attempt++) {
-    const spots = pinSpots(SAMPLES.length, { lat, lng }, spread, Math.random() * 2 * Math.PI);
+    const spots = pinSpots(SAMPLES.length, centre, Math.random() * 2 * Math.PI);
     const clearance = Math.min(...wanted.flatMap((i) => taken.map((pin) => kmBetween(spots[i], pin))));
     if (!best || clearance > best.clearance) best = { spots, clearance };
   }
@@ -684,7 +687,8 @@ interface Planting {
 }
 
 /**
- * Scatter sample activities around a point. The tickets for the host persona's
+ * Put sample activities on the map: at their real places in a demo city,
+ * scattered around the point anywhere else. The tickets for the host persona's
  * activities are not handed out here: they come back as door lists, to be sold
  * through the checkout.
  */
@@ -692,12 +696,16 @@ function plantSamples(ctx: Ctx, lat: number, lng: number, tzOffsetMinutes: numbe
   return ctx.db.tx(() => {
     const hosts = sampleHosts(ctx);
     const guests = sampleGuests(ctx);
-    const planted = SAMPLES.map((s, i) => ({ s, i, persona: s.personaHost ? hostPersona : undefined })).filter(
-      ({ persona }) => !only || (only === 'hers') === Boolean(persona),
-    );
-    const spots = freeSpots(ctx, lat, lng, planted.map(({ i }) => i));
+    const { centre, places } = groundAt(ctx, lat, lng);
+    // A real place takes one activity at a time. While the sample that was put there last is still on, it is not put there again.
+    const inUse = places ? exactSpotsNear(ctx, centre) : [];
+    const planted = SAMPLES.map((s, i) => ({ s, i, persona: s.personaHost ? hostPersona : undefined }))
+      .filter(({ persona }) => !only || (only === 'hers') === Boolean(persona))
+      .filter(({ s }) => !places || !inUse.some((spot) => kmBetween(spot, places[s.id]) < SAME_PLACE_KM));
+    const scattered = places ? [] : freeSpots(ctx, centre, planted.map(({ i }) => i));
     const doorLists: DoorList[] = [];
     for (const { s, i, persona } of planted) {
+      const { lat: spotLat, lng: spotLng, address } = places ? places[s.id] : { ...scattered[i], address: ADDRESS_ANYWHERE };
       const hostId = persona?.id ?? hosts[s.host];
       const start = resolveStart(ctx, s.when, tzOffsetMinutes);
       const id = insertActivity(
@@ -709,9 +717,10 @@ function plantSamples(ctx: Ctx, lat: number, lng: number, tzOffsetMinutes: numbe
           category: s.category,
           vibe: s.vibe,
           tags: s.tags,
-          ...spots[i],
-          address: `${s.place} (demo location)`,
-          hideExact: s.hideExact ?? false,
+          lat: spotLat,
+          lng: spotLng,
+          address,
+          hideExact: HIDDEN_SAMPLES.includes(s.id),
           startsAt: iso(start),
           endsAt: iso(new Date(start.getTime() + s.hours * 3_600_000)),
           capacity: s.capacity,
@@ -776,9 +785,9 @@ const hostsSomethingUpcoming = (ctx: Ctx, userId: number): boolean =>
  * show and earnings on the way.
  */
 async function seedHome(ctx: Ctx, tzOffsetMinutes: number): Promise<void> {
-  const { lat, lng } = ctx.config.mapCenter;
+  const { lat, lng } = groundAt(ctx, ctx.config.mapCenter.lat, ctx.config.mapCenter.lng).centre;
   const hostPersona = personaAccount(ctx, 'host');
-  const othersDue = upcomingSamplesNear(ctx, lat, lng) === 0;
+  const othersDue = upcomingSamplesNear(ctx, { lat, lng }) === 0;
   const hersDue = hostPersona !== undefined && !hostsSomethingUpcoming(ctx, hostPersona.id);
   if (!othersDue && !hersDue) return;
   const only = !hostPersona || (othersDue && hersDue) ? undefined : hersDue ? 'hers' : 'others';
@@ -786,7 +795,7 @@ async function seedHome(ctx: Ctx, tzOffsetMinutes: number): Promise<void> {
   if (hostPersona) for (const list of doorLists) await fillDoorList(ctx, hostPersona, list);
 }
 
-/** Scatter the sample activities around a point. Returns how many were created. */
+/** Put the sample activities on the map around a point. Returns how many were created. */
 export function seedAround(ctx: Ctx, lat: number, lng: number, tzOffsetMinutes: number): number {
   return plantSamples(ctx, lat, lng, tzOffsetMinutes).created;
 }
@@ -802,7 +811,9 @@ const MAX_UPCOMING_SAMPLES = 400;
 /** "Drop demo activities here" on the map. */
 export function populateAround(ctx: Ctx, lat: number, lng: number, tzOffsetMinutes: number): number {
   requireDemoMode(ctx);
-  if (upcomingSamplesNear(ctx, lat, lng) >= 8) throw new HttpError(409, 'There are already sample activities around here.', 'already_populated');
+  // In a demo city the question is about the whole city, not the stretch of it the map is looking at.
+  const { centre } = groundAt(ctx, lat, lng);
+  if (upcomingSamplesNear(ctx, centre) >= 8) throw new HttpError(409, 'There are already sample activities around here.', 'already_populated');
   const everywhere = ctx.db.get<{ n: number }>(
     `SELECT COUNT(*) AS n FROM activities a JOIN users u ON u.id = a.host_id WHERE u.is_demo = 1 AND a.status = 'active' AND a.ends_at > ?`,
     nowIso(ctx),
@@ -966,6 +977,6 @@ export async function ensureDemoData(ctx: Ctx, opts: DemoDataOptions = {}): Prom
   await seedHome(ctx, tzOffsetMinutes);
   if (!opts.allCities) return;
   for (const city of ctx.config.demoCities) {
-    if (upcomingSamplesNear(ctx, city.lat, city.lng) === 0) seedAround(ctx, city.lat, city.lng, tzOffsetMinutes);
+    if (upcomingSamplesNear(ctx, city) === 0) seedAround(ctx, city.lat, city.lng, tzOffsetMinutes);
   }
 }

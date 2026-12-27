@@ -15,7 +15,7 @@ function TicketQr({ code }: { code: string }) {
   const [src, setSrc] = useState<string>();
   useEffect(() => {
     let live = true;
-    QRCode.toDataURL(appUrl(`/checkin/${code}`), { margin: 1, width: 240, color: { dark: '#12131a', light: '#ffffff' } })
+    QRCode.toDataURL(appUrl(`/checkin/${code}`), { margin: 1, width: 240, color: { dark: '#070c2e', light: '#ffffff' } })
       .then((url) => live && setSrc(url))
       .catch(() => {});
     return () => {

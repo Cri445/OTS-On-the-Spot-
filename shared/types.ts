@@ -41,12 +41,22 @@ export interface PaymentMethodOption {
   hint: string;
 }
 
+/** A stretch of the map, by its edges in degrees. */
+export interface MapArea {
+  south: number;
+  west: number;
+  north: number;
+  east: number;
+}
+
 /** A place the demo map can jump to; sample activities are waiting there. */
 export interface DemoCity {
   id: string;
   name: string;
   lat: number;
   lng: number;
+  /** The stretch of map that holds every sample activity of the city, so a jump there can show them all. */
+  area?: MapArea;
 }
 
 export type DemoPersonaId = 'you' | 'host' | 'friend' | 'friend2' | 'teen';

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CATEGORY_IDS, VIBE_IDS } from '../../shared/catalog';
-import type { Config } from '../config';
+import { loadConfig, type Config } from '../config';
 import { ensureDemoData, type DemoDataOptions } from '../demo';
+import { DEMO_PLACES, PLACES_REACH_KM, SAMPLE_IDS, type SamplePlace } from '../demo-places';
 import type { PaymentProvider } from '../payments';
 import { HOUR, startTestApp, type Client, type TestApp } from './helpers';
 
@@ -49,6 +50,16 @@ interface Point {
 const km = (a: Point, b: Point): number => Math.hypot((a.lat - b.lat) * 111.32, (a.lng - b.lng) * 111.32 * Math.cos((a.lat * Math.PI) / 180));
 /** The same box the server looks in when it asks "are there samples around here?". */
 const around = (p: Point) => (a: Point) => Math.abs(a.lat - p.lat) < 0.04 && Math.abs(a.lng - p.lng) < 0.06;
+/** The shortest distance between any two of these points, in km. */
+const closestPair = (points: Point[]): number => Math.min(...points.flatMap((a, i) => points.slice(i + 1).map((b) => km(a, b))));
+/** The places of a demo city, in the order of SAMPLE_IDS. */
+const placesOf = (cityId: string): SamplePlace[] => SAMPLE_IDS.map((id) => DEMO_PLACES[cityId]![id]);
+/** An address with the numbers taken out that belong to a name: "East 9th Street", "Pier 25". What is left would be a house number. */
+const withoutNamedNumbers = (address: string): string => address.replace(/\b\d+(st|nd|rd|th)\b/g, '').replace(/\bPier \d+\b/g, '');
+/** How far the map moves the pin of a hidden address, at most, in km. */
+const HIDDEN_SHIFT_KM = 0.35;
+/** The samples at somebody's home or in a courtyard: their exact spot is for guests only. */
+const HIDDEN_SAMPLES = ['Open-air techno in the courtyard', 'Pasta-making dinner at mine', 'Rooftop house party — need 15 more!'];
 
 // ---------------------------------------------------------------- personas
 
@@ -278,24 +289,84 @@ scenario('samples: the home map shows every kind of activity', async (t) => {
   assert.ok(!list.some((a) => a.host.displayName === 'Nico'));
 });
 
-scenario('cities: with allCities every demo city gets its own well-spread set of pins', async (t) => {
+test('places: every sample has a real place of its own in every demo city', () => {
+  const cities = loadConfig({}).demoCities;
+  // The street map that comes with the app for use without a connection covers this much around each centre, and no more.
+  assert.equal(PLACES_REACH_KM, 3.5);
+  assert.deepEqual(Object.keys(DEMO_PLACES).sort(), cities.map((c) => c.id).sort(), 'a set of places for every demo city, and for nowhere else');
+  for (const city of cities) {
+    assert.deepEqual(Object.keys(DEMO_PLACES[city.id]!).sort(), [...SAMPLE_IDS].sort(), `${city.name}: one place for each sample`);
+    const places = placesOf(city.id);
+    for (const place of places) {
+      assert.ok(km(place, city) <= PLACES_REACH_KM, `${city.name}: "${place.address}" is ${km(place, city).toFixed(2)} km from the centre`);
+      assert.ok(place.address.length >= 8 && place.address.length <= 80 && place.address === place.address.trim(), `a short address line: "${place.address}"`);
+      assert.ok(!/demo|sample/i.test(place.address), `a real place needs no label: "${place.address}"`);
+      assert.ok(!/\d/.test(withoutNamedNumbers(place.address)), `no house number: "${place.address}"`);
+    }
+    assert.equal(new Set(places.map((p) => p.address)).size, places.length, `${city.name}: no two samples share an address`);
+    const closest = closestPair(places);
+    assert.ok(closest >= 0.25, `${city.name}: no two places are closer than 250 m (closest: ${(closest * 1000).toFixed(0)} m)`);
+  }
+  // The same sample is somewhere else in every city, under another address.
+  for (const id of SAMPLE_IDS) {
+    const everywhere = cities.map((c) => DEMO_PLACES[c.id]![id]);
+    assert.equal(new Set(everywhere.map((p) => p.address)).size, cities.length, `${id}: a different address in each city`);
+    assert.ok(closestPair(everywhere) > 100, `${id}: a different spot in each city`);
+  }
+});
+
+scenario('cities: with allCities every demo city gets the full set, each sample at its real place', async (t) => {
   const config = (await t.anonymous().get('/config')).body;
   assert.deepEqual(config.demoCities.map((c: any) => [c.id, c.name]), [['new-york', 'New York'], ['zurich', 'Zürich'], ['berlin', 'Berlin'], ['london', 'London']]);
   assert.deepEqual({ lat: config.demoCities[0].lat, lng: config.demoCities[0].lng }, { lat: config.mapCenter.lat, lng: config.mapCenter.lng }, 'the map opens on the first city');
 
   const list = await activities(t.anonymous());
-  const perCity = list.length / 4;
-  assert.ok(perCity >= 20);
-  // Exact positions, as a host sees them: hidden addresses are shown shifted to everybody else.
-  const spots = t.ctx.db.all<Point>('SELECT lat, lng FROM activities');
+  assert.equal(list.length, 4 * SAMPLE_IDS.length);
+  // Exact positions and addresses, as a host sees them: hidden addresses are shown shifted to everybody else.
+  const rows = t.ctx.db.all<Point & { title: string; address: string; hidden: number }>('SELECT title, lat, lng, address, hide_exact AS hidden FROM activities');
+  const titles = new Set(rows.map((r) => r.title));
+  assert.equal(titles.size, SAMPLE_IDS.length);
   for (const city of config.demoCities) {
-    assert.equal(list.filter(around(city)).length, perCity, `${city.name} has the full set`);
-    const pins = spots.filter(around(city));
-    const closest = Math.min(...pins.flatMap((a, i) => pins.slice(i + 1).map((b) => km(a, b))));
-    assert.ok(closest > 0.5, `${city.name}: no two pins are closer than half a kilometre (closest: ${closest.toFixed(2)} km)`);
-    assert.ok(pins.every((p) => km(p, city) < 3), `${city.name}: everything fits on the map at the default zoom`);
+    const shown = list.filter(around(city));
+    assert.equal(shown.length, SAMPLE_IDS.length, `${city.name} has the full set`);
+    const here = rows.filter(around(city));
+    assert.deepEqual(new Set(here.map((r) => r.title)), titles, `${city.name}: every sample once`);
+    const spot = (p: Point & { address: string }) => `${p.lat},${p.lng} ${p.address}`;
+    assert.deepEqual(here.map(spot).sort(), placesOf(city.id).map(spot).sort(), `${city.name}: each at a place from the list`);
+    assert.deepEqual(here.filter((r) => r.hidden).map((r) => r.title).sort(), HIDDEN_SAMPLES, `${city.name}: the homes and the courtyard keep their exact spot for their guests`);
+
+    // Strangers see a hidden address shifted. Even then no two pins of a city end up on top of each other,
+    // because the places around a hidden one keep their distance.
+    for (const a of here.filter((r) => r.hidden)) {
+      for (const b of here.filter((r) => r !== a)) {
+        const room = 0.25 + (b.hidden ? 2 : 1) * HIDDEN_SHIFT_KM;
+        assert.ok(km(a, b) >= room, `${city.name}: "${a.title}" is hidden and needs ${room * 1000} m to "${b.title}", has ${(km(a, b) * 1000).toFixed(0)} m`);
+      }
+    }
+    assert.ok(closestPair(shown) >= 0.25, `${city.name}: no two pins on the map are closer than 250 m`);
+    assert.ok(shown.every((p) => km(p, city) < PLACES_REACH_KM + HIDDEN_SHIFT_KM), `${city.name}: every pin is in the city`);
+
+    // The city tells the map which stretch to show for all of its pins to be on it: wherever a hidden pin was
+    // shifted to, it is inside, and the stretch is no larger than the pins could need.
+    const area = city.area;
+    assert.ok(area, `${city.name}: says which stretch of map holds its samples`);
+    for (const p of shown) {
+      assert.ok(p.lat >= area.south && p.lat <= area.north && p.lng >= area.west && p.lng <= area.east, `${city.name}: the pin of "${p.title}" is inside the stretch of map the city asks for`);
+    }
+    const exact = here.map((r) => ({ lat: r.lat, lng: r.lng }));
+    const edges = { south: Math.min(...exact.map((p) => p.lat)), north: Math.max(...exact.map((p) => p.lat)), west: Math.min(...exact.map((p) => p.lng)), east: Math.max(...exact.map((p) => p.lng)) };
+    const slackKm = Math.max(
+      km({ lat: area.south, lng: city.lng }, { lat: edges.south, lng: city.lng }),
+      km({ lat: area.north, lng: city.lng }, { lat: edges.north, lng: city.lng }),
+      km({ lat: city.lat, lng: area.west }, { lat: city.lat, lng: edges.west }),
+      km({ lat: city.lat, lng: area.east }, { lat: city.lat, lng: edges.east }),
+    );
+    assert.ok(slackKm <= HIDDEN_SHIFT_KM + 0.01, `${city.name}: the stretch is as small as the pins allow (${(slackKm * 1000).toFixed(0)} m to spare at most)`);
   }
+  // The same sample under the same title in every city, at a different address each time.
+  for (const title of titles) assert.equal(new Set(rows.filter((r) => r.title === title).map((r) => r.address)).size, 4, title);
   assert.equal(list.filter((a) => a.host.displayName === 'Maya').length, 3, 'the host persona hosts in the home city only');
+  assert.ok(list.some((a) => a.approximate && a.address === null) && list.some((a) => !a.approximate && a.address), 'private addresses are hidden, public places are named');
 
   // Starting again adds nothing, neither activities nor pictures.
   const pictures = count(t, 'images');
@@ -322,6 +393,9 @@ scenario('populate: sample activities can still be dropped anywhere on the map',
   assert.equal(there.length, res.body.created);
   assert.ok(there.every((a) => a.coverUrl && a.host.avatarUrl));
   assert.ok(!there.some((a) => a.host.displayName === 'Maya'), 'sample hosts only');
+  // Nothing is known about this neighbourhood, and the address line says as much.
+  const addresses = t.ctx.db.all<Point & { address: string }>('SELECT lat, lng, address FROM activities').filter(around(paris)).map((a) => a.address);
+  assert.deepEqual([...new Set(addresses)], ['Sample meeting point near you']);
   assert.equal(t.platform('commission'), commission, 'their tickets are not revenue');
   assert.equal(count(t, "images WHERE kind = 'avatar'"), pictures, 'the same sample people, not new ones');
   assert.equal((await me.post('/demo/populate', paris)).status, 409, 'not twice in the same place');
@@ -336,6 +410,49 @@ scenario('populate: sample activities can still be dropped anywhere on the map',
   assert.equal(added.length, res.body.created);
   assert.ok(Math.min(...added.flatMap((a) => stillThere.map((b) => km(a, b)))) > 0.05);
 });
+
+scenario('populate: in a demo city the samples that are over come back at their real places', async (t) => {
+  const me = await as(t, 'you');
+  const berlin = t.ctx.config.demoCities.find((c) => c.id === 'berlin')!;
+  // Somewhere in Berlin, a good walk from the middle of it.
+  const lookingAt = { lat: berlin.lat - 0.012, lng: berlin.lng + 0.015, tzOffsetMinutes: -60 };
+  assert.ok(km(lookingAt, berlin) > 1.5 && km(lookingAt, berlin) < PLACES_REACH_KM);
+  assert.equal((await me.post('/demo/populate', lookingAt)).status, 409, 'not while the city has its samples');
+
+  t.advance(72 * HOUR);
+  const stillOn = (await activities(me)).filter(around(berlin));
+  assert.ok(stillOn.length > 0 && stillOn.length < 8);
+  const res = await me.post('/demo/populate', lookingAt);
+  assert.equal(res.status, 201);
+  assert.equal(res.body.created, SAMPLE_IDS.length - stillOn.length, 'only what was missing');
+
+  const now = (await activities(me)).filter(around(berlin));
+  assert.equal(now.length, SAMPLE_IDS.length);
+  assert.equal(new Set(now.map((a) => a.title)).size, SAMPLE_IDS.length, 'nothing is on the map twice');
+  const spots = t.ctx.db.all<Point>(`SELECT lat, lng FROM activities WHERE status = 'active' AND ends_at > ?`, t.ctx.now().toISOString()).filter(around(berlin));
+  const key = (p: Point) => `${p.lat},${p.lng}`;
+  assert.deepEqual(spots.map(key).sort(), placesOf('berlin').map(key).sort(), 'every sample is at its own place, not scattered around the visitor');
+  assert.equal((await me.post('/demo/populate', lookingAt)).status, 409);
+}, {}, { allCities: true });
+
+scenario('populate: in a demo city the question is about the whole city, wherever the map is looking', async (t) => {
+  const me = await as(t, 'you');
+  const berlin = t.ctx.config.demoCities.find((c) => c.id === 'berlin')!;
+  // Looking at the north of Berlin: still in the city, with its south off the map.
+  const lookingNorth = { lat: berlin.lat + 0.03, lng: berlin.lng, tzOffsetMinutes: -60 };
+  assert.ok(km(lookingNorth, berlin) < PLACES_REACH_KM);
+  const pins = t.ctx.db.all<Point & { id: number }>('SELECT id, public_lat AS lat, public_lng AS lng FROM activities').filter(around(berlin));
+  const inView = pins.filter(around(lookingNorth));
+  const offTheMap = pins.length - inView.length;
+  assert.ok(inView.length > 7 && offTheMap > 0);
+  // All but seven of the samples in view are called off. On its own that view would count as nearly empty.
+  for (const pin of inView.slice(7)) t.ctx.db.run(`UPDATE activities SET status = 'cancelled' WHERE id = ?`, pin.id);
+  assert.equal((await activities(me)).filter(around(lookingNorth)).length, 7);
+
+  const res = await me.post('/demo/populate', lookingNorth);
+  assert.equal(res.status, 409, `the city still has ${7 + offTheMap} samples`);
+  assert.equal(res.body.error.code, 'already_populated');
+}, {}, { allCities: true });
 
 scenario("refill: what has run out is back at the next start — the host persona's activities first, then everything", async (t) => {
   const maya = await as(t, 'host');

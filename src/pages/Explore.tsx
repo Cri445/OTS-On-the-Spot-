@@ -6,12 +6,12 @@ import type { ActivitySummary } from '../../shared/types';
 import { api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
 import { ActivityCard } from '../components/ActivityCard';
-import { ExploreMap, type Bounds, type ExploreMapHandle, type MapView } from '../components/maps';
+import { ExploreMap, type Bounds, type Covered, type ExploreMapHandle, type MapView } from '../components/maps';
 import { CategoryGlyph, VibeGlyph } from '../components/glyphs';
 import { Empty, Modal, Spinner, cx } from '../components/ui';
 import { distanceKm, plural, type LatLng } from '../lib/format';
 import { sandboxed } from '../lib/app-url';
-import { onFlyTo, takeFlyTo } from '../lib/map-jump';
+import { onFlyTo, takeFlyTo, type Place } from '../lib/map-jump';
 import { useNow } from '../lib/use-load';
 
 type When = 'any' | 'today' | 'tomorrow' | 'week';
@@ -74,6 +74,21 @@ function areaAround(b: Bounds): string {
 }
 
 /** How many of the filters tucked away in the sheet are switched on. */
+/**
+ * How much of the map is out of sight. On a phone the search field and the filters float over its top edge and the
+ * button to the list over its bottom edge; on a wide screen they stand beside the map and cover nothing.
+ */
+function coveredByFilters(): Covered {
+  const map = document.querySelector('.explore__map')?.getBoundingClientRect();
+  const filters = document.querySelector('.explore__filters')?.getBoundingClientRect();
+  if (!map || !filters) return { top: 0, bottom: 0 };
+  const beside = filters.right <= map.left + 1 || filters.left >= map.right - 1;
+  const over = Math.min(filters.bottom, map.bottom) - Math.max(filters.top, map.top);
+  if (beside || over <= 0) return { top: 0, bottom: 0 };
+  const toggle = document.querySelector('.viewtoggle')?.getBoundingClientRect();
+  return { top: filters.bottom - map.top, bottom: toggle ? Math.max(0, map.bottom - toggle.top) : 0 };
+}
+
 const sheetCount = (f: Filters) => f.tags.length + Number(f.when !== 'any') + Number(f.price !== 'any') + Number(f.verifiedOnly) + Number(f.groupSize > 1);
 
 export function Explore() {
@@ -82,13 +97,18 @@ export function Explore() {
   const now = useNow();
   const map = useRef<ExploreMapHandle>(null);
 
+  /** A demo city is shown whole, with all of its sample activities; any other place from close up. */
+  const goTo = (place: Place) => (place.area ? map.current?.showArea(place.area) : map.current?.flyTo(place, 14));
+  /** The demo city the map opens on, when it opens where the configuration says. */
+  const homeCity = config.demoCities.find((c) => c.lat === config.mapCenter.lat && c.lng === config.mapCenter.lng);
+
   // Another screen may have asked the map to go somewhere (the demo guide's cities).
   const [arriveAt] = useState(takeFlyTo);
   useEffect(
     () =>
       onFlyTo(() => {
         const place = takeFlyTo();
-        if (place) map.current?.flyTo(place, 14);
+        if (place) goTo(place);
       }),
     [],
   );
@@ -330,6 +350,8 @@ export function Explore() {
           selectedId={selectedId}
           hoverId={hoverId}
           initialView={arriveAt ? { ...arriveAt, zoom: 14 } : (memory.view ?? config.mapCenter)}
+          initialArea={arriveAt ? arriveAt.area : memory.view ? undefined : homeCity?.area}
+          covered={coveredByFilters}
           userPos={userPos}
           now={now}
           onSelect={select}
@@ -348,7 +370,7 @@ export function Explore() {
               value=""
               onChange={(e) => {
                 const city = config.demoCities.find((c) => c.id === e.target.value);
-                if (city) map.current?.flyTo(city, 14);
+                if (city) goTo(city);
               }}
             >
               <option value="" disabled>
