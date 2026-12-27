@@ -164,6 +164,61 @@ async function logOut(page) {
 
 const pictureLoaded = (image) => image.evaluate((img) => img.complete && img.naturalWidth > 0);
 
+/** Whether somebody is logged in, once the app has made up its mind: the top bar then shows a profile picture or "Log in". */
+async function loggedInHere(page) {
+  const me = page.locator('.topbar__me');
+  await me.or(page.locator('.topbar').getByRole('link', { name: 'Log in' })).first().waitFor({ timeout: 30_000 });
+  return (await me.count()) > 0;
+}
+
+/** Do something in one tab and wait for another to catch up, which it does by reloading itself once the change is saved. */
+const followedBy = async (follower, act) => (await Promise.all([act(), follower.waitForEvent('load')]))[0];
+
+/** Wait until none of these tabs has reloaded for a while. A tab that finds itself behind another one reloads by itself. */
+async function atRest(pages, quiet = 2000) {
+  let last = Date.now();
+  const mark = () => (last = Date.now());
+  for (const page of pages) page.on('load', mark);
+  while (Date.now() - last < quiet) await sleep(100);
+  for (const page of pages) page.off('load', mark);
+}
+
+/**
+ * Rewrite what the browser holds of the demo the way the version before this
+ * one stored it: who is logged in and whether the visitor has been greeted
+ * are not in the save, they sit beside it. Answers whether the save had a
+ * login in it to move.
+ */
+function storeLoginBesideSave(page) {
+  return page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        // The names demo/save.ts and demo/earlier-storage.ts use.
+        const scope = location.pathname.replace(/[^/]*$/, '');
+        const opening = indexedDB.open(`ots-demo:${scope}`);
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const tx = opening.result.transaction('saves', 'readwrite');
+          const store = tx.objectStore('saves');
+          const reading = store.get('latest');
+          reading.onsuccess = () => {
+            const { cookies, welcomed, ...rest } = reading.result ?? {};
+            if (reading.result) store.put(rest, 'latest');
+            if (cookies && Object.keys(cookies).length) localStorage.setItem(`ots:demo-cookies:${scope}`, JSON.stringify(cookies));
+            else localStorage.removeItem(`ots:demo-cookies:${scope}`);
+            if (welcomed) localStorage.setItem(`ots:demo-welcomed:${scope}`, '1');
+            else localStorage.removeItem(`ots:demo-welcomed:${scope}`);
+          };
+          tx.oncomplete = () => {
+            opening.result.close();
+            resolve(Boolean(reading.result && reading.result.cookies));
+          };
+          tx.onerror = () => reject(tx.error);
+        };
+      }),
+  );
+}
+
 /**
  * Rewrite the stored save the way something outside the demo's control would
  * have left it: `build` names another build as its maker, `empty` leaves it
@@ -1067,8 +1122,6 @@ async function twoTabsVisit(browser) {
   const { context, page: first } = await openWindow(browser);
   const second = watch(await context.newPage());
   const bio = (page) => page.locator('form textarea.input');
-  // Do something in one tab and wait for another to catch up, which it does by reloading itself once the change is saved.
-  const followedBy = async (follower, act) => (await Promise.all([act(), follower.waitForEvent('load')]))[0];
   let persona = '';
 
   await step('two tabs: friends added in one tab show up in the other', first, async () => {
@@ -1163,6 +1216,19 @@ async function twoTabsVisit(browser) {
     await bioReads(untold, 'Written while one tab was not listening');
   });
 
+  await step('two tabs: nor does it change who is logged in by becoming someone on that copy', untold, async () => {
+    const kept = await followedBy(second, () => personaInGuide(first, 'last'));
+    // The tab that was not told still shows the visitor as who they were, and the visitor picks somebody else there.
+    await untold.getByRole('button', { name: 'Demo guide' }).click();
+    await followedBy(untold, () => untold.getByRole('dialog', { name: 'Demo guide' }).locator('.persona[aria-pressed=false]').first().click());
+    for (const page of [untold, first]) {
+      if (page === first) await first.reload();
+      check(await loggedInHere(page), `the visitor was ${kept} in the demo that was kept, and is logged out now`);
+      const name = await personaInGuide(page);
+      check(name === kept, `the visitor was ${kept} in the demo that was kept, and is ${name} now`);
+    }
+  });
+
   await step('two tabs: nor does it save that copy in a hurry as its page closes', untold, async () => {
     await bio(first).fill('Written while one tab was still not listening');
     await followedBy(second, () => save(first).click());
@@ -1173,6 +1239,117 @@ async function twoTabsVisit(browser) {
     await bioReads(first, 'Written while one tab was still not listening');
   });
 
+  await context.close();
+}
+
+/**
+ * Who is logged in belongs to the saved demo, so every tab has to agree on it,
+ * and logging out has to stick in all of them. Each window here is a browser
+ * that has never seen the demo: its first tab is the one that begins the demo,
+ * which is the tab that used to log the visitor in again.
+ */
+async function loginAcrossTabsVisit(browser) {
+  console.log('Logging in and out across tabs');
+  const profile = `${baseUrl}#/profile`;
+
+  let { context, page: first } = await openWindow(browser);
+  await step('login across tabs: logging out sticks after another tab made this one reload', first, async () => {
+    await first.goto(baseUrl);
+    await waitForMap(first);
+    check(await loggedInHere(first), 'a first-time visitor should arrive logged in');
+    await first.waitForTimeout(1200);
+    const second = watch(await context.newPage());
+    await second.goto(profile);
+    await second.locator('form textarea.input').fill('Written in a second tab');
+    await followedBy(first, () => second.getByRole('button', { name: 'Save', exact: true }).click());
+    check(await loggedInHere(first), 'the first tab should still be logged in after following the second');
+    await second.close();
+    await logOut(first);
+    await first.waitForTimeout(1200);
+    await first.reload();
+    check(!(await loggedInHere(first)), 'the visitor logged out, and a reload logged them in again');
+  });
+
+  await step('login across tabs: a login made a moment before leaving is there on the next visit', first, async () => {
+    await first.getByRole('button', { name: 'Demo guide' }).click();
+    const persona = first.getByRole('dialog', { name: 'Demo guide' }).locator('.persona').last();
+    const wanted = (await persona.locator('strong').innerText()).split('\n')[0];
+    await leavingAtOnce(first, () => persona.click());
+    await first.goto(baseUrl);
+    await waitForMap(first);
+    check(await loggedInHere(first), `the visitor became ${wanted} and left; back again, nobody is logged in`);
+    const name = await personaInGuide(first);
+    check(name === wanted, `the visitor became ${wanted} and left; back again, they are ${name}`);
+  });
+
+  await step('login across tabs: a save from before the login was kept in it brings the visitor back as who they were', first, async () => {
+    const wanted = await personaInGuide(first);
+    await first.waitForTimeout(1200);
+    check(await storeLoginBesideSave(first), 'expected a saved demo with a login in it by now');
+    await first.reload();
+    check(await loggedInHere(first), `the visitor was ${wanted} in the earlier version, and is logged out in this one`);
+    const name = await personaInGuide(first);
+    check(name === wanted, `the visitor was ${wanted} in the earlier version, and is ${name} in this one`);
+    // Someone who had logged out there is not greeted a second time here.
+    await logOut(first);
+    await first.waitForTimeout(1200);
+    await storeLoginBesideSave(first);
+    await first.reload();
+    check(!(await loggedInHere(first)), 'the visitor had logged out in the earlier version, and is logged in again in this one');
+  });
+  await context.close();
+
+  ({ context, page: first } = await openWindow(browser));
+  let second = watch(await context.newPage());
+  await step('login across tabs: logging out in one tab logs the other one out, and no reload logs anyone in again', first, async () => {
+    await first.goto(baseUrl);
+    await waitForMap(first);
+    check(await loggedInHere(first), 'a first-time visitor should arrive logged in');
+    await first.waitForTimeout(1200);
+    await second.goto(baseUrl);
+    await waitForMap(second);
+    check(await loggedInHere(second), 'a second tab should come up logged in like the first');
+    await followedBy(first, () => logOut(second));
+    check(!(await loggedInHere(first)), 'the visitor logged out in one tab, and the other one reloaded logged in');
+    await second.waitForTimeout(1200);
+    for (const page of [first, second]) {
+      await page.reload();
+      check(!(await loggedInHere(page)), 'the visitor logged out, and a reload logged them in again');
+    }
+  });
+
+  await step('login across tabs: starting the demo over in one tab moves the other to the new demo, and greets the visitor once', first, async () => {
+    // Nobody is logged in and the greeting of this demo is spent, so a tab that comes up logged in is showing a new demo.
+    await second.getByRole('button', { name: 'Demo guide' }).click();
+    const startOver = second.getByRole('dialog', { name: 'Demo guide' }).getByRole('button', { name: /Start the demo over/ });
+    await followedBy(first, () => Promise.all([second.waitForEvent('load'), startOver.click()]));
+    for (const page of [second, first]) check(await loggedInHere(page), 'a demo that was started over should greet its visitor, in every tab');
+    await atRest([first, second]);
+    await followedBy(second, () => logOut(first));
+    await first.waitForTimeout(1200);
+    for (const page of [first, second]) {
+      await page.reload();
+      check(!(await loggedInHere(page)), 'the visitor logged out of the new demo, and a reload logged them in again');
+    }
+  });
+  await context.close();
+
+  ({ context, page: first } = await openWindow(browser));
+  second = watch(await context.newPage());
+  await step('login across tabs: two tabs opened at the same moment agree on who is logged in, and logging out sticks', first, async () => {
+    await Promise.all([first.goto(baseUrl), second.goto(baseUrl)]);
+    for (const page of [first, second]) await waitForMap(page);
+    // Both began a demo of their own. One was kept; the other tab reloads onto it.
+    await atRest([first, second]);
+    for (const page of [first, second]) check(await loggedInHere(page), 'both tabs of a first visit should come up logged in');
+    await followedBy(second, () => logOut(first));
+    check(!(await loggedInHere(second)), 'the visitor logged out in one tab, and the other one reloaded logged in');
+    await first.waitForTimeout(1200);
+    for (const page of [first, second]) {
+      await page.reload();
+      check(!(await loggedInHere(page)), 'the visitor logged out, and a reload logged them in again');
+    }
+  });
   await context.close();
 }
 
@@ -1424,6 +1601,7 @@ const VISITS = {
   'tile-hiccup': tileHiccupVisit,
   'tiles-cut': tilesCutVisit,
   'two-tabs': twoTabsVisit,
+  'login-across-tabs': loginAcrossTabsVisit,
   'slow-storage': slowStorageVisit,
   'kept-copy': keptCopyVisit,
   'cannot-start': async (browser) => {

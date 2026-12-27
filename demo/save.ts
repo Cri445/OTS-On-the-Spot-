@@ -13,6 +13,14 @@ export interface SavedDemo {
   database: Uint8Array;
   /** How far the demo's time has been skipped ahead, in hours. */
   skippedHours: number;
+  /**
+   * The page's cookies (see cookies.ts). They name sessions only this database
+   * knows, so they are stored with it. A save from before they were kept here
+   * has none (see earlier-storage.ts).
+   */
+  cookies?: Record<string, string>;
+  /** Whether the visitor has been greeted on this demo (see src/lib/demo-welcome.ts). Missing in an older save, like the cookies. */
+  welcomed?: boolean;
 }
 
 interface StoredSave extends SavedDemo {
@@ -108,6 +116,9 @@ function isCurrentSave(value: unknown): value is StoredSave {
   );
 }
 
+const isCookies = (value: unknown): value is Record<string, string> =>
+  typeof value === 'object' && value !== null && Object.values(value).every((cookie) => typeof cookie === 'string');
+
 function noteStamp(value: string | undefined): void {
   try {
     if (value === undefined) localStorage.removeItem(STAMP_NOTE);
@@ -145,7 +156,10 @@ export async function loadSave(): Promise<SavedDemo | 'none' | 'unreachable'> {
     stamp = typeof found.mark === 'string' ? found.mark : undefined;
     // The note can fall out of step, when a page is closed halfway through a save for one. The store is what counts.
     if (!noteAgrees()) noteStamp(stamp);
-    if (isCurrentSave(found.stored)) return { database: found.stored.database, skippedHours: found.stored.skippedHours };
+    if (isCurrentSave(found.stored)) {
+      const { database, skippedHours, cookies, welcomed } = found.stored;
+      return { database, skippedHours, cookies: isCookies(cookies) ? cookies : undefined, welcomed: typeof welcomed === 'boolean' ? welcomed : undefined };
+    }
     // Left behind by an older build, or damaged: clear it out rather than keep megabytes nobody will read.
     if (found.stored !== undefined) await clearSave();
     return 'none';
