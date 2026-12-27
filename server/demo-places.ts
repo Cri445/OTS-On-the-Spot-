@@ -50,14 +50,14 @@ export interface SamplePlace {
   address: string;
 }
 
-/** How far from a city's centre its places reach. The street map that comes with the app covers the same circle. */
+/** No place of a city is further from its centre than this, so a map of that circle shows all of them. */
 export const PLACES_REACH_KM = 3.5;
 
 /** The places of each demo city, by the city's id in the configuration. */
 export const DEMO_PLACES: Partial<Record<string, Record<SampleId, SamplePlace>>> = {
   'new-york': {
     'house-party': { lat: 40.74283, lng: -73.99657, address: 'Roof terrace, corner of West 21st Street and 7th Avenue' },
-    'board-games': { lat: 40.72008, lng: -73.98836, address: 'Corner of Ludlow Street and Rivington Street, Lower East Side' },
+    'board-games': { lat: 40.71908, lng: -73.98508, address: 'Corner of Clinton Street and Rivington Street, Lower East Side' },
     'scooter-ride': { lat: 40.7328, lng: -74.01082, address: 'Hudson River Park, foot of Pier 45 at Christopher Street' },
     tennis: { lat: 40.72717, lng: -74.0113, address: 'Hudson River Park tennis courts, West Street near Spring Street' },
     bowling: { lat: 40.73392, lng: -73.99279, address: 'Corner of University Place and East 12th Street' },
@@ -76,7 +76,7 @@ export const DEMO_PLACES: Partial<Record<string, Record<SampleId, SamplePlace>>>
     yoga: { lat: 40.72649, lng: -73.98168, address: 'Under the elms, Tompkins Square Park' },
     kayak: { lat: 40.75258, lng: -74.00937, address: 'Boathouse dock at Pier 66, Hudson River Park' },
     'street-food': { lat: 40.71563, lng: -73.99849, address: 'Corner of Mott Street and Bayard Street, Chinatown' },
-    cinema: { lat: 40.72529, lng: -73.97797, address: 'Corner of Avenue C and East 9th Street, East Village' },
+    cinema: { lat: 40.75375, lng: -73.98354, address: 'On the lawn, Bryant Park' },
   },
   zurich: {
     'house-party': { lat: 47.39157, lng: 8.53999, address: 'Roof terrace on Hotzestrasse, by Schaffhauserplatz' },
@@ -86,20 +86,20 @@ export const DEMO_PLACES: Partial<Record<string, Record<SampleId, SamplePlace>>>
     bowling: { lat: 47.38965, lng: 8.51713, address: 'Turbinenplatz, Zürich-West' },
     'beach-volleyball': { lat: 47.3691, lng: 8.52655, address: 'Beach volleyball court, Sihlhölzli' },
     picnic: { lat: 47.38575, lng: 8.52314, address: 'On the lawn, Josefwiese' },
-    football: { lat: 47.3958, lng: 8.49495, address: 'Hardhof sports ground, the pitch by the Europabrücke' },
+    football: { lat: 47.39522, lng: 8.49248, address: 'Hardhof sports ground, the pitch west of the Europabrücke' },
     karaoke: { lat: 47.3734, lng: 8.5438, address: 'Hirschenplatz, Niederdorf' },
     'run-club': { lat: 47.38094, lng: 8.53968, address: 'Platzspitz, by the music pavilion' },
     'language-cafe': { lat: 47.37956, lng: 8.51597, address: 'Bullingerplatz' },
     'pasta-dinner': { lat: 47.38465, lng: 8.54804, address: 'Flat by Rigiplatz' },
     techno: { lat: 47.38785, lng: 8.49743, address: 'Courtyard off Flurstrasse, Altstetten' },
     bouldering: { lat: 47.36156, lng: 8.51454, address: 'Grubenstrasse, Binz' },
-    'life-drawing': { lat: 47.37716, lng: 8.53006, address: 'Zeughaushof, Kasernenareal' },
+    'life-drawing': { lat: 47.37643, lng: 8.53239, address: 'Kasernenareal, by the big lawn' },
     'jam-session': { lat: 47.39329, lng: 8.52901, address: 'Röschibachplatz, Wipkingen' },
     'pub-quiz': { lat: 47.37116, lng: 8.52815, address: 'Hallwylplatz' },
     yoga: { lat: 47.39814, lng: 8.54345, address: 'Meadow by the pond, Irchelpark' },
     kayak: { lat: 47.3612, lng: 8.5368, address: 'Lake shore by Hafen Enge, Mythenquai' },
     'street-food': { lat: 47.37607, lng: 8.52694, address: 'Helvetiaplatz' },
-    cinema: { lat: 47.38512, lng: 8.52666, address: 'Röntgenplatz' },
+    cinema: { lat: 47.3657, lng: 8.54634, address: 'Sechseläutenplatz' },
   },
   berlin: {
     'house-party': { lat: 52.52963, lng: 13.38905, address: 'Roof terrace on Tieckstraße' },
