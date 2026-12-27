@@ -94,6 +94,8 @@ html {
   -webkit-text-size-adjust: 100%;
   /* The darkest blue of the galaxy, for the moment before it is drawn and for the edges a phone shows when a page is pulled. */
   background: #050a28;
+  /* Scroll bars belong to the galaxy too; a light surface that scrolls gets the browser's own back (see "Light surfaces"). */
+  scrollbar-color: rgba(155, 215, 255, 0.42) #070c2e;
 }
 
 body {
@@ -340,6 +342,7 @@ small {
   --active-text: #b0330f;
   --ok-text: var(--ok);
   --danger-text: var(--danger);
+  scrollbar-color: auto;
 }
 
 /* Their own text colour, at no weight at all, so that any rule that names a colour still wins. */

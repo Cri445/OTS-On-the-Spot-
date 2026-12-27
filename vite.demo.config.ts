@@ -75,12 +75,47 @@ const linkPreview = (): Plugin => ({
   },
 });
 
+/** Every file under a folder, as addresses relative to it. */
+function filesIn(folder: string, inside = ''): string[] {
+  return readdirSync(join(folder, inside), { withFileTypes: true })
+    .sort((a, b) => (a.name < b.name ? -1 : 1))
+    .flatMap((entry) => (entry.isDirectory() ? filesIn(folder, `${inside}${entry.name}/`) : [`${inside}${entry.name}`]));
+}
+
+/**
+ * Adds sw.js to the built folder: the service worker that keeps a copy of the
+ * demo in the visitor's browser, so that it opens without a connection and can
+ * sit on a phone's home screen (demo/sw.js says how). The worker has to know
+ * every file of this build by name, which only the build can tell it.
+ *
+ * Only the demo that keeps its screen in the address gets one. The build for
+ * sandboxed frames and the one-file copy made from either cannot use it.
+ */
+const offlineCopy = (): Plugin => ({
+  name: 'ots-offline-copy',
+  apply: 'build',
+  generateBundle(_options, bundle) {
+    if (router !== 'hash') return;
+    const built = Object.keys(bundle).filter((file) => file !== 'index.html');
+    const files = ['./', './index.html', ...[...built, ...filesIn(at('public'))].sort().map((file) => `./${file}`)];
+    // Built files carry a fingerprint of their content in their name; the page and the public files are fingerprinted here.
+    const hash = createHash('sha256').update(files.join('\n')).update(readFileSync(at('demo/index.html')));
+    for (const file of filesIn(at('public'))) hash.update(readFileSync(at(`public/${file}`)));
+    const version = hash.digest('hex').slice(0, 12);
+    this.emitFile({
+      type: 'asset',
+      fileName: 'sw.js',
+      source: `const VERSION = ${JSON.stringify(version)};\nconst FILES = ${JSON.stringify(files)};\n${readFileSync(at('demo/sw.js'), 'utf8')}`,
+    });
+  },
+});
+
 export default defineConfig({
   root: at('demo'),
   // Relative asset addresses, so the built folder works under any path.
   base: './',
   publicDir: at('public'),
-  plugins: [react(), linkPreview()],
+  plugins: [react(), linkPreview(), offlineCopy()],
   define: {
     'import.meta.env.VITE_STATIC_DEMO': JSON.stringify('1'),
     'import.meta.env.VITE_DEMO_ROUTER': JSON.stringify(router),

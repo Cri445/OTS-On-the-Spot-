@@ -53,8 +53,8 @@ html = html.replace(/<script type="module"[^>]*src="\.\/([^"]+)"[^>]*><\/script>
 
 html = html.replace(/href="\.\/favicon\.svg"/, () => `href="${dataUrl('favicon.svg')}"`);
 
-// A single file has no home-screen icon or install manifest to point at.
-html = html.replace(/\s*<link rel="(apple-touch-icon|manifest)"[^>]*>/g, '');
+// A single file has no home-screen icon or install manifest to point at, so it does not claim to be installable either.
+html = html.replace(/\s*<link rel="(apple-touch-icon|manifest)"[^>]*>/g, '').replace(/\s*<meta name="(apple-)?mobile-web-app-[a-z-]+"[^>]*>/g, '');
 
 if (option === '--embed') {
   const about =
