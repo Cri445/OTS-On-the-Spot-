@@ -31,6 +31,17 @@ const { chromium } = require('playwright');
 const { pinsOnMap } = require('./map-pins.cjs');
 const { FACES_FROM, GLOBE_STEP, WHOLE_EARTH_SHARE, WHOLE_WORLD, flatAtRest, flatFromFor, flatNow, globeAtRest, globeNow, globeZoomFor, groundAgrees, kmBetween, middleOf, placeOnFlat, placeSeenAt, radiusAtZoom, seenAt, seenOnFlat } = require('./globe-check.cjs');
 
+/**
+ * OTS's own table of what is asked in each money where a dollar is asked elsewhere, as the app has it (shared/money.ts):
+ * for telling which side of a price limit an activity priced in other money falls on.
+ */
+const { comparableAmount } = (() => {
+  const source = require('esbuild').transformSync(fs.readFileSync(path.join(__dirname, '..', 'shared', 'money.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code;
+  const module = { exports: {} };
+  new Function('module', 'exports', source)(module, module.exports);
+  return module.exports;
+})();
+
 const [baseUrl, serverUrl] = process.argv.slice(2);
 if (!baseUrl) {
   console.error('Usage: node scripts/ui-check.cjs <staticDemoUrl> [realServerUrl]');
@@ -1726,6 +1737,93 @@ async function demoVisit(browser, size) {
       await context.setGeolocation(NOWHERE);
       // Loaded anew, the map has no filter and no memory of Kanazawa.
       await afresh();
+    }
+  });
+
+  await step('money: on the globe the price filter is in the app\'s own money and says so, and a price in other money falls on the right side of it by the table', page, async () => {
+    const filters = page.getByRole('dialog', { name: 'Filters' });
+    const said = filters.locator('#price-in');
+    const picker = page.locator('.citypick select');
+    const BY_TABLE = "Prices in other money are compared by OTS's own table, not by the day's exchange rate.";
+    const spaced = async (locator) => (await locator.innerText()).replace(/\s+/g, ' ').trim();
+    const openFilters = async () => {
+      await page.getByRole('button', { name: /^Filters/ }).click();
+      await filters.waitFor();
+    };
+    const closeFilters = async () => {
+      await filters.getByRole('button', { name: /^Show / }).click();
+      await filters.waitFor({ state: 'detached' });
+    };
+    /** What the sheet says the limit is, and which money it says that is. */
+    const limitSaid = async () => {
+      await openFilters();
+      const answer = [await spaced(filters.getByRole('button', { name: /^Up to/ })), await spaced(said)];
+      check((await filters.getByLabel('Highest price').getAttribute('aria-describedby')) === 'price-in', 'the slider of the highest price should be described by the line that says which money it is in');
+      await fitsScreen(page, 'the filter sheet with a price limit');
+      await closeFilters();
+      return answer;
+    };
+    /** The globe at rest with the list of the world for this many activities beside it, and the activities it marks. */
+    const worldOf = async (count) => {
+      await page.waitForFunction(({ source, want }) => Number(new RegExp(source).exec(document.querySelector('.listhead h1')?.textContent ?? '')?.[1]) === want, { source: WORLD_HEADING.source, want: count }, { timeout: 15_000 }).catch(() => {});
+      const view = await globeAtRest(page);
+      return { heading: await page.locator('.listhead h1').textContent(), ids: view.marks.flatMap((mark) => mark.ids).sort((a, b) => a - b) };
+    };
+    try {
+      // Over Zürich the limit is an amount of francs, and the sheet says why.
+      await v.openMap();
+      await showMap();
+      await v.jumpTo('zurich');
+      await openFilters();
+      await filters.getByRole('button', { name: /^Up to/ }).click();
+      await filters.getByRole('button', { name: /^Up to CHF\s20$/ }).waitFor();
+      check((await spaced(said)) === `In Swiss francs, the money of the place the map is looking at. ${BY_TABLE}`, `over Zürich the sheet says of its price limit: "${await spaced(said)}"`);
+      await closeFilters();
+      await v.landed();
+
+      // The globe looks at no one place. Whatever the flat map showed last, the limit is in the app's own money there.
+      const world = (await page.evaluate(() => window.otsDemo.ask('/activities'))).activities;
+      const within = (usdCents) => world.filter((a) => a.priceCents <= Math.floor(comparableAmount(usdCents, 'USD', a.currency) + 1e-6));
+      const idsOf = (activities) => activities.map((a) => a.id).sort((a, b) => a - b);
+      const monies = (activities) => new Set(activities.filter((a) => a.priceCents > 0).map((a) => a.currency)).size;
+      await picker.selectOption(WHOLE_WORLD);
+      let shown = await worldOf(within(2000).length);
+      check(JSON.stringify(await limitSaid()) === JSON.stringify(['Up to $20', `In US dollars while the map shows the whole world. ${BY_TABLE}`]), `on the globe, come from Zürich, the sheet says ${JSON.stringify(await limitSaid())}`);
+      check(JSON.stringify(shown.ids) === JSON.stringify(idsOf(within(2000))), `with "Up to $20" the globe should mark the ${within(2000).length} of the world's ${world.length} activities that cost up to 20 dollars by the table; it marks ${shown.ids.length} ("${shown.heading}")`);
+
+      // Turned to the other side of the world it is the same limit in the same money.
+      await page.locator('.explore__map .globe').focus();
+      for (let turns = 0; turns < 8; turns++) await page.keyboard.press('Shift+ArrowRight');
+      await globeAtRest(page);
+      check((await limitSaid())[0] === 'Up to $20', `turning the globe changed the limit to "${(await limitSaid())[0]}"`);
+
+      // Ten dollars: what is dearer by the table goes, in whatever money it is priced, and what is not stays.
+      await openFilters();
+      await filters.getByLabel('Highest price').focus();
+      for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowLeft');
+      await filters.getByRole('button', { name: 'Up to $10', exact: true }).waitFor();
+      await closeFilters();
+      const cheap = within(1000);
+      const dear = world.filter((a) => !cheap.includes(a));
+      shown = await worldOf(cheap.length);
+      check(monies(cheap) >= 3 && monies(dear) >= 3, `the world should have prices on both sides of ten dollars in several monies: ${monies(cheap)} up to it, ${monies(dear)} above`);
+      check(JSON.stringify(shown.ids) === JSON.stringify(idsOf(cheap)), `with "Up to $10" the globe should mark the ${cheap.length} of the world's ${world.length} activities that cost up to 10 dollars by the table; it marks ${shown.ids.length} ("${shown.heading}")`);
+      const wrongSide = dear.filter((a) => shown.ids.includes(a.id));
+      check(wrongSide.length === 0, `"Up to $10" let through ${wrongSide.slice(0, 5).map((a) => `${a.priceCents} ${a.currency}`).join(', ')}`);
+
+      // Down on the flat map again it is the money of the place once more.
+      await picker.selectOption('zurich');
+      await flatAtRest(page);
+      await v.landed();
+      await openFilters();
+      await filters.getByRole('button', { name: /^Up to CHF\s10$/ }).waitFor();
+      check((await spaced(said)) === `In Swiss francs, the money of the place the map is looking at. ${BY_TABLE}`, `back over Zürich the sheet says of its price limit: "${await spaced(said)}"`);
+      await closeFilters();
+    } finally {
+      // Loaded anew, the map has no filter and is no globe: no other check gets this one's.
+      await page.reload();
+      await page.locator('.topbar__me').waitFor();
+      await v.openMap();
     }
   });
 

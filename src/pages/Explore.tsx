@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CloudOff, Globe, List, LocateFixed, Map as MapIcon, MapPin, Minus, Plus, Search, SearchX, SlidersHorizontal, X } from 'lucide-react';
 import { Link, useNavigate } from 'react-router';
 import { CATEGORIES, TAGS, VIBES, type CategoryId, type TagId, type VibeId } from '../../shared/catalog';
-import { fromUsd } from '../../shared/money';
+import { currencyName, fromUsd } from '../../shared/money';
 import type { ActivitySummary } from '../../shared/types';
 import { api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
@@ -180,7 +180,10 @@ export function Explore() {
   }, []);
 
   // The price filter is in the money of the place the map is looking at. Asked only while a limit is set or being chosen.
-  const viewCurrency = useViewCurrency(filters.price === 'max' || sheetOpen ? bounds : null, config.currency);
+  // The globe looks at the whole world, which has no money of its own: there the limit is in the app's own currency,
+  // wherever the flat map was before and however the globe is turned.
+  const placeCurrency = useViewCurrency(!onGlobe && (filters.price === 'max' || sheetOpen) ? bounds : null, config.currency);
+  const viewCurrency = onGlobe ? config.currency : placeCurrency;
   const query = toQuery(filters, viewCurrency);
   const request = useRef(0);
   const load = useCallback(async () => {
@@ -551,7 +554,7 @@ export function Explore() {
         )}
       </button>
 
-      {sheetOpen && <FilterSheet filters={filters} setFilters={setFilters} currency={viewCurrency} count={listed} maxGroup={config.maxGroupSize} onClose={() => setSheetOpen(false)} />}
+      {sheetOpen && <FilterSheet filters={filters} setFilters={setFilters} currency={viewCurrency} wholeWorld={onGlobe} count={listed} maxGroup={config.maxGroupSize} onClose={() => setSheetOpen(false)} />}
     </div>
   );
 }
@@ -573,6 +576,7 @@ function FilterSheet({
   filters,
   setFilters,
   currency,
+  wholeWorld,
   count,
   maxGroup,
   onClose,
@@ -581,6 +585,8 @@ function FilterSheet({
   setFilters: (patch: Partial<Filters>) => void;
   /** The money of the place the map is looking at: what "Up to" is an amount of. */
   currency: string;
+  /** The map is the globe: the limit is in the app's own money, and the sheet says so. */
+  wholeWorld: boolean;
   count: number;
   maxGroup: number;
   onClose: () => void;
@@ -621,7 +627,14 @@ function FilterSheet({
             </button>
           ))}
         </div>
-        {filters.price === 'max' && <input className="range" type="range" min={1} max={100} value={filters.maxPrice} aria-label="Highest price" onChange={(e) => setFilters({ maxPrice: Number(e.target.value) })} />}
+        {filters.price === 'max' && <input className="range" type="range" min={1} max={100} value={filters.maxPrice} aria-label="Highest price" aria-describedby="price-in" onChange={(e) => setFilters({ maxPrice: Number(e.target.value) })} />}
+        {filters.price === 'max' && (
+          // Which money the limit is an amount of, and how a price in other money is held against it.
+          <p id="price-in">
+            {wholeWorld ? `In ${currencyName(currency, 'en')} while the map shows the whole world.` : `In ${currencyName(currency, 'en')}, the money of the place the map is looking at.`} Prices in other money are compared by OTS's own table, not by the day's
+            exchange rate.
+          </p>
+        )}
       </div>
 
       <div className="filtergroup filtergroup--row">
