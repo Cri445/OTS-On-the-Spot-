@@ -296,7 +296,7 @@ const guestIsVerified = (i: number): boolean => i % 3 !== 2;
 const sampleEmail = (name: string): string => `${name.toLowerCase()}@demo.ots.app`;
 
 /** Make sure one sample person exists, with a picture. `nth` is their place in their list. Returns their id. */
-function ensureSampleUser(ctx: Ctx, who: { name: string; bio: string; verified: boolean; avatarSeed: number }, nth: number): number {
+export function ensureSampleUser(ctx: Ctx, who: { name: string; bio: string; verified: boolean; avatarSeed: number }, nth: number): number {
   const existing = ctx.db.get<{ id: number; bio: string; avatar_image: string | null }>('SELECT id, bio, avatar_image FROM users WHERE email = ?', sampleEmail(who.name));
   if (existing) {
     // Sample people created by an earlier version had neither a picture nor a bio.
@@ -321,12 +321,12 @@ function sampleHosts(ctx: Ctx): Record<HostName, number> {
   return Object.fromEntries(ids) as Record<HostName, number>;
 }
 
-interface SampleGuest {
+export interface SampleGuest {
   id: number;
   verified: boolean;
 }
 
-function sampleGuests(ctx: Ctx): SampleGuest[] {
+export function sampleGuests(ctx: Ctx): SampleGuest[] {
   return GUEST_NAMES.map((name, i) => ({
     id: ensureSampleUser(ctx, { name, bio: '', verified: guestIsVerified(i), avatarSeed: 100 + i }, i),
     verified: guestIsVerified(i),
@@ -808,11 +808,12 @@ export function seedAround(ctx: Ctx, lat: number, lng: number, tzOffsetMinutes: 
 
 /**
  * How many sample activities may be on the map at once. The four cities start
- * with 84 between them, which leaves room for a good dozen more places.
- * Without a ceiling the button below would let any visitor of a demo server
- * fill its database, twenty-one activities and their guests at a time.
+ * with 84 between them and the rest of the world with up to 200 more
+ * (demo-world.ts), which leaves room for five more places. Without a ceiling
+ * the button below would let any visitor of a demo server fill its database,
+ * twenty-one activities and their guests at a time.
  */
-const MAX_UPCOMING_SAMPLES = 400;
+export const MAX_UPCOMING_SAMPLES = 400;
 
 /** "Drop demo activities here" on the map. */
 export function populateAround(ctx: Ctx, lat: number, lng: number, tzOffsetMinutes: number): number {

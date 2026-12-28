@@ -10,6 +10,7 @@ import { ActivityCard } from '../components/ActivityCard';
 import { ExploreMap, type Bounds, type Covered, type ExploreMapHandle, type MapView } from '../components/maps';
 import { CategoryGlyph, VibeGlyph } from '../components/glyphs';
 import { Empty, Modal, Spinner, cx } from '../components/ui';
+import { elsewhereLine, nearestPlace } from '../lib/elsewhere';
 import { distanceKm, plural, type LatLng } from '../lib/format';
 import { sandboxed } from '../lib/app-url';
 import { onFlyTo, takeFlyTo, type Place } from '../lib/map-jump';
@@ -195,6 +196,11 @@ export function Explore() {
   }, [activities, bounds]);
   // The map has moved and the answer for the new view is still on its way.
   const moved = bounds !== shownFor;
+  // With nothing in view: the nearest place where something is on, for "Take me there".
+  const nearest = useMemo(
+    () => (bounds && elsewhere.length ? nearestPlace({ lat: (bounds.south + bounds.north) / 2, lng: (bounds.west + bounds.east) / 2 }, elsewhere) : null),
+    [bounds, elsewhere],
+  );
 
   const selected = activities?.find((a) => a.id === selectedId) ?? null;
   const filtered = query !== '';
@@ -282,8 +288,8 @@ export function Explore() {
   } else if (inView.length === 0) {
     listBody = (
       <Empty icon={MapIcon} title="Nothing in this part of the map">
-        <p>{plural(elsewhere.length, 'activity', 'activities')} elsewhere.</p>
-        <button className="btn btn--primary" onClick={() => map.current?.fit(elsewhere)}>
+        <p>{nearest && elsewhereLine(elsewhere.length, nearest.km)}</p>
+        <button className="btn btn--primary" onClick={() => nearest && map.current?.fit(nearest.activities)}>
           Take me there
         </button>
         {sampleButton}

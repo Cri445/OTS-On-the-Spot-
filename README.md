@@ -95,11 +95,14 @@ In demo mode a **Demo guide** button sits in the top bar. It offers:
 - **Five people to become**, each with one tap: *Demo* (a verified adult who can also see the platform's revenue), *Maya* (a host with guests on her door list), *Sam* (a verified friend), *Lia* (not ID-verified, so ID-only doors stay shut) and *Tim* (verified and 16, so he is let into 16+ activities and turned away from anything older).
 - **Things to try**, each one tap away: join an activity, party up with sample friends, see an age limit at work, run a host's door, host your own, and follow the money from a ticket to the host's wallet and the platform's books.
 - **Four cities** with sample activities — New York, Zürich, Berlin and London — and a "Jump to a city" control on the map. In each of them every sample sits at a real place that fits it: the picnic on a park lawn, the tennis on public courts, the kayaks on the water.
+- **The rest of the world** has something on too: zoom out and there are 150 to 200 made-up activities in cities on every continent, one to three to a city, a different set for every new demo.
 - In the browser-only demo: **skip a day ahead** (activities end and earnings become payable) and **start over**.
 
 Every sample activity comes with photographs of its venue and every sample member with a profile picture, so the demo shows what the app looks like with real content in it. The profile pictures are drawn by the app rather than taken from photographs, so that no real person's face stands in for a made-up member.
 
 The places are real, the events are not, so no real business appears to host one. Outdoor samples are at public places: parks, public courts and pitches, riverside paths, market squares. What happens indoors is only ever placed at a street corner, a street or a square, with no venue named and no house number, and the homes and the courtyard party keep their exact spot hidden until you have joined. The list is in [`server/demo-places.ts`](server/demo-places.ts); its coordinates come from [OpenStreetMap](https://www.openstreetmap.org/copyright). "Drop sample activities here" works anywhere else on Earth too: there the samples are scattered around the middle of the map under the address "Sample meeting point near you", because nothing is known about the neighbourhood.
+
+The same goes for the activities in the rest of the world, which [`server/demo-world.ts`](server/demo-world.ts) makes up afresh for every new demo. All that is known of their cities is where the centre is, so each is a pin within a kilometre of it whose exact spot is hidden until you have joined, under the address "Sample meeting point near the centre of" the city. None of them names a venue, a business or a brand, none is about alcohol, each starts at an hour that suits it by the sun where it is, and picnics and the like keep away from places where it is winter. A photograph is used only where it shows the activity and not a place; otherwise the app shows a drawing of its own, or the cover it draws for any activity without a photo. The cities are in [`server/demo-world-cities.ts`](server/demo-world-cities.ts): two hundred of them, picked from the populated places of [Natural Earth](https://www.naturalearthdata.com/) (public domain) by `scripts/build-world-cities.cjs`, large cities first but spread out, and none within 60 km of the four demo cities. Cities in countries at war or closed to visitors were left out by hand; that list is in the script.
 
 ## How the money works
 
@@ -150,7 +153,7 @@ npm install
 npm run dev
 ```
 
-Open <http://localhost:5173>. The map starts with sample activities in four cities; press **Demo guide**, or use **Log in as Demo** on the log-in page (`demo@ots.app` / `demo1234`).
+Open <http://localhost:5173>. The map starts with sample activities in four cities, and more all over the world; press **Demo guide**, or use **Log in as Demo** on the log-in page (`demo@ots.app` / `demo1234`).
 
 | Command | What it does |
 | --- | --- |
@@ -214,6 +217,7 @@ server/    Express API + SQLite (Node's built-in driver)
   db.ts           schema and migrations — older databases upgrade themselves on start
   demo.ts         demo mode: sample activities in four cities, personas, helpers
   demo-places.ts  the real place of every sample activity in each of the four cities
+  demo-world.ts   made-up sample activities in cities all over the world (demo-world-cities.ts is the table of cities)
   art/            demo mode's pictures: venue photographs (photos/), drawn scenes for the rest, drawn profile pictures
   test/           API tests
 src/       React web app (Vite)
@@ -224,6 +228,7 @@ demo/      The browser-only demo: runs server/ inside the page on an in-browser 
 scripts/   demo-smoke.cjs (drives the demo in a real browser), smoke.cjs (serves the built demo and runs the browser checks),
            serve-static.cjs, screenshots.cjs, single-file.cjs, build-offline-map.py (rebuilds the data of the offline map),
            build-facets.cjs (draws the faint pyramids that lie over the brand's fades),
-           build-countries.cjs (thins the outlines of the countries for the currency look-up)
+           build-countries.cjs (thins the outlines of the countries for the currency look-up),
+           build-world-cities.cjs (picks the cities for the sample activities all over the world)
 docs/      README pictures
 ```

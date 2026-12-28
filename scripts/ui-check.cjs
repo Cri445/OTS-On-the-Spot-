@@ -999,9 +999,19 @@ async function demoVisit(browser, size) {
     const elsewhere = Number(/(\d+) activit/.exec(await empty.textContent())?.[1]);
     check(elsewhere >= 20, `far from everything the list should count what is elsewhere, it says ${elsewhere}`);
     check(near >= 5 && near < elsewhere, `the map opened with ${near} pins while there are ${elsewhere} activities in the world: it should load the ones around it only`);
+    // With activities all over the world, "elsewhere" is a long way off in every direction: the list says how far the nearest are.
+    const line = (await empty.locator('p').first().textContent()).trim();
+    check(/^\d+ activities elsewhere, the nearest [\d,]+ km from here\.$/.test(line), `the list should say how far the nearest activities are, it says "${line}"`);
+    check(Number(/nearest ([\d,]+) km/.exec(line)?.[1].replace(/,/g, '')) >= 1000, `the middle of the South Pacific is a long way from everything, the list says "${line}"`);
     if (v.phone) await page.locator('.viewtoggle').click();
     await empty.getByRole('button', { name: 'Take me there' }).click();
     await page.locator('.explore__list .acard').first().waitFor({ state: 'attached' });
+    // "There" is the nearest place with something on, from close up: not a map of the whole world with everything on it.
+    await v.mapAtRest();
+    const cards = await page.locator('.explore__list .acard').count();
+    const seen = await pinsOnMap(page);
+    check(seen.zoom >= 10, `"Take me there" should end close to the nearest activities, it ended on zoom ${seen.zoom} with ${seen.pins.length} pins`);
+    check(cards >= 1 && cards <= 21 && cards < elsewhere, `"Take me there" should show the activities of one place, the list has ${cards} of ${elsewhere}`);
   });
 
   await step('filters: the sheet promises the number of activities the list then shows', page, async () => {
