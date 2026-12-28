@@ -11,12 +11,13 @@
  * strips with more or fewer columns, for wide things and narrow ones, and writes them out:
  *
  *   src/halftone.css         the strips as pictures for CSS backgrounds
- *   src/lib/brand-art.ts     one strip as shapes, and the colours of the dial, for the logo drawn in the app
+ *   src/lib/brand-art.ts     one strip as shapes, and the dial, for the logo drawn in the app
  *
  * THE DIAL is the O of the logo read as a gauge: its colours run round the ring from the lightest blue at the lower
  * left, over the top, to a deep blue at the lower right, each fading into the next. A picture file cannot say "fade
- * round a circle", so the ring is drawn as many thin wedges, each a step further along. This script draws the dial
- * and the field into the two pictures that are files of their own, between the marked lines in each:
+ * round a circle", so the dial is a fan of slices, each a step further along the colours, and the ring is painted
+ * with that fan. This script is the one place that knows the dial: it hands it to the app, and draws it and the
+ * field into the two pictures that are files of their own, between the marked lines in each:
  *
  *   public/favicon.svg       the icon in the browser tab
  *   docs/ots-logo.svg        the banner at the top of the README
@@ -141,68 +142,97 @@ fs.writeFileSync(path.join(root, 'src/halftone.css'), css);
 
 // ---- The dial ------------------------------------------------------------------------------------------------------
 
-// The ring of the O in its own box of 100 units, as Logo.tsx draws it: open at the bottom.
+// The ring of the O in its own box of 100 units. A slice of 40 degrees is missing at the bottom.
 const RING = { outer: 50, inner: 28, from: 110, to: 430 };
+// For the opening the ring is cut into five uneven pieces at these angles.
+const CUTS = [RING.from, 172, 238, 297, 365, RING.to];
 
-// The colours round the dial, from its start at the lower left to its end at the lower right.
-const DIAL = {
-  /** On the dark bar and tiles: nearly white, through baby blue, into a blue that still stands out from the dark. */
-  sky: ['#f4fbff', '#cdebff', '#9fd8ff', '#62b1fb', '#2f74e6'],
-  /** On the opening's own blue and on the banner, where the whole dial has to stay light. */
-  ice: ['#ffffff', '#f0f9ff', '#d5edff', '#aedcff', '#7fc3ff'],
-};
-// The field on the dial: a strip as wide as the ring, in the blue the dial ends in.
+// The colours round the dial, from its start at the lower left to its end at the lower right: white, through baby
+// blue, into a strong blue. The end is as deep as it can be and still stand out from the top bar, which is at its
+// brightest just where the logo sits (measured there, the last stretch of the dial is 3.2 times as bright as the bar;
+// under 3 it starts to sink into it). The same dial is worn everywhere: on the bar, the tiles, the icons, the opening
+// and the banner.
+const DIAL = ['#ffffff', '#bdeaff', '#7fcdff', '#5aabff', '#5098ff'];
+// The field on the dial: a strip as wide as the ring, in a deeper blue than the dial ends in.
 const ON_DIAL = { columns: 8, fill: '#1c4fc0', opacity: 0.3 };
 
 const rad = (deg) => (deg * Math.PI) / 180;
 const at = (cx, cy, r, deg) => `${(cx + r * Math.cos(rad(deg))).toFixed(2)} ${(cy + r * Math.sin(rad(deg))).toFixed(2)}`;
-/** A piece of a ring between two angles (degrees, clockwise, 0 = 3 o'clock). */
-function ringPiece(cx, cy, outer, inner, from, to) {
+/** A piece of the ring between two angles (degrees, clockwise, 0 = 3 o'clock). */
+function ringPiece(from, to) {
+  const { outer, inner } = RING;
   const large = to - from > 180 ? 1 : 0;
-  return `M${at(cx, cy, outer, from)}A${outer} ${outer} 0 ${large} 1 ${at(cx, cy, outer, to)}L${at(cx, cy, inner, to)}A${inner} ${inner} 0 ${large} 0 ${at(cx, cy, inner, from)}Z`;
+  return `M${at(50, 50, outer, from)}A${outer} ${outer} 0 ${large} 1 ${at(50, 50, outer, to)}L${at(50, 50, inner, to)}A${inner} ${inner} 0 ${large} 0 ${at(50, 50, inner, from)}Z`;
 }
+const WHOLE = ringPiece(RING.from, RING.to);
+// Each piece runs half a degree under the next, so that no hairline shows where they have met.
+const PIECES = CUTS.slice(0, -1).map((from, i) => ringPiece(from, CUTS[i + 1] + (i < CUTS.length - 2 ? 0.5 : 0)));
 
 const channels = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 /** The colour a share of the way round the dial (0 to 1). */
-function colourAt(stops, share) {
-  const place = Math.min(Math.max(share, 0), 1) * (stops.length - 1);
-  const i = Math.min(Math.floor(place), stops.length - 2);
-  const [a, b] = [channels(stops[i]), channels(stops[i + 1])];
+function colourAt(share) {
+  const place = Math.min(Math.max(share, 0), 1) * (DIAL.length - 1);
+  const i = Math.min(Math.floor(place), DIAL.length - 2);
+  const [a, b] = [channels(DIAL[i]), channels(DIAL[i + 1])];
   return `#${a.map((v, k) => Math.round(v + (b[k] - v) * (place - i)).toString(16).padStart(2, '0')).join('')}`;
 }
 
-/**
- * The dial between two angles as thin wedges, each a step further along the colours. Each wedge runs a little under
- * the next, so that no hairline shows between them.
+/*
+ * The fan. Thin wedges laid side by side let the background through wherever two of them meet: each has a soft edge,
+ * and two soft edges do not add up to a whole one. On a small logo that was every pixel of the ring. So the ring is
+ * drawn in one piece, with one outline, and the dial is the paint it is filled with: a tile a little larger than the
+ * O's box, in which every slice runs on under the slices that follow it. Where two slices meet there is always the
+ * earlier one underneath, never the background.
  */
-function wedges(stops, from = RING.from, to = RING.to, step = 5, cx = 50, cy = 50, outer = RING.outer, inner = RING.inner) {
-  const all = [];
-  for (let a = from; a < to - 0.01; a += step) {
-    const b = Math.min(a + step, to);
-    const share = ((a + b) / 2 - RING.from) / (RING.to - RING.from);
-    all.push(`<path fill="${colourAt(stops, share)}" d="${ringPiece(cx, cy, outer, inner, a, Math.min(b + 0.6, to))}"/>`);
-  }
-  return all.join('');
-}
+const STEP = 5; // degrees from one slice to the next
+const REACH = 30; // how far each runs on: more than a pixel at the smallest size, and less than the gap at the bottom is wide
+const EDGE = 10; // how far the tile reaches beyond the O's box, so that the ring's soft outline finds paint under it too
+const MIDDLE = 50 + EDGE; // of the tile, where the slices meet
+const SLICE = `M${MIDDLE} ${MIDDLE}h70L${at(MIDDLE, MIDDLE, 70, REACH)}Z`;
+// The first slices lie in the gap in front of the ring's start, the last one runs on into the gap behind its end.
+const LEAD = 3;
+const START = RING.from - LEAD * STEP;
+const SLICES = Math.round((RING.to - START) / STEP);
+
+/** The colours of the slices, in the order they are laid down. */
+const FAN = Array.from({ length: SLICES }, (_, i) => colourAt(((i - LEAD + 0.5) * STEP) / (RING.to - RING.from)));
+/** What the ring is filled with should its paint ever not be found: the colour halfway round. */
+const PLAIN = colourAt(0.5);
 
 const dialStrip = strip(ON_DIAL.columns, { rows: 2 });
 // In the logo's box the strip is 100 units wide, as the ring is.
-const DIAL_SCALE = 100 / dialStrip.width;
+const DIAL_SCALE = Number((100 / dialStrip.width).toFixed(5));
 
 fs.writeFileSync(
   path.join(root, 'src/lib/brand-art.ts'),
   `// ${note}\n\n` +
-    '/** The colours round the dial of the O, from its start at the lower left to its end at the lower right. */\n' +
-    `export const DIAL = ${JSON.stringify(DIAL)} as const;\n\n` +
+    '/**\n' +
+    ' * The dial of the O in its box of 100 units: the ring whole and in the five pieces of the opening, and the fan of\n' +
+    ' * slices it is painted with. The fan is a tile that reaches `edge` units beyond the box on every side; slice number\n' +
+    ' * i is `slice` turned by `start + i * step` degrees about the middle of the tile, in the i-th colour. `plain` is\n' +
+    ' * what the ring falls back on should that paint ever not be found.\n' +
+    ' */\n' +
+    `export const DIAL = ${JSON.stringify({ ring: WHOLE, pieces: PIECES, edge: EDGE, slice: SLICE, start: START, step: STEP, colours: FAN, plain: PLAIN })} as const;\n\n` +
     '/** One strip of the field of triangles, for the O: as wide as the ring once drawn at `scale`, repeating downwards. */\n' +
-    `export const HALFTONE = ${JSON.stringify({ width: dialStrip.width, height: dialStrip.height, scale: Number(DIAL_SCALE.toFixed(5)), fill: ON_DIAL.fill, opacity: ON_DIAL.opacity, d: dialStrip.d })};\n`,
+    `export const HALFTONE = ${JSON.stringify({ width: dialStrip.width, height: dialStrip.height, scale: DIAL_SCALE, fill: ON_DIAL.fill, opacity: ON_DIAL.opacity, d: dialStrip.d })} as const;\n`,
 );
 
-/** The field as an SVG pattern that fills a box `across` units wide starting at `x`, `y`. */
-function pattern(id, s, across, fill, opacity, x = 0, y = 0) {
-  const scale = across / s.width;
-  return `<pattern id="${id}" patternUnits="userSpaceOnUse" width="${s.width}" height="${s.height}" patternTransform="translate(${x} ${y}) scale(${Number(scale.toFixed(5))})"><path fill="${fill}" fill-opacity="${opacity}" d="${s.d}"/></pattern>`;
+/** The field as an SVG pattern that fills a box `across` units wide. */
+function pattern(id, s, across, fill, opacity) {
+  return `<pattern id="${id}" patternUnits="userSpaceOnUse" width="${s.width}" height="${s.height}" patternTransform="scale(${Number((across / s.width).toFixed(5))})"><path fill="${fill}" fill-opacity="${opacity}" d="${s.d}"/></pattern>`;
 }
+
+/** The fan as an SVG pattern, for a ring in its own box of 100 units. */
+function fanPattern(id) {
+  const size = 100 + 2 * EDGE;
+  const slices = FAN.map((fill, i) => `<path fill="${fill}" d="${SLICE}" transform="rotate(${START + i * STEP} ${MIDDLE} ${MIDDLE})"/>`);
+  return `<pattern id="${id}" patternUnits="userSpaceOnUse" x="${-EDGE}" y="${-EDGE}" width="${size}" height="${size}">${slices.join('')}</pattern>`;
+}
+
+// The paints of a dial in a picture file: the fan, and the field of triangles that lies over it.
+const PAINTS = [fanPattern('dial'), pattern('dial-halftone', dialStrip, 100, ON_DIAL.fill, ON_DIAL.opacity)];
+/** A piece of the dial, or all of it, wearing both. */
+const painted = (d) => `<path fill="url(#dial) ${PLAIN}" d="${d}"/><path fill="url(#dial-halftone) none" d="${d}"/>`;
 
 /** Put lines between a pair of marker lines of a hand-drawn SVG file. */
 function drawInto(file, name, lines) {
@@ -218,20 +248,17 @@ function drawInto(file, name, lines) {
 }
 
 // The tab icon: the dial on a dark tile of 64 units, at 0.4 of its size, 12 units in from the corner.
-drawInto('public/favicon.svg', 'halftone', [pattern('tile-halftone', strip(7, { rows: 2 }), 64, INK, 0.55), pattern('mark-halftone', dialStrip, 40, ON_DIAL.fill, ON_DIAL.opacity, 12, 12)]);
-drawInto('public/favicon.svg', 'dial', [`<g transform="translate(12 12) scale(0.4)">${wedges(DIAL.sky)}</g>`]);
+drawInto('public/favicon.svg', 'halftone', [pattern('tile-halftone', strip(7, { rows: 2 }), 64, INK, 0.55), ...PAINTS]);
+drawInto('public/favicon.svg', 'dial', [`<g transform="translate(12 12) scale(0.4)">${painted(WHOLE)}</g>`]);
 
 // The README's banner, 1200 units wide: the field at full strength over the whole of it, and the dial in five pieces
-// that fly together.
-const PIECES = [RING.from, 172, 238, 297, 365, RING.to];
+// that fly together. Once they have met, the ring in one piece takes their place.
 const FLIGHTS = ['--x:-150px;--y:-70px;--r:-160deg', '--x:120px;--y:-95px;--r:200deg', '--x:210px;--y:40px;--r:-230deg', '--x:-60px;--y:120px;--r:150deg', '--x:-230px;--y:60px;--r:260deg'];
-drawInto('docs/ots-logo.svg', 'halftone', [pattern('sky-halftone', strip(26), 1200, INK, 0.82), pattern('mark-halftone', dialStrip, 100, '#3f8bf5', 0.3)]);
+drawInto('docs/ots-logo.svg', 'halftone', [pattern('sky-halftone', strip(26), 1200, INK, 0.82), ...PAINTS]);
 drawInto(
   'docs/ots-logo.svg',
   'dial',
-  PIECES.slice(0, -1)
-    .map((from, i) => `<g style="${FLIGHTS[i]};animation-delay:${(i * 0.07).toFixed(2)}s">${wedges(DIAL.ice, from, PIECES[i + 1])}</g>`)
-    .concat([`<g class="whole">${wedges(DIAL.ice)}<path fill="url(#mark-halftone)" d="${ringPiece(50, 50, RING.outer, RING.inner, RING.from, RING.to)}"/></g>`]),
+  PIECES.map((d, i) => `<g style="${FLIGHTS[i]};animation-delay:${(i * 0.07).toFixed(2)}s">${painted(d)}</g>`).concat([`<g class="whole">${painted(WHOLE)}</g>`]),
 );
 
 console.log(`Halftone written: ${css.length} bytes of CSS, strips of ${[...PAGE.map((p) => p.columns), MEDIUM, BUTTON, SMALL].join(', ')} columns.`);
