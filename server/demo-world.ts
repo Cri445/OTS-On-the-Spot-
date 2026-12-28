@@ -1,4 +1,5 @@
 import type { CategoryId, TagId, VibeId } from '../shared/catalog';
+import { zoneMoment, zoneOffsetMinutes } from '../shared/clock';
 import { currencyOfCountry, fromUsd } from '../shared/money';
 import type { ActivityInput, Security } from '../shared/types';
 import { scene, type SceneId } from './art';
@@ -427,11 +428,20 @@ export function kmApart(a: { lat: number; lng: number }, b: { lat: number; lng: 
  * its longitude alone: the sun moves 15 degrees an hour, so every 15 degrees
  * east is an hour later. That is the time the sun keeps there, rounded to the
  * hour. The clock on the wall can be an hour or two off it (summer time, a
- * country that keeps one time across many degrees), which is close enough for
- * a run to start in the morning and a party at night, and needs no table of
- * time zones.
+ * country that keeps one time across many degrees), and across the date line
+ * it is a day off. It stands in where the clock itself is not known.
  */
-export const utcOffsetAt = (lng: number): number => Math.round(lng / 15) * 60;
+export const utcOffsetAt = (lng: number): number => Math.round(lng / 15) * 60 + 0;
+
+/**
+ * How far the clock on the wall in a city is ahead of UTC at a moment, in
+ * minutes: that of its time zone, summer time included, as the runtime knows
+ * it (Intl, in Node and in the browser the demo runs in). A city without a
+ * zone, or with one the runtime has not heard of, gets the time of the sun.
+ */
+export function clockOfCity(city: { lng: number; zone?: string }, at: Date): number {
+  return zoneOffsetMinutes(city.zone, at.getTime()) ?? utcOffsetAt(city.lng);
+}
 
 /**
  * Whether it is winter in a place: far enough from the equator for winters to
@@ -444,20 +454,26 @@ export function isWinterAt(place: { lat: number }, when: Date): boolean {
   return place.lat > 0 ? month >= 11 || month <= 3 : month >= 5 && month <= 9;
 }
 
-const DAY_MS = 86_400_000;
 /** Activities start on one of this many days, counted from today in the place itself. */
 const DAYS_AHEAD = 7;
 /** Nothing starts sooner than this after it was put on the map. */
 const HEAD_START_MS = 20 * 60_000;
 
-/** When something that starts at `hour` on the `day`th day from today begins, by the clock of a place at this longitude. */
-function startAt(now: Date, lng: number, day: number, hour: number, minute: number): Date {
-  const offset = utcOffsetAt(lng) * 60_000;
-  const there = new Date(now.getTime() + offset);
-  let start = Date.UTC(there.getUTCFullYear(), there.getUTCMonth(), there.getUTCDate() + day, hour, minute) - offset;
+/**
+ * When something that starts at `hour` on the `day`th day from today begins,
+ * by the clock on the wall in the city and by its calendar. Where summer time
+ * begins or ends within the week, the hour is still the hour of that day.
+ */
+function startAt(now: Date, city: WorldCity, day: number, hour: number, minute: number): Date {
+  // What the clock in the city shows now, read as if it were UTC.
+  const there = new Date(now.getTime() + clockOfCity(city, now) * 60_000);
+  const on = (days: number): number => {
+    const wall = Date.UTC(there.getUTCFullYear(), there.getUTCMonth(), there.getUTCDate() + days, hour, minute);
+    return zoneMoment(city.zone, wall) ?? wall - utcOffsetAt(city.lng) * 60_000;
+  };
   // Today's morning run may be over by now where the city is: that one is tomorrow's.
-  if (start < now.getTime() + HEAD_START_MS) start += DAY_MS;
-  return new Date(start);
+  const start = on(day);
+  return new Date(start < now.getTime() + HEAD_START_MS ? on(day + 1) : start);
 }
 
 /**
@@ -590,7 +606,7 @@ export function generateWorld({ random, now, activities, cities = WORLD_CITIES, 
     for (const spot of spots) {
       const t = deal(fits);
       here.add(t.id);
-      const start = startAt(now, city.lng, whole(random, 0, DAYS_AHEAD - 1), pick(random, t.hours), pick(random, [0, 30]));
+      const start = startAt(now, city, whole(random, 0, DAYS_AHEAD - 1), pick(random, t.hours), pick(random, [0, 30]));
       const capacity = pick(random, t.spots);
       const fill = random() < SHARE_WITH_GUESTS ? 0.1 + 0.4 * random() : 0;
       const security: Security = t.door === 'open' ? 'open' : 'verified';
@@ -618,7 +634,8 @@ export function generateWorld({ random, now, activities, cities = WORLD_CITIES, 
           priceCents: priceFor(pick(random, t.usd), city.country),
           security,
           minAge,
-          utcOffsetMinutes: utcOffsetAt(city.lng),
+          // The clock of the city at the start. The app writes the hour on it for whoever looks from elsewhere.
+          utcOffsetMinutes: clockOfCity(city, start),
         },
         featured: random() < 1 / ONE_FEATURED_IN,
         // Never sold out before the visitor arrives.

@@ -2,7 +2,7 @@ import { Star } from 'lucide-react';
 import { Link } from 'react-router';
 import type { ActivitySummary } from '../../shared/types';
 import { useApp } from '../app-context';
-import { dayLabel, formatDistance, formatDuration, formatTime, phaseOf } from '../lib/format';
+import { formatDay, formatDistance, formatDuration, formatStart, phaseOf } from '../lib/format';
 import { CategoryGlyph } from './glyphs';
 import { ActivityTags, CategoryIcon, SpotsBar, cx } from './ui';
 
@@ -16,15 +16,15 @@ interface Props {
   onHover?: (id: number | null) => void;
 }
 
-/** "Happening now · 2 h left", "Today 9:00 PM · in 45 min", "Sat, Nov 14 · 7:00 PM" */
+/** "Happening now · 2 h left", "Today 9:00 PM · in 45 min", "Sat, Nov 14 7:00 PM", "Tomorrow 7:00 PM local time" where the place keeps another clock */
 export function whenLine(a: ActivitySummary, now: number): { live: boolean; text: string } {
   const phase = phaseOf(a, now);
   if (phase === 'live') return { live: true, text: `Happening now · ${formatDuration(Date.parse(a.endsAt) - now)} left` };
-  if (phase === 'ended') return { live: false, text: `Ended · ${dayLabel(a.startsAt, new Date(now))}` };
+  if (phase === 'ended') return { live: false, text: `Ended · ${formatDay(a, new Date(now))}` };
   if (phase === 'cancelled') return { live: false, text: 'Cancelled' };
   const until = Date.parse(a.startsAt) - now;
   const soon = until < 3 * 3_600_000 ? ` · in ${formatDuration(until)}` : '';
-  return { live: false, text: `${dayLabel(a.startsAt, new Date(now))} ${formatTime(a.startsAt)}${soon}` };
+  return { live: false, text: `${formatStart(a, new Date(now))}${soon}` };
 }
 
 export function ActivityCard({ a, now, distanceKm, place, active, onHover }: Props) {

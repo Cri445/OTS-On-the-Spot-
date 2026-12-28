@@ -3483,6 +3483,363 @@ async function demoVisit(browser, size) {
   await context.close();
 }
 
+// ---- Times: the hour of the place, read on another clock ---------------------
+
+// The clocks the visitor's browser is put on: one that never changes and is London's in winter, one in the middle of
+// Europe that two of the demo cities keep, and one on the other side of the date from Asia.
+const READERS = ['UTC', 'Europe/Zurich', 'America/Los_Angeles'];
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MINUTE_MS = 60_000;
+const DAY_MS = 86_400_000;
+const LOCAL_TIME = 'local time';
+/** Some browsers put a narrow space before "PM", and a line of a card is several pieces. What is compared are the words. */
+const words = (text) => (text ?? '').replace(/[\u202f\u00a0\s]+/g, ' ').trim();
+
+/*
+ * What a screen ought to say about a time is worked out here by hand, from the moment and from how far a clock is
+ * ahead of UTC, and not with the app's own code (src/lib/format.ts, shared/clock.ts): a check that used it would
+ * agree with any mistake in it. Only the clock of a time zone is asked of somebody else: that of the reader's of the
+ * machine the check runs on, and the clocks a country keeps of the browser the visitor has, which may know the
+ * time zones of the world from another year than this machine does.
+ */
+
+/** How far the clock of a time zone is ahead of UTC at a moment, in minutes. */
+function clockOfZone(timeZone, at) {
+  const read = {};
+  for (const part of new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }).formatToParts(at)) read[part.type] = Number(part.value);
+  return Math.round((Date.UTC(read.year, read.month - 1, read.day, read.hour % 24, read.minute) - Math.floor(at / MINUTE_MS) * MINUTE_MS) / MINUTE_MS);
+}
+
+/** The moment the clock of a time zone shows a date and an hour, given as if they were UTC. */
+function momentInZone(timeZone, wall) {
+  const guess = wall - clockOfZone(timeZone, wall) * MINUTE_MS;
+  return wall - clockOfZone(timeZone, guess) * MINUTE_MS;
+}
+
+/**
+ * Runs in the page: the clocks kept in the country of each activity at its start, in minutes ahead of UTC. One for
+ * most countries, six for the United States, none where the browser has no list of the country's time zones or
+ * the activity is out at sea.
+ */
+function clocksOfCountriesInPage(list) {
+  return list.map(({ country, startsAt }) => {
+    let zones = [];
+    try {
+      const locale = new Intl.Locale(`und-${country}`);
+      zones = (typeof locale.getTimeZones === 'function' ? locale.getTimeZones() : locale.timeZones) ?? [];
+    } catch {
+      /* no country, or none the browser knows */
+    }
+    const at = Date.parse(startsAt);
+    const clocks = zones.map((timeZone) => {
+      const read = {};
+      for (const part of new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }).formatToParts(at)) read[part.type] = Number(part.value);
+      return Math.round((Date.UTC(read.year, read.month - 1, read.day, read.hour % 24, read.minute) - Math.floor(at / 60_000) * 60_000) / 60_000);
+    });
+    return [...new Set(clocks)].sort((a, b) => a - b);
+  });
+}
+
+/** What a clock that is `ahead` minutes ahead of UTC shows at a moment: the count of its day, "Tue, Dec 29" and "7:00 PM". */
+function shownOn(ahead, at) {
+  const wall = new Date(at + ahead * MINUTE_MS);
+  const hour = wall.getUTCHours();
+  return {
+    day: Math.floor((at + ahead * MINUTE_MS) / DAY_MS),
+    date: `${WEEKDAYS[wall.getUTCDay()]}, ${MONTHS[wall.getUTCMonth()]} ${wall.getUTCDate()}`,
+    time: `${hour % 12 || 12}:${String(wall.getUTCMinutes()).padStart(2, '0')} ${hour < 12 ? 'AM' : 'PM'}`,
+  };
+}
+
+/** "Today", "Tomorrow", "Yesterday" or the date: the day of a moment on a clock, for somebody who looks at that clock now. */
+function dayCalled(aheadThen, at, aheadNow, now) {
+  const then = shownOn(aheadThen, at);
+  const days = then.day - shownOn(aheadNow, now).day;
+  return days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : days === -1 ? 'Yesterday' : then.date;
+}
+
+/**
+ * What the screens ought to say about an activity to a reader whose browser is in a time zone. `clock` is the clock
+ * of the place at the start where it is known (minutes ahead of UTC), and null where it is not. Where it shows
+ * another hour than the reader's own clock does at the start, day and hour are those of the place and are marked;
+ * otherwise they are the reader's own and nothing is added.
+ */
+function timesToRead({ startsAt, endsAt }, clock, zone, now) {
+  const [start, end] = [Date.parse(startsAt), Date.parse(endsAt)];
+  const own = clockOfZone(zone, start);
+  const there = clock !== null && clock !== undefined && clock !== own;
+  const mark = there ? ` ${LOCAL_TIME}` : '';
+  const begins = shownOn(there ? clock : own, start);
+  const ends = shownOn(there ? clock : clockOfZone(zone, end), end);
+  const ownDay = dayCalled(own, start, clockOfZone(zone, now), now);
+  const day = there ? dayCalled(clock, start, clock, now) : ownDay;
+  return {
+    there,
+    day,
+    /** The day the reader's own calendar would have called it. */
+    ownDay,
+    /** A card of a list, for a start that is more than three hours away. */
+    card: `${day} ${begins.time}${mark}`,
+    /** The activity page and a ticket. */
+    when: `${day} · ${begins.time} – ${ends.time}${mark}`,
+    /** Where a sentence names the start. */
+    full: `${begins.date}, ${begins.time}${mark}`,
+    /** Any other moment on the clock the start is written on, such as the end of free cancellation. */
+    fullAt: (iso) => {
+      const at = Date.parse(iso);
+      const shown = shownOn(there ? clock : clockOfZone(zone, at), at);
+      return `${shown.date}, ${shown.time}${mark}`;
+    },
+  };
+}
+
+/** The screens of the demo in a browser that keeps the clock of one time zone, at one size. Every window is a demo of its own, with a world of its own. */
+async function timesVisit(browser, size, zone) {
+  if (ONLY && !ONLY.startsWith('times') && !'times'.startsWith(ONLY)) return;
+  console.log(`Static demo at ${baseUrl}, ${size.name} ${size.viewport.width}x${size.viewport.height}, on the clock of ${zone}`);
+  const { context, page } = await openWindow(browser, size, `${size.name} in ${zone}`, { timezoneId: zone, locale: 'en-US' });
+  const v = visitor(page, size, baseUrl, true);
+  const picker = page.locator('.citypick select');
+  const search = page.getByLabel('Search activities');
+  /** What the server inside the page says. */
+  const ask = (path) => page.evaluate((p) => window.otsDemo.ask(p), path);
+  const pageNow = () => page.evaluate(() => Date.now());
+  /** Every activity on the map, the cities the demo is at home in, and the two kinds of sample told apart by where they are. */
+  let all = [];
+  let cities = [];
+  const nearACity = (a, km) => cities.some((city) => kmBetween(a, city) < km);
+  const ofTheWorld = () => all.filter((a) => !nearACity(a, 60));
+  const ofTheCities = () => all.filter((a) => nearACity(a, 30));
+  /** Something a visitor can simply pay for, far enough ahead that its card says the hour and not "in 40 min". */
+  const canBeBought = (a, now) => a.status === 'active' && a.priceCents > 0 && a.security === 'open' && a.minAge === null && a.spotsLeft >= 2 && Date.parse(a.startsAt) > now + 4 * 3_600_000;
+  const stillAhead = (a, now) => a.status === 'active' && Date.parse(a.startsAt) > now + 4 * 3_600_000;
+  /** The one clock of the country an activity is in at its start, as the browser knows it (see the first step). Null for a country with several, or none it knows. */
+  const oneClockOf = (a) => (a.clocks.length === 1 ? a.clocks[0] : null);
+
+  const emptySearch = async () => {
+    await v.go('/');
+    await search.fill('');
+  };
+  /** The card of an activity in the list of the whole world, found by searching for its title. Leaves the search filled in. */
+  async function cardInTheWorld(a) {
+    await emptySearch();
+    await v.openMap();
+    await search.fill(a.title);
+    const found = (await ask(`/activities?q=${encodeURIComponent(a.title)}`)).activities;
+    check(found.some((other) => other.id === a.id), `the search for "${a.title}" does not find it`);
+    await picker.selectOption(WHOLE_WORLD);
+    await page.waitForFunction((n) => new RegExp(`^${n} activit(?:y|ies) around the world$`).test(document.querySelector('.listhead h1')?.textContent ?? ''), found.length);
+    if (v.phone && (await page.locator('.explore').getAttribute('data-view')) === 'map') await page.locator('.viewtoggle').click();
+    const card = page.locator(`.explore__list a.acard[href$="/a/${a.id}"]`);
+    await card.waitFor();
+    return card;
+  }
+  /** What a card says about when: the line without the distance or the place that follows it. */
+  const whenOnCard = async (card) => words(await card.locator('.acard__when > span:not(.live-dot):not(.acard__dist)').innerText());
+  /** What the activity page says under "When", without the countdown beneath it. */
+  const whenOnPage = async () => words(await page.locator('.facts dd').first().evaluate((dd) => dd.firstChild?.textContent));
+  const whenOnTicket = async (title) => words(await page.locator('.ticket', { has: page.locator('.ticket__title', { hasText: title }) }).locator('.ticket__fact').first().innerText());
+
+  /**
+   * From the activity page to the ticket: the page, the sheet the spot is paid on, and the ticket say `told`. The
+   * sheet names the hour once more where it is that of the place (`sentence`), and says nothing about it otherwise.
+   */
+  async function pageSheetAndTicket(a, told, what) {
+    await page.locator('.joinbox').waitFor();
+    await page.getByRole('heading', { level: 1, name: a.title }).waitFor();
+    const onPage = await whenOnPage();
+    check(onPage === told.when, `${what}: the activity page should say "${told.when}", it says "${onPage}"`);
+    const detail = (await ask(`/activities/${a.id}`)).activity;
+    if (Date.parse(detail.refundableUntil) > (await pageNow()) + 5 * MINUTE_MS) {
+      const until = `Free cancellation until ${told.fullAt(detail.refundableUntil)}.`;
+      const fineprint = words((await page.locator('.joinbox .fineprint').allInnerTexts()).join(' '));
+      check(fineprint.includes(until), `${what}: the activity page should say "${until}", it says "${fineprint}"`);
+    }
+    await fitsScreen(page, `${what}: the activity page`);
+    await page.getByRole('button', { name: /^Join · / }).click();
+    const sheet = page.getByRole('dialog', { name: 'Get your spot' });
+    await sheet.getByRole('button', { name: /^Pay / }).waitFor();
+    const note = sheet.locator('.sheet-note .clocknote');
+    if (told.there) {
+      const sentence = `It starts ${told.full}. That is the time at the place, not on your own clock.`;
+      const said = words((await note.allInnerTexts()).join(' '));
+      check(said === sentence, `${what}: the payment sheet should say "${sentence}", it says "${said}"`);
+      await insideScreen(page, note, `${what}: what the payment sheet says about the hour`);
+    } else {
+      check((await note.count()) === 0 && !(await sheet.innerText()).includes(LOCAL_TIME), `${what}: the payment sheet should say nothing about clocks, it says "${words(await sheet.innerText())}"`);
+    }
+    await sheet.getByRole('button', { name: /^Pay / }).click();
+    await page.locator('.ticketcode').waitFor();
+    await v.go('/tickets');
+    await page.locator('.ticket__title', { hasText: a.title }).first().waitFor();
+    const onTicket = await whenOnTicket(a.title);
+    check(onTicket === told.when, `${what}: the ticket should say "${told.when}", it says "${onTicket}"`);
+    await fitsScreen(page, `${what}: the tickets`);
+  }
+
+  await step(`times: a demo opens in a browser on the clock of ${zone}`, page, async () => {
+    await page.goto(`${baseUrl}?nointro`);
+    await pins(page).first().waitFor({ state: 'attached', timeout: 30_000 });
+    await page.locator('.topbar__me').waitFor();
+    const keeps = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+    check(keeps === zone, `the browser should keep the clock of ${zone}, it keeps that of ${keeps}`);
+    cities = (await ask('/config')).demoCities;
+    all = (await ask('/activities')).activities;
+    const kept = await page.evaluate(clocksOfCountriesInPage, all.map(({ country, startsAt }) => ({ country, startsAt })));
+    all.forEach((a, i) => (a.clocks = kept[i]));
+    check(cities.length >= 1 && ofTheWorld().length >= 100 && ofTheCities().length >= SAMPLES_PER_CITY, `the demo has ${cities.length} cities, ${ofTheCities().length} activities in them and ${ofTheWorld().length} in the rest of the world`);
+    // The clock an activity of the world carries is the clock on the wall there. Asked of the machine for every country that keeps one clock.
+    const oneClock = ofTheWorld().filter((a) => oneClockOf(a) !== null);
+    check(oneClock.length >= 50, `only ${oneClock.length} activities of the world are in a country with one clock`);
+    for (const a of oneClock) check(a.utcOffsetMinutes === oneClockOf(a), `"${a.title}" (${a.country}) starts ${a.startsAt} and carries a clock ${a.utcOffsetMinutes} minutes from UTC; the one clock of its country is ${oneClockOf(a)} minutes from it then`);
+    // In a country with several the clock carried is one of them.
+    for (const a of ofTheWorld().filter((other) => other.clocks.length > 1)) {
+      check(a.clocks.includes(a.utcOffsetMinutes), `"${a.title}" (${a.country}) carries a clock ${a.utcOffsetMinutes} minutes from UTC, the country keeps ${a.clocks.join(', ')}`);
+    }
+  });
+
+  await step(`times: a card, the activity page, the payment sheet and the ticket of an activity far away say the hour there, marked as local time (${zone})`, page, async () => {
+    const now = await pageNow();
+    // Three hours or more between the two clocks, and the more the better.
+    const apart = (a) => Math.abs(a.utcOffsetMinutes - clockOfZone(zone, Date.parse(a.startsAt)));
+    const far = ofTheWorld()
+      .filter((a) => oneClockOf(a) !== null && canBeBought(a, now) && apart(a) >= 180)
+      .sort((a, b) => apart(b) - apart(a) || a.id - b.id)[0];
+    check(far, `nothing of the world that can be bought is three hours or more from the clock of ${zone}`);
+    const told = timesToRead(far, oneClockOf(far), zone, now);
+    const what = `"${far.title}" (${far.country}, ${far.utcOffsetMinutes} minutes from UTC, starts ${far.startsAt})`;
+    check(told.there && told.card.endsWith(LOCAL_TIME), `${what} should be read on the clock of its place`);
+    try {
+      const card = await cardInTheWorld(far);
+      const onCard = await whenOnCard(card);
+      check(onCard === told.card, `${what}: its card should say "${told.card}", it says "${onCard}"`);
+      await insideScreen(page, card, `${what}: its card`);
+      await fitsScreen(page, 'the list of the world');
+      await card.click();
+      await pageSheetAndTicket(far, told, what);
+    } finally {
+      await emptySearch();
+    }
+  });
+
+  await step(`times: the same screens for an activity in a demo city read as they always did (${zone})`, page, async () => {
+    const now = await pageNow();
+    // The samples of the four cities are planted on the visitor's own clock. Not one of them is on another for its visitor.
+    for (const a of ofTheCities()) {
+      const own = clockOfZone(zone, Date.parse(a.startsAt));
+      check(a.utcOffsetMinutes === null || a.utcOffsetMinutes === own, `"${a.title}" (${a.country}) carries a clock ${a.utcOffsetMinutes} minutes from UTC, the visitor's is ${own} minutes from it`);
+    }
+    await v.openList();
+    const shown = await page.locator('.explore__list a.acard').evaluateAll((cards) => cards.map((card) => ({ id: Number(/\/a\/(\d+)$/.exec(card.getAttribute('href'))?.[1]), when: card.querySelector('.acard__when')?.innerText ?? '' })));
+    check(shown.length >= 5, `the list of the home city shows ${shown.length} cards`);
+    const marked = shown.filter((card) => card.when.includes(LOCAL_TIME));
+    check(marked.length === 0, `${marked.length} cards of the home city are marked as the time of another place: "${words(marked[0]?.when)}"`);
+    const near = shown.map((card) => all.find((a) => a.id === card.id)).find((a) => a && nearACity(a, 30) && canBeBought(a, now));
+    check(near, `none of the ${shown.length} cards of the home city can be bought`);
+    // The reader's own clock, whatever was written down with the sample.
+    const told = timesToRead(near, null, zone, now);
+    const what = `"${near.title}" in a demo city (starts ${near.startsAt})`;
+    const card = page.locator(`.explore__list a.acard[href$="/a/${near.id}"]`);
+    const onCard = await whenOnCard(card);
+    check(onCard === told.card, `${what}: its card should say "${told.card}", it says "${onCard}"`);
+    await card.click();
+    await pageSheetAndTicket(near, told, what);
+  });
+
+  await step(`times: Today and Tomorrow follow the calendar of the place across the date line (${zone})`, page, async () => {
+    const now = await pageNow();
+    // Activities the place calls by another day than the reader's own calendar would. First those of today and tomorrow there.
+    const told = (a) => timesToRead(a, a.utcOffsetMinutes, zone, now);
+    const named = (a) => ['Today', 'Tomorrow'].includes(told(a).day);
+    const other = ofTheWorld()
+      .filter((a) => a.utcOffsetMinutes !== null && stillAhead(a, now) && told(a).there && told(a).day !== told(a).ownDay)
+      .sort((a, b) => Number(named(b)) - Number(named(a)) || a.id - b.id);
+    check(other.length >= 1, `of ${ofTheWorld().length} activities of the world not one is on another day of the calendar there than on the clock of ${zone}`);
+    // One that is a day ahead of the reader and one that is a day behind, where the world has both.
+    const ahead = (a) => a.utcOffsetMinutes > clockOfZone(zone, Date.parse(a.startsAt));
+    const looked = [other.find(ahead), other.find((a) => !ahead(a))].filter(Boolean);
+    try {
+      for (const a of looked) {
+        const says = told(a);
+        const what = `"${a.title}" (${a.country}, ${a.utcOffsetMinutes} minutes from UTC, starts ${a.startsAt}; "${says.ownDay}" on the reader's own calendar)`;
+        const card = await cardInTheWorld(a);
+        const onCard = await whenOnCard(card);
+        check(onCard === says.card, `${what}: its card should say "${says.card}", it says "${onCard}"`);
+        await card.click();
+        await page.getByRole('heading', { level: 1, name: a.title }).waitFor();
+        const onPage = await whenOnPage();
+        check(onPage === says.when, `${what}: the activity page should say "${says.when}", it says "${onPage}"`);
+      }
+    } finally {
+      await emptySearch();
+    }
+  });
+
+  await step(`times: the host form says whose clock its times are on, and the page of what was posted says the same (${zone})`, page, async () => {
+    const title = `On the clock of the pin ${size.name}`;
+    /** The start the form has in its fields, typed on the host's own clock, and the end that follows from how long it lasts. */
+    const typed = async () => {
+      const [date, time, minutes] = [await page.locator('input[type="date"]').inputValue(), await page.locator('input[type="time"]').inputValue(), Number(await page.locator('label.field', { hasText: 'Lasts' }).locator('select').inputValue())];
+      const start = momentInZone(zone, Date.parse(`${date}T${time}:00.000Z`));
+      return { startsAt: new Date(start).toISOString(), endsAt: new Date(start + minutes * MINUTE_MS).toISOString() };
+    };
+    const preview = async () => words(await page.locator('.summary__preview .muted').first().innerText());
+    /** What the form says about clocks just now: nothing, most of the time. */
+    const note = async () => words((await page.locator('.clocknote').allInnerTexts()).join(' '));
+    await v.go('/host');
+    await page.getByLabel('Title', { exact: true }).fill(title);
+    await page.getByRole('radio', { name: 'Party', exact: true }).click();
+    await page.getByRole('radio', { name: /Lively/ }).click();
+    // Without a pin, and with one in the middle of nowhere, there is nothing to say.
+    check((await note()) === '', `before there is a pin the form says "${await note()}" about clocks`);
+
+    // A pin in Zürich: Switzerland keeps one clock.
+    await v.pinAt('check zurich');
+    await page.waitForFunction(() => document.querySelector('.moneyinput span')?.textContent === 'CHF');
+    let times = await typed();
+    let pinClock = clockOfZone('Europe/Zurich', Date.parse(times.startsAt));
+    let told = timesToRead(times, pinClock, zone, await pageNow());
+    if (told.there) {
+      const sentence = `These are times on your own clock. At the pin it starts ${told.full}.`;
+      await page.locator('.clocknote').waitFor();
+      check((await note()) === sentence, `with the pin in Zürich the form should say "${sentence}", it says "${await note()}"`);
+    } else {
+      await page.waitForTimeout(400);
+      check((await note()) === '', `a host on the clock of Zürich with a pin in Zürich is told "${await note()}"`);
+    }
+    check((await preview()).startsWith(`${told.card} · `) && (await preview()).includes(LOCAL_TIME) === told.there, `with the pin in Zürich the preview should begin "${told.card} · ", it says "${await preview()}"`);
+
+    // The pin moves to Tokyo: Japan keeps one clock, and none of the three readers keeps it.
+    await v.pinAt('check tokyo');
+    await page.waitForFunction(() => document.querySelector('.moneyinput span')?.textContent === 'JPY');
+    times = await typed();
+    pinClock = clockOfZone('Asia/Tokyo', Date.parse(times.startsAt));
+    told = timesToRead(times, pinClock, zone, await pageNow());
+    check(told.there, 'the clock of Tokyo should be another one than the host\'s');
+    const sentence = `These are times on your own clock. At the pin it starts ${told.full}.`;
+    await page.waitForFunction((want) => (document.querySelector('.clocknote')?.textContent ?? '').replace(/[\u202f\u00a0\s]+/g, ' ').trim() === want, sentence, { timeout: 5_000 }).catch(() => {});
+    check((await note()) === sentence, `with the pin in Tokyo the form should say "${sentence}", it says "${await note()}"`);
+    await insideScreen(page, page.locator('.clocknote'), 'what the host form says about the clock at the pin');
+    check((await preview()).startsWith(`${told.card} · `), `with the pin in Tokyo the preview should begin "${told.card} · ", it says "${await preview()}"`);
+    await fitsScreen(page, 'the host form with its note about the clock');
+
+    // Published, it is on the clock of the pin for the server too, and the page says what the preview said.
+    await page.locator('.moneyinput input').fill('1800');
+    await page.getByRole('button', { name: /^Continue/ }).click();
+    await page.getByRole('dialog', { name: 'Put it on the map' }).getByRole('button', { name: /Pay .* & publish/ }).click();
+    await page.getByRole('heading', { level: 1, name: title }).waitFor();
+    const posted = (await ask(`/activities/${/\/a\/(\d+)/.exec(v.here())[1]}`)).activity;
+    check(posted.startsAt === times.startsAt && posted.endsAt === times.endsAt, `the form had ${times.startsAt} to ${times.endsAt} in its fields, the server keeps ${posted.startsAt} to ${posted.endsAt}`);
+    check(posted.utcOffsetMinutes === pinClock, `the server should stand behind the clock of Tokyo, ${pinClock} minutes from UTC, for what was posted; it says ${posted.utcOffsetMinutes}`);
+    const says = timesToRead(posted, pinClock, zone, await pageNow());
+    const onPage = await whenOnPage();
+    check(onPage === says.when && says.card === told.card, `the page of what was posted should say "${says.when}", it says "${onPage}"; the preview said "${told.card}"`);
+  });
+
+  await context.close();
+}
+
 // ---- The real server: what the app sends ------------------------------------
 
 async function serverVisit(browser) {
@@ -3768,6 +4125,39 @@ async function serverVisit(browser) {
     check(sent && sent.startsAt === stored.startsAt && sent.endsAt === stored.endsAt, `the edit sent ${sent && sent.startsAt} to ${sent && sent.endsAt}, the activity runs from ${stored.startsAt} to ${stored.endsAt}`);
   });
 
+  await step('server: an edit from another clock leaves the clock of the activity as it was written down', page, async () => {
+    // Listed where it is, in New York, with the clock on the wall there. The form it is then edited in is in India.
+    const start = Math.floor(Date.now() / 3_600_000) * 3_600_000 + 30 * 3_600_000;
+    const there = clockOfZone('America/New_York', start);
+    const listing = {
+      title: `On its own clock ${stamp}`, description: '', category: 'music', vibe: 'calm', tags: [], lat: 40.7359, lng: -73.9911, address: '1 Check Square', hideExact: false,
+      startsAt: new Date(start).toISOString(), endsAt: new Date(start + 5_400_000).toISOString(), utcOffsetMinutes: there, capacity: 8, priceCents: 0, security: 'open', minAge: null, photos: [], featured: false, paymentMethod: 'demo_card_ok',
+    };
+    const made = await page.evaluate(async (body) => {
+      const res = await fetch('/api/activities', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      return { status: res.status, body: await res.json() };
+    }, listing);
+    check(made.status === 201, `could not list an activity to edit: ${made.status} ${JSON.stringify(made.body)}`);
+    const kept = async () => (await (await context.request.get(new URL(`api/activities/${made.body.id}`, serverUrl).href)).json()).activity;
+    const stored = await kept();
+    check(stored.utcOffsetMinutes === there, `the server should stand behind the clock of New York, ${there} minutes from UTC; it says ${stored.utcOffsetMinutes}`);
+    const edits = watch(api(new RegExp(`/activities/${made.body.id}$`)));
+    await v.go(`/a/${made.body.id}/edit`);
+    await page.getByLabel(/^Description/).waitFor();
+    // The United States keep several clocks, and the form could not say which is New York's. For this activity it is known.
+    const told = timesToRead(stored, there, 'Asia/Kolkata', Date.now());
+    const sentence = `These are times on your own clock. At the pin it starts ${told.full}.`;
+    const note = words((await page.locator('.clocknote').allInnerTexts()).join(' '));
+    check(note === sentence, `the form should say "${sentence}", it says "${note}"`);
+    await page.getByLabel(/^Description/).fill('Bring a friend.');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await toastSaying(page, 'Changes saved.').waitFor();
+    const sent = edits.find((r) => r.method === 'PATCH')?.body;
+    check(sent && sent.utcOffsetMinutes === there, `the edit should send the clock of New York back, ${there} minutes from UTC; it sent ${sent && sent.utcOffsetMinutes}`);
+    const after = await kept();
+    check(after.utcOffsetMinutes === there && after.description === 'Bring a friend.', `after the edit the server says the clock of the activity is ${after.utcOffsetMinutes} minutes from UTC, it was ${there}`);
+  });
+
   await step('server: somebody watching a group from outside is not told "You\'re all in" when it gets in', page, async () => {
     check(hostedPath, 'needs the activity hosted earlier');
     // Maya, in a browser of her own, starts a group for Demo's activity and brings sample friends.
@@ -3909,6 +4299,7 @@ async function serverVisit(browser) {
   const browser = await chromium.launch();
   try {
     for (const size of SIZES) await demoVisit(browser, size);
+    for (const size of SIZES) for (const zone of READERS) await timesVisit(browser, size, zone);
     if (serverUrl) await serverVisit(browser);
     else console.log('  skip  what the app sends over the network (give the address of a real server as the second argument)');
   } finally {

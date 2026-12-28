@@ -120,6 +120,13 @@ export interface ActivitySummary {
   currency: string;
   /** The country the pin lies in by the server's own outlines, as its ISO 3166 two-letter code. Null out at sea. */
   country: string | null;
+  /**
+   * The clock of the place at the start, in minutes east of UTC. Where it is not the reader's own clock, the
+   * times of the activity are written on this one and marked as the time there. Null where the clock that was
+   * written down with the activity cannot be the one kept at its pin (it was posted from far away, or before
+   * clocks were kept): then nothing is known, and its times are written on the reader's clock as they always were.
+   */
+  utcOffsetMinutes: number | null;
   security: Security;
   /** Guests must be at least this old on the day, checked against their verified ID. */
   minAge: number | null;

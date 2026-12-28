@@ -8,7 +8,7 @@ import { MAX_UPCOMING_SAMPLES, ensureDemoData } from '../demo';
 import { SAMPLE_IDS } from '../demo-places';
 import {
   CLEAR_OF_DEMO_CITY_KM, PIN_REACH_KM, WORLD_HOSTS, WORLD_SIZE, WORLD_TEMPLATES,
-  ensureDemoWorld, generateWorld, isWinterAt, kmApart, priceFor, seededRandom, utcOffsetAt, worldAddress, worldCurrency, type WorldActivity,
+  clockOfCity, ensureDemoWorld, generateWorld, isWinterAt, kmApart, priceFor, seededRandom, utcOffsetAt, worldAddress, worldCurrency, type WorldActivity,
 } from '../demo-world';
 import { CONTINENTS, WORLD_CITIES, type ContinentId, type WorldCity } from '../demo-world-cities';
 import { DRAWING_TYPE } from '../images';
@@ -222,8 +222,15 @@ test('world: titles and descriptions name the city and nothing else', () => {
   for (const t of WORLD_TEMPLATES) assert.ok(t.title.replace('{city}', longest).length <= 80, `"${t.title}" with ${longest}`);
 });
 
+/** The hour and the minute the clock on the wall shows in a time zone, asked of the runtime itself and not of the code under test. */
+function wallClock(zone: string, at: number): { hour: number; minute: number } {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: zone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit' }).formatToParts(at);
+  const read = (type: string): number => Number(parts.find((part) => part.type === type)!.value);
+  return { hour: read('hour'), minute: read('minute') };
+}
+
 test('world: over the coming week, at an hour that suits the activity where it is', () => {
-  // The hour of the sun: 15 degrees to the hour.
+  // The hour of the sun, 15 degrees to the hour: what a city falls back on when its time zone is not known.
   assert.deepEqual([utcOffsetAt(0), utcOffsetAt(139.75), utcOffsetAt(-58.4), utcOffsetAt(174.8), utcOffsetAt(-157.9), utcOffsetAt(7.4)], [0, 540, -240, 720, -660, 0]);
   for (const seed of SEEDS.slice(0, 20)) {
     const w = world(seed);
@@ -231,10 +238,12 @@ test('world: over the coming week, at an hour that suits the activity where it i
       const t = WORLD_TEMPLATES.find((x) => x.id === a.template)!;
       const start = Date.parse(a.input.startsAt);
       const end = Date.parse(a.input.endsAt);
-      assert.equal(a.input.utcOffsetMinutes, utcOffsetAt(a.city.lng));
+      // The hour is the one the clock on the wall shows in the city, and the offset that goes with the activity is that clock's.
+      const wall = wallClock(a.city.zone, start);
+      assert.ok(t.hours.includes(wall.hour), `"${a.input.title}" starts at ${wall.hour} by the clock in ${a.city.name}, not at one of ${t.hours}`);
+      assert.ok([0, 30].includes(wall.minute));
       const there = new Date(start + a.input.utcOffsetMinutes! * MINUTE);
-      assert.ok(t.hours.includes(there.getUTCHours()), `"${a.input.title}" starts at ${there.getUTCHours()} there, not at one of ${t.hours}`);
-      assert.ok([0, 30].includes(there.getUTCMinutes()));
+      assert.deepEqual({ hour: there.getUTCHours(), minute: there.getUTCMinutes() }, wall, `"${a.input.title}" carries the clock of ${a.city.name}`);
       assert.equal(end - start, t.lasts * HOUR);
       assert.ok(start >= NOW.getTime() + 20 * MINUTE, `"${a.input.title}" has not started`);
       assert.ok(start <= NOW.getTime() + 8 * 24 * HOUR, `"${a.input.title}" is within the week`);
@@ -252,6 +261,69 @@ test('world: over the coming week, at an hour that suits the activity where it i
   const runs = SEEDS.flatMap((seed) => generateWorld({ random: seededRandom(seed), now: lateInTokyo, cities: [cityOf('Tokyo')], activities: 3 })).filter((a) => a.template === 'morning-run');
   assert.ok(runs.length > 0);
   for (const run of runs) assert.ok(Date.parse(run.input.startsAt) > lateInTokyo.getTime() + 9 * HOUR, 'not before tomorrow morning in Tokyo');
+});
+
+test('world: every city keeps its real clock, summer time and the date line included', () => {
+  const winter = new Date('2026-12-28T12:00:00.000Z');
+  const summer = new Date('2026-06-28T12:00:00.000Z');
+  const clock = (name: string, at: Date): number => clockOfCity(cityOf(name), at);
+  // No summer time, and not on the full hour of the sun everywhere.
+  for (const [name, minutes] of [['Seoul', 540], ['Tokyo', 540], ['Honolulu', -600], ['Mumbai', 330], ['Kathmandu', 345], ['Tehran', 210], ['Lagos', 60], ['Moscow', 180], ['Singapore', 480]] as const) {
+    assert.deepEqual([clock(name, winter), clock(name, summer)], [minutes, minutes], name);
+  }
+  // Summer time, north and south of the equator.
+  for (const [name, inDecember, inJune] of [['Prague', 60, 120], ['Madrid', 60, 120], ['Los Angeles', -480, -420], ['Christchurch', 780, 720], ['Sydney', 660, 600], ['Santiago', -180, -240]] as const) {
+    assert.deepEqual([clock(name, winter), clock(name, summer)], [inDecember, inJune], name);
+  }
+  // West of the date line by the sun, and a day ahead by the calendar they keep.
+  assert.deepEqual([utcOffsetAt(cityOf('Apia').lng), clock('Apia', winter)], [-660, 780]);
+  assert.deepEqual([utcOffsetAt(cityOf("Nuku'alofa").lng), clock("Nuku'alofa", winter)], [-720, 780]);
+
+  // Every zone of the table is one the runtime knows, and one that is kept in the city's country: a slip in the
+  // source (it had Prague on the clock of Chicago) cannot come back unnoticed.
+  const sameZone = (zone: string): string => new Intl.DateTimeFormat('en-US', { timeZone: zone }).resolvedOptions().timeZone;
+  for (const city of WORLD_CITIES) {
+    assert.doesNotThrow(() => sameZone(city.zone), `${city.name}: ${city.zone}`);
+    const kept = (new Intl.Locale(`und-${city.country}`) as Intl.Locale & { timeZones?: string[] }).timeZones;
+    if (kept?.length) assert.ok(kept.map(sameZone).includes(sameZone(city.zone)), `${city.name}: ${city.zone} is not a time zone of ${city.country}`);
+    // Never further from the time of the sun than a clock can be, the day aside.
+    for (const at of [winter, summer]) {
+      const apart = Math.abs(clockOfCity(city, at) - (city.lng / 15) * 60) % 1440;
+      assert.ok(Math.min(apart, 1440 - apart) <= 180, `${city.name}: ${clockOfCity(city, at)} minutes from UTC at ${city.lng} degrees east`);
+    }
+  }
+
+  // In a week in which the clocks change, each day's hour is the hour of that day: nothing starts an hour early or late.
+  const weeks = ['2026-03-05', '2026-03-26', '2026-04-02', '2026-09-24', '2026-10-22', '2026-10-29'].map((day) => new Date(`${day}T12:00:00.000Z`));
+  let changed = 0;
+  for (const now of weeks) {
+    for (const seed of SEEDS.slice(0, 6)) {
+      for (const a of generateWorld({ random: seededRandom(seed), now })) {
+        const t = WORLD_TEMPLATES.find((x) => x.id === a.template)!;
+        const start = Date.parse(a.input.startsAt);
+        const wall = wallClock(a.city.zone, start);
+        assert.ok(t.hours.includes(wall.hour) && [0, 30].includes(wall.minute), `"${a.input.title}" starts at ${wall.hour}:${wall.minute} in ${a.city.name}`);
+        assert.equal(a.input.utcOffsetMinutes, clockOfCity(a.city, new Date(start)));
+        if (clockOfCity(a.city, new Date(start)) !== clockOfCity(a.city, now)) changed++;
+        assert.ok(start >= now.getTime() + 20 * MINUTE && start <= now.getTime() + 8 * 24 * HOUR + HOUR);
+      }
+    }
+  }
+  assert.ok(changed > 50, `${changed} activities start after the clocks of their city have changed`);
+
+  // A city whose time zone the runtime has not heard of, or that has none, keeps the time of the sun.
+  const tokyo = cityOf('Tokyo');
+  for (const zone of ['Nowhere/Made_Up', '', undefined]) {
+    assert.equal(clockOfCity({ lng: tokyo.lng, zone }, winter), utcOffsetAt(tokyo.lng));
+  }
+  const lost = { ...cityOf('Madrid'), zone: 'Nowhere/Made_Up' };
+  const sunny = SEEDS.slice(0, 5).flatMap((seed) => generateWorld({ random: seededRandom(seed), now: summer, cities: [lost], activities: 3 }));
+  assert.equal(sunny.length, 15);
+  for (const a of sunny) {
+    const t = WORLD_TEMPLATES.find((x) => x.id === a.template)!;
+    assert.equal(a.input.utcOffsetMinutes, 0, 'Madrid by the sun is on the clock of Greenwich');
+    assert.ok(t.hours.includes(new Date(a.input.startsAt).getUTCHours()));
+  }
 });
 
 test('world: no picnic in the snow', () => {

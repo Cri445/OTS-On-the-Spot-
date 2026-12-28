@@ -1692,6 +1692,10 @@ textarea.input {
   color: var(--text-soft);
 }
 
+.sheet-note p + p {
+  margin-top: 6px;
+}
+
 .idscan {
   display: grid;
   place-items: center;
