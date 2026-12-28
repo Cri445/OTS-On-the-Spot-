@@ -2593,6 +2593,9 @@ async function demoVisit(browser, size) {
     } finally {
       await page.setViewportSize(size.viewport);
       await v.become('Demo');
+      // The static demo saves a moment after a change; a reload before that would find Maya still logged in, and the
+      // checks after this one would look at her own activities as their host.
+      await page.waitForTimeout(1200);
       // Loaded anew, the map has no search and is no globe: no other check gets this one's.
       await page.reload();
       await page.locator('.topbar__me').waitFor();
