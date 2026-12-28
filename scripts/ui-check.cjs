@@ -869,6 +869,33 @@ async function demoVisit(browser, size) {
     await page.getByRole('heading', { name: 'Hosting' }).waitFor();
   });
 
+  await step('demo guide: a long activity name wraps inside the shortcut that names it', page, async () => {
+    // The first shortcut names whatever the visitor can join next, so sooner or later it names something long.
+    const title = 'Board games, craft beer and far too many snacks, all evening long';
+    await v.become('Maya');
+    await v.host({ title });
+    await v.become('Demo');
+    let named = false;
+    for (let tries = 0; tries < 12 && !named; tries++) {
+      await page.getByRole('button', { name: 'Demo guide' }).click();
+      await firstShortcut.filter({ hasText: '“' }).waitFor();
+      const label = (await firstShortcut.innerText()).trim();
+      named = label.includes(title);
+      await firstShortcut.scrollIntoViewIfNeeded();
+      const wider = await guide.locator('.modal__body').evaluate((el) => el.scrollWidth - el.clientWidth);
+      check(wider <= 1, `the shortcut "${label}" makes the guide ${wider} px wider than its dialog`);
+      await insideScreen(page, firstShortcut, `the shortcut "${label}"`);
+      if (named) break;
+      // Something else comes first. The visitor goes there, and the guide moves on to the next one.
+      await shortcut(firstShortcut);
+      await stillToJoin();
+      await buyTicket();
+    }
+    check(named, 'the guide never named the activity with the long name, so nothing was checked');
+    await page.keyboard.press('Escape');
+    await guide.waitFor({ state: 'detached' });
+  });
+
   await context.close();
 }
 
