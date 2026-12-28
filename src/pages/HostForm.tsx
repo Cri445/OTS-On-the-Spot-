@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Banknote, EyeOff, History, LocateFixed, Lock, MapPin, Minus, Plus, Search, ShieldCheck, Star, Users } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { CATEGORIES, TAGS, VIBES, categoryOf, type CategoryId, type TagId, type VibeId } from '../../shared/catalog';
+import { clockAtPlace } from '../../shared/clock';
 import { commissionCents, countryName, currencyDecimals, currencyName, localAmount, minorPerMajor, parseAmount, plainAmount } from '../../shared/money';
 import type { ActivityDetail, Photo, PlaceDTO, Security } from '../../shared/types';
 import { ApiError, api, errorMessage, post } from '../api';
@@ -11,7 +12,7 @@ import { PaymentSheet } from '../components/PaymentSheet';
 import { MAX_PHOTOS, PhotoPicker } from '../components/Photos';
 import { CategoryGlyph, VibeGlyph } from '../components/glyphs';
 import { Form, LoadState, Spinner, VibeChip, cx } from '../components/ui';
-import { dayLabel, formatTime, plural, type LatLng } from '../lib/format';
+import { formatDateTime, formatStart, plural, type LatLng } from '../lib/format';
 import { sandboxed } from '../lib/app-url';
 import { dropDraft, readDraft, writeDraft } from '../lib/drafts';
 import { reverseGeocode, searchAddress, type Place } from '../lib/geocode';
@@ -171,6 +172,8 @@ export function HostForm() {
   const [placeAsked, setPlaceAsked] = useState(0);
   // While the address of a new pin is being looked up, the question about its money waits for the country that comes with it.
   const [namingPin, setNamingPin] = useState(false);
+  // The question about a pin that the server has answered last: the country it named belongs to that pin and to no other.
+  const [placeAnswered, setPlaceAnswered] = useState<string | null>(null);
   /** The number in the spots field, or null while it is empty or not a whole number from 1 to 500. */
   const spotsTyped = /^\d+$/.test(spots.trim()) && Number(spots) >= 1 && Number(spots) <= 500 ? Number(spots) : null;
 
@@ -218,6 +221,7 @@ export function HostForm() {
         if (stale) return;
         const before = shownCurrency.current;
         setPinMoney({ country: place.country, currency: place.currency });
+        setPlaceAnswered(placeQuery);
         if (place.currency === before) return;
         // 12 dollars are not 12 yen: a price that is already typed has to be looked at again, and the form says so.
         setCurrencyWas(hasPriceNow.current ? before : null);
@@ -244,6 +248,23 @@ export function HostForm() {
   // that is already under way can then still have its description, photos or spots changed.
   const loaded = original ? draftFrom(original) : null;
   const timesKept = loaded !== null && d.date === loaded.date && d.time === loaded.time && d.durationMin === loaded.durationMin;
+
+  // ---- Whose clock: times are typed on the host's own ----
+  // That is the clock of the place for whoever posts where they are. What can be known about the clock at the pin
+  // without asking anyone (see clockAtPlace) decides whether the form has to say so: the country is the one the
+  // server named for this very pin, and where it has not answered yet only the sun speaks.
+  const clockCountry = placeQuery !== null ? (placeAnswered === placeQuery ? (pinMoney?.country ?? null) : null) : d.pos && original && samePlace(d.pos, original) ? original.country : null;
+  const ownClock = startValid ? -start.getTimezoneOffset() : 0;
+  const pinClock = startValid && d.pos ? clockAtPlace(ownClock, { lng: d.pos.lng, country: clockCountry }, start.getTime()) : 'same';
+  const startIso = startValid ? start.toISOString() : '';
+  // The start as the list will write it: on the clock at the pin where that is known to be another one than the host's.
+  const previewStart = !startValid ? '' : typeof pinClock === 'number' ? formatStart({ startsAt: startIso, utcOffsetMinutes: pinClock }) : `${formatStart({ startsAt: startIso })}${pinClock === 'other' ? ' your time' : ''}`;
+  const clockNote =
+    !startValid || pinClock === 'same'
+      ? null
+      : typeof pinClock === 'number'
+        ? `These are times on your own clock. At the pin it starts ${formatDateTime(startIso, pinClock)}.`
+        : 'These are times on your own clock. The pin is in a place that keeps another one, so the hour there is different.';
   const listingFee = d.featured ? listingFees.featured : listingFees.standard;
 
   // ---- Where: address search, map pin, current location ----
@@ -375,7 +396,8 @@ export function HostForm() {
       startsAt: timesKept ? original!.startsAt : start.toISOString(),
       endsAt: timesKept ? original!.endsAt : new Date(start.getTime() + d.durationMin * 60_000).toISOString(),
       // Where the host is, the clock is this far ahead of UTC at the start. Ages are counted on that local day.
-      utcOffsetMinutes: -start.getTimezoneOffset(),
+      // A pin in a country that keeps one clock, and not the host's, is sent with that clock: it is the one there.
+      utcOffsetMinutes: typeof pinClock === 'number' ? pinClock : -start.getTimezoneOffset(),
       priceCents,
       security: d.security,
       minAge: d.minAge,
@@ -571,6 +593,7 @@ export function HostForm() {
                 </select>
               </label>
             </div>
+            {clockNote && <p className="fineprint clocknote">{clockNote}</p>}
           </section>
 
           <section className="card">
@@ -802,7 +825,7 @@ export function HostForm() {
               )}
               <div>
                 <strong>{d.title.trim() || 'Your activity'}</strong>
-                <span className="muted">{startValid ? `${dayLabel(start.toISOString())} ${formatTime(start.toISOString())} · ${durationLabel(d.durationMin)}` : 'Pick a time'}</span>
+                <span className="muted">{startValid ? `${previewStart} · ${durationLabel(d.durationMin)}` : 'Pick a time'}</span>
                 <div className="tags">
                   {d.vibe && <VibeChip vibe={d.vibe} />}
                   <span className="tag">{priceCents ? money(priceCents, currency) : 'Free'}</span>

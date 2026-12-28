@@ -67,11 +67,24 @@ export function zoneMoment(timeZone: string | null | undefined, wall: number): n
 export const sunOffsetMinutes = (lng: number): number => (lng / 15) * 60;
 
 /**
- * No clock on Earth is further than this from the sun's time where it hangs.
- * The far west of China and the north-west of Greenland in summer come
- * closest, with a little over three and a half hours.
+ * How far a clock on the wall can be from the sun's time where it hangs, in
+ * minutes. Clocks run ahead of the sun far more than behind it: Madrid in
+ * summer by two and a quarter hours, the far west of China by three, the
+ * north-west of Greenland in summer by a little over three and a half. The
+ * other way an hour is the most there is, at the eastern end of China and of
+ * India.
  */
-export const FARTHEST_FROM_SUN_MINUTES = 240;
+export const CLOCK_VERSUS_SUN = { behind: 90, ahead: 225 };
+
+/**
+ * Whether a clock could hang at a longitude at all, going by the sun alone.
+ * Two clocks a whole day apart show the same hour, so the Line Islands,
+ * fourteen hours ahead of UTC and ten and a half behind by the sun, pass.
+ */
+export function fitsTheSun(offset: number, lng: number): boolean {
+  const ahead = ((((offset - sunOffsetMinutes(lng) + 720) % 1440) + 1440) % 1440) - 720;
+  return ahead >= -CLOCK_VERSUS_SUN.behind && ahead <= CLOCK_VERSUS_SUN.ahead;
+}
 
 /** The time zones of a country as the runtime lists them, by two-letter code. Null where it has no such list. */
 const zonesFound = new Map<string, readonly string[] | null>();
@@ -122,15 +135,28 @@ export function clocksOfCountry(country: string | null | undefined, at: number):
 
 /**
  * Whether an offset can be the clock of a place at a moment: it is one of the
- * clocks kept in the country, as far as the runtime knows them. Where it
- * knows nothing about the country, or the place is out at sea, the offset has
- * to be within four hours of the sun's time at that longitude, which every
- * real clock is. Two clocks a whole day apart show the same hour, so the Line
- * Islands, fourteen hours ahead of UTC and ten behind by the sun, pass.
+ * clocks kept in the country, as far as the runtime knows them, and it is no
+ * further from the sun's time at that longitude than a clock ever is. The
+ * second part tells the clock of Los Angeles from that of New York, which
+ * are both clocks of one country. Where the runtime knows nothing about the
+ * country, or the place is out at sea, the sun decides alone.
  */
 export function canBeClockAt(offset: number, place: { lng: number; country: string | null }, at: number): boolean {
   const clocks = clocksOfCountry(place.country, at);
-  if (clocks) return clocks.includes(offset);
-  const apart = Math.abs(offset - sunOffsetMinutes(place.lng)) % 1440;
-  return Math.min(apart, 1440 - apart) <= FARTHEST_FROM_SUN_MINUTES;
+  return (!clocks || clocks.includes(offset)) && fitsTheSun(offset, place.lng);
+}
+
+/**
+ * What somebody whose own clock is `own` minutes ahead of UTC can know about
+ * the clock at a place, without asking anyone:
+ *
+ *  - 'same': nothing speaks against their clock being the one kept there;
+ *  - a number: the country keeps one clock, this one, and it is not theirs;
+ *  - 'other': theirs cannot be the clock there, and which one is cannot be
+ *    said: the country keeps several, or nothing is known but the sun.
+ */
+export function clockAtPlace(own: number, place: { lng: number; country: string | null }, at: number): 'same' | 'other' | number {
+  if (canBeClockAt(own, place, at)) return 'same';
+  const clocks = clocksOfCountry(place.country, at);
+  return clocks?.length === 1 && fitsTheSun(clocks[0], place.lng) ? clocks[0] : 'other';
 }

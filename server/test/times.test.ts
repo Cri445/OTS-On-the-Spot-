@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { canBeClockAt, clocksOfCountry, zoneMoment, zoneOffsetMinutes } from '../../shared/clock';
+import { canBeClockAt, clockAtPlace, clocksOfCountry, fitsTheSun, zoneMoment, zoneOffsetMinutes } from '../../shared/clock';
 import {
   LOCAL_TIME, dayLabel, formatDateTime, formatDay, formatExact, formatStart, formatTime, formatWhen, isLocalTime, timingLabel, type Reader,
 } from '../../src/lib/format';
@@ -87,14 +87,53 @@ test('clocks: which clocks a country keeps, and whether an offset can be the clo
   const zurich = { lng: 8.54, country: 'CH' };
   assert.deepEqual([60, 120, 0, -480].map((clock) => canBeClockAt(clock, zurich, winter)), [true, false, false, false]);
   assert.deepEqual([60, 120, 0, -480].map((clock) => canBeClockAt(clock, zurich, summer)), [false, true, false, false]);
-  // In a country with several clocks any one of them may be the right one, and nothing that is none of them.
+  // In a country with several clocks the sun tells them apart as far as it can: New York may keep its own clock or
+  // that of Chicago next door, not that of Los Angeles, and nothing that is no clock of the country at all.
   const newYork = { lng: -73.99, country: 'US' };
-  assert.deepEqual([-300, -480, 0, 60, 330].map((clock) => canBeClockAt(clock, newYork, winter)), [true, true, false, false, false]);
-  // Out at sea, and in a country the runtime has no list for, the sun decides: within four hours of its time, whatever the day.
+  assert.deepEqual([-300, -360, -480, -600, 0, 60, 330].map((clock) => canBeClockAt(clock, newYork, winter)), [true, true, false, false, false, false, false]);
+  // The other way round it cannot tell: a clock three hours ahead of the sun is what the west of China keeps.
+  assert.deepEqual([-480, -420, -300, -240].map((clock) => canBeClockAt(clock, { lng: -118.24, country: 'US' }, winter)), [true, true, true, false]);
+  // Out at sea, and in a country the runtime has no list for, the sun decides alone, whatever the day.
   const atSea = { lng: -40, country: null };
-  assert.deepEqual([-180, -120, 0, 60, 120, 540].map((clock) => canBeClockAt(clock, atSea, winter)), [true, true, true, true, false, false]);
-  assert.ok(canBeClockAt(840, { lng: -157.4, country: null }, winter), 'the Line Islands: fourteen hours ahead, ten behind by the sun');
+  assert.deepEqual([-300, -240, -180, -120, 0, 60, 120, 540].map((clock) => canBeClockAt(clock, atSea, winter)), [false, true, true, true, true, true, false, false]);
+  assert.ok(canBeClockAt(840, { lng: -157.4, country: null }, winter), 'the Line Islands: fourteen hours ahead, ten and a half behind by the sun');
   assert.ok(canBeClockAt(60, { lng: 21.17, country: 'XK' }, winter) && !canBeClockAt(540, { lng: 21.17, country: 'XK' }, winter));
+  // The clocks that are furthest from the sun are still clocks: Madrid and the west of Spain in summer, Kashgar on
+  // the time of Beijing, the north-west of Greenland in summer, Nome in Alaska, and the eastern end of China.
+  for (const [offset, lng] of [[120, -3.7], [120, -9.26], [480, 75.99], [-60, -69.23], [-480, -165.4], [480, 134.3], [330, 97]]) {
+    assert.ok(fitsTheSun(offset, lng), `${offset} minutes from UTC at ${lng} degrees east`);
+  }
+  assert.ok(!fitsTheSun(60, 126.98) && !fitsTheSun(540, 8.54) && !fitsTheSun(-480, -73.99));
+});
+
+test('clocks: what a host can know about the clock at a pin from their own', () => {
+  const winter = Date.parse('2026-12-28T12:00:00.000Z');
+  const summer = Date.parse('2026-06-28T12:00:00.000Z');
+  const zurich = { lng: 8.54, country: 'CH' };
+  const seoul = { lng: 126.98, country: 'KR' };
+  const athens = { lng: 23.73, country: 'GR' };
+  const newYork = { lng: -73.99, country: 'US' };
+  // At home, and in a country that keeps the same clock: nothing to say.
+  assert.equal(clockAtPlace(60, zurich, winter), 'same');
+  assert.equal(clockAtPlace(120, zurich, summer), 'same');
+  assert.equal(clockAtPlace(60, { lng: 13.4, country: 'DE' }, winter), 'same');
+  assert.equal(clockAtPlace(60, { lng: 3.39, country: 'NG' }, winter), 'same', 'Lagos keeps the clock of Zürich in winter');
+  // A country with one clock that is not the host's: that clock, to the minute, summer time included.
+  assert.equal(clockAtPlace(60, seoul, winter), 540);
+  assert.equal(clockAtPlace(60, athens, winter), 120);
+  assert.equal(clockAtPlace(120, athens, summer), 180);
+  assert.equal(clockAtPlace(120, { lng: 3.39, country: 'NG' }, summer), 60, 'in summer Lagos is an hour behind Zürich');
+  assert.equal(clockAtPlace(60, { lng: 85.32, country: 'NP' }, winter), 345);
+  assert.equal(clockAtPlace(-480, zurich, winter), 60);
+  // A country with several: from Zürich it is none of them, and which one is not known. From Chicago it might be the same.
+  assert.equal(clockAtPlace(60, newYork, winter), 'other');
+  assert.equal(clockAtPlace(-480, newYork, winter), 'other', 'the clock of Los Angeles is too far behind the sun of New York');
+  assert.equal(clockAtPlace(-360, newYork, winter), 'same');
+  assert.equal(clockAtPlace(-300, newYork, winter), 'same');
+  // Nothing known about the country (not asked yet, out at sea, or a runtime without lists): only the sun speaks.
+  assert.equal(clockAtPlace(60, { lng: 126.98, country: null }, winter), 'other');
+  assert.equal(clockAtPlace(60, { lng: 23.73, country: null }, winter), 'same', 'an hour off cannot be told by the sun');
+  assert.equal(clockAtPlace(60, { lng: -40, country: null }, winter), 'same');
 });
 
 test('times: an activity elsewhere is read on the clock of its place, marked as local time', () => {
@@ -282,8 +321,9 @@ scenario('times: what the server says about the clock of an activity', async (t)
   assert.equal(await clock(atHome), 120);
   const newYork = await make({ utcOffsetMinutes: -240 });
   assert.equal(await clock(newYork), -240);
-  // A country with several clocks: any of them is believed, the server cannot tell them apart.
-  assert.equal(await clock(await make({ utcOffsetMinutes: -420 })), -420);
+  // A country with several clocks: the one next door is believed, the server cannot tell the two apart. One from the other coast is not.
+  assert.equal(await clock(await make({ utcOffsetMinutes: -300 })), -300);
+  assert.equal(await clock(await make({ utcOffsetMinutes: -420 })), null);
 
   // Posted from far away: the laptop was in Zürich, the party is in Seoul. Nothing is known, and nothing is claimed.
   const fromAfar = await make({ ...SEOUL, utcOffsetMinutes: 120 });
@@ -304,6 +344,7 @@ scenario('times: what the server says about the clock of an activity', async (t)
   const atSea = { lat: 35, lng: -40 };
   assert.equal(countryOfPin(atSea.lat, atSea.lng), null);
   assert.equal(clockOfPlace({ ...atSea, starts_at: '2026-06-29T19:00:00.000Z', utc_offset_minutes: -180 }), -180);
+  assert.equal(clockOfPlace({ ...atSea, starts_at: '2026-06-29T19:00:00.000Z', utc_offset_minutes: 120 }), null);
   assert.equal(clockOfPlace({ ...atSea, starts_at: '2026-06-29T19:00:00.000Z', utc_offset_minutes: 540 }), null);
 
   // It is on everything that shows the activity: the list, the page, a ticket, a group, hosting, the profile and the check-in.

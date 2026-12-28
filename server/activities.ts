@@ -79,7 +79,8 @@ export function getActivityView(ctx: Ctx, id: number, viewerId?: number): Activi
  * believed only where it can be the clock of the place (see canBeClockAt): a
  * party in Seoul posted from a laptop in Zürich, a sample that keeps the
  * visitor's own clock in every city, and a row from before clocks were kept
- * all come out as null, and the app then says no more than it knows.
+ * all come out as null, and the app then says no more than it knows. Two
+ * clocks an hour apart in one country cannot be told from each other.
  */
 export function clockOfPlace(row: Pick<ActivityRow, 'lat' | 'lng' | 'starts_at' | 'utc_offset_minutes'>): number | null {
   const place = { lng: row.lng, country: countryOfPin(row.lat, row.lng) };
