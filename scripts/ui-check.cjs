@@ -2235,6 +2235,48 @@ async function serverVisit(browser) {
     check(sinceTheJump().length <= 3, `one jump to another city caused ${sinceTheJump().length} requests`);
   });
 
+  await step('server: the globe asks for the whole world in one question without an area, marks all of it, and the flat map asks for its area again', page, async () => {
+    await v.go('/');
+    await pins(page).first().waitFor({ state: 'attached', timeout: 30_000 });
+    await page.waitForTimeout(600);
+    const asked = () => lists.filter((r) => r.method === 'GET');
+    const before = asked().length;
+    await page.locator('.citypick select').selectOption(WHOLE_WORLD);
+    await page.waitForFunction((source) => new RegExp(source).test(document.querySelector('.listhead h1')?.textContent ?? ''), WORLD_HEADING.source);
+    const everywhere = asked()
+      .slice(before)
+      .filter((r) => !r.url.searchParams.has('bbox'));
+    check(everywhere.length >= 1, 'with the globe up the app should ask for the activities of the whole world, without an area');
+    check(everywhere.length <= 2, `bringing up the globe caused ${everywhere.length} requests for the whole world`);
+    // What the server lists for the whole world, asked for apart from the page, is what the globe marks and the list counts.
+    const listed = (await (await context.request.get(new URL('api/activities', serverUrl).href)).json()).activities;
+    check(listed.length >= 20, `the server lists only ${listed.length} activities for the whole world`);
+    let view = await globeAtRest(page);
+    for (let i = 0; i < 40 && view.marks.flatMap((mark) => mark.ids).length !== listed.length; i++) {
+      await page.waitForTimeout(100);
+      view = await globeAtRest(page);
+    }
+    const marked = view.marks.flatMap((mark) => mark.ids);
+    const missing = listed.filter((activity) => !marked.includes(activity.id));
+    check(marked.length === new Set(marked).size, 'an activity is in two marks at once');
+    check(missing.length === 0 && marked.length === listed.length, `the server lists ${listed.length} activities, the globe marks ${marked.length}; in no mark: ${missing.slice(0, 3).map((a) => a.title).join(', ') || 'none'}`);
+    const counted = Number(WORLD_HEADING.exec(await page.locator('.listhead h1').textContent())?.[1]);
+    check(counted === listed.length, `the list says "${await page.locator('.listhead h1').textContent()}", the server lists ${listed.length}`);
+    check(/Natural Earth/.test(await page.locator('.globe__credit').innerText()), 'the globe should credit Natural Earth while it is up');
+
+    // Back on the flat map the question is about its area again.
+    const onGlobe = asked().length;
+    await page.locator('.citypick select').selectOption('berlin');
+    await flatAtRest(page);
+    const box = (request) => (request.url.searchParams.get('bbox') ?? '').split(',').map(Number);
+    const aroundBerlin = ([s, w, n, e]) => s < 52.52 && n > 52.52 && w < 13.405 && e > 13.405;
+    const since = () => asked().slice(onGlobe);
+    for (let i = 0; i < 80 && !since().map(box).some(aroundBerlin); i++) await page.waitForTimeout(100);
+    check(since().map(box).some(aroundBerlin), 'after leaving the globe for Berlin the map should ask for the area around Berlin');
+    await page.waitForTimeout(600);
+    check(since().every((r) => r.url.searchParams.has('bbox')), 'the flat map went on asking for the whole world after the globe had gone');
+  });
+
   let activityId = 0;
   await step('server: joining says which price and guest rules were on screen, and a change of them reloads the page', page, async () => {
     const at = await v.openSample();
