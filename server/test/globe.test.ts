@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { WELL_SEEN, angleBetween, boxAround, depthOf, facingMost, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomAtDepth, zoomOfRadius } from '../../src/lib/globe-math';
+import { WELL_SEEN, angleBetween, boxAround, depthOf, facingMost, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, stepTowards, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomAtDepth, zoomOfRadius } from '../../src/lib/globe-math';
 import { countryAt, placeName, theWorld } from '../../src/lib/globe-world';
 
 /*
@@ -336,6 +336,53 @@ test('globe: at the hand-over the place under the pointer is the same on both ma
   const middle = flatWith(BERLIN, 0, 0, 4);
   close(middle.lat, BERLIN.lat, 1e-9, 'the latitude of a hand-over about the middle');
   close(middle.lng, BERLIN.lng, 1e-9, 'the longitude of a hand-over about the middle');
+});
+
+// ---- The keyboard on the marks ----
+
+test('globe: an arrow key steps to the nearest mark that way, straight ahead before off to the side, and every mark is reached from every other', () => {
+  //   0 . . 1 . . . 2
+  //   . . . . . 3 . .
+  //   4 . . . . . . .
+  const marks: ([number, number] | null)[] = [[0, 0], [90, 0], [210, 0], [150, 30], [0, 60], null];
+  assert.equal(stepTowards(marks, 0, 1, 0), 1, 'right of the first mark');
+  assert.equal(stepTowards(marks, 1, 1, 0), 3, 'right of the second mark the one that is nearer, a little below');
+  assert.equal(stepTowards(marks, 3, 1, 0), 2, 'right of the fourth mark');
+  assert.equal(stepTowards(marks, 2, 1, 0), -1, 'right of the last mark in the row there is nothing');
+  assert.equal(stepTowards(marks, 0, 0, 1), 4, 'below the first mark');
+  assert.equal(stepTowards(marks, 4, 0, -1), 0, 'above the fifth mark');
+  assert.equal(stepTowards(marks, 0, 0, -1), -1, 'above the first mark there is nothing');
+  assert.equal(stepTowards(marks, 2, -1, 0), 3, 'left of the third mark');
+  // A mark that lies more beside the way than along it is not that way: it is up or down from there.
+  assert.equal(stepTowards([[0, 0], [20, 80]], 0, 1, 0), -1, 'a mark far below and a little to the right is not to the right');
+  assert.equal(stepTowards([[0, 0], [20, 80]], 0, 0, 1), 1, 'a mark far below and a little to the right is below');
+  // Straight ahead counts for more than near: of one 100 pixels ahead and one 60 ahead and 50 to the side, the first.
+  assert.equal(stepTowards([[0, 0], [100, 0], [60, 50]], 0, 1, 0), 1, 'a mark straight ahead before a nearer one off to the side');
+  // One that does not show is never stepped to, and nothing is stepped to from it.
+  assert.equal(stepTowards([[0, 0], null, [50, 0]], 0, 1, 0), 2, 'a mark that does not show lies in between');
+  assert.equal(stepTowards(marks, 5, 1, 0), -1, 'from a mark that does not show');
+
+  // However the marks lie on the disc, the arrow keys lead from each of them to all the others.
+  let seed = 11;
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  for (let round = 0; round < 150; round++) {
+    const points: [number, number][] = [];
+    for (const wanted = 2 + Math.floor(random() * 45); points.length < wanted; ) {
+      const [x, y] = [random() * 600 - 300, random() * 600 - 300];
+      if (Math.hypot(x, y) < 300 && points.every((other) => Math.hypot(other[0] - x, other[1] - y) > 20)) points.push([x, y]);
+    }
+    for (let start = 0; start < points.length; start++) {
+      const reached = new Set([start]);
+      for (const queue = [start]; queue.length; ) {
+        const from = queue.shift()!;
+        for (const [right, down] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const to = stepTowards(points, from, right, down);
+          if (to >= 0 && !reached.has(to)) queue.push(to), reached.add(to);
+        }
+      }
+      assert.equal(reached.size, points.length, `of ${points.length} marks the arrow keys reach ${reached.size} from the one at ${points[start]}`);
+    }
+  }
 });
 
 // ---- Turning to what was found ----

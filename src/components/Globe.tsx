@@ -5,7 +5,7 @@ import type { ActivitySummary, DemoCity } from '../../shared/types';
 import { useApp } from '../app-context';
 import { plural, type LatLng } from '../lib/format';
 import { paintGlobe, paintStars } from '../lib/globe-draw';
-import { BEHIND, WELL_SEEN, angleBetween, depthOf, easeOut, facingMost, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomAtDepth, type FlatView, type GlobeView } from '../lib/globe-math';
+import { BEHIND, WELL_SEEN, angleBetween, depthOf, easeOut, facingMost, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, stepTowards, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomAtDepth, type FlatView, type GlobeView } from '../lib/globe-math';
 import { placeName } from '../lib/globe-world';
 import { cx } from './ui';
 import './globe.css';
@@ -20,8 +20,14 @@ import './globe.css';
  *
  * The picture is a canvas (src/lib/globe-draw.ts paints it, from the map of
  * the world in src/lib/globe-world.ts); the marks are buttons laid over it, so
- * the keyboard and a screen reader reach them like any other button. Nothing
- * is painted unless something has changed.
+ * a screen reader finds each of them as a button with its name. Nothing is
+ * painted unless something has changed.
+ *
+ * For the keyboard the globe is three stops, not one for every mark: the globe
+ * itself, where the arrow keys turn it; its marks, where the arrow keys step
+ * from mark to mark by where they stand, and turn the globe on where no mark
+ * lies that way; and the zoom buttons. Tab comes to the marks at the one
+ * nearest the middle. Escape goes from a mark back to the globe itself.
  */
 
 /** How the globe comes up. */
@@ -220,6 +226,10 @@ class Engine {
   private gone = false;
   private marks: ReadonlyArray<GlobeMark> = [];
   private dots: (HTMLElement | null)[] = [];
+  /** Where each mark stands in the globe's box, in pixels; nothing for one that does not show. */
+  private spots: ([number, number] | null)[] = [];
+  /** The mark the Tab key comes to: the one the keyboard is on or, with the keyboard elsewhere, the one nearest the middle of the disc. */
+  private entry: HTMLElement | null = null;
   /** The mark a note is shown for, by its place among the marks. */
   noted = -1;
   /** The fingers on the globe, by the number the browser gives each. */
@@ -446,18 +456,26 @@ class Engine {
     const [cx, cy] = [this.width / 2, this.height / 2];
     const taken: [number, number, number][] = [];
     let noteAt: [number, number] | null = null;
+    const focused = document.activeElement;
+    let entry: HTMLElement | null = null;
+    let nearest = Infinity;
+    this.spots.length = this.marks.length;
     this.marks.forEach((mark, i) => {
       const dot = this.dots[i];
+      this.spots[i] = null;
       if (!dot) return;
       const seen = onGlobe(this.view, mark);
       const [x, y] = [cx + seen.x * radius, cy + seen.y * radius];
       const shows = seen.facing > BEHIND && x > -40 && x < this.width + 40 && y > -40 && y < this.height + 40;
       if (!shows) {
         // The keyboard is not left on a mark that has gone round the back: it moves to the globe itself.
-        if (dot === document.activeElement) this.root.focus({ preventScroll: true });
+        if (dot === focused) this.root.focus({ preventScroll: true });
         if (!dot.hidden) dot.hidden = true;
         return;
       }
+      this.spots[i] = [x, y];
+      const fromMiddle = dot === focused ? -1 : Math.hypot(x - cx, y - cy);
+      if (fromMiddle < nearest) [entry, nearest] = [dot, fromMiddle];
       if (dot.hidden) dot.hidden = false;
       // Towards the edge of the disc a mark is seen at a slant: it shrinks and pales, as the ground under it does,
       // and comes round the edge out of nothing rather than all at once.
@@ -467,8 +485,30 @@ class Engine {
       taken.push([x, y, 16]);
       if (i === this.noted) noteAt = [x, y];
     });
+    this.enterAt(entry);
     this.placeNote(noteAt);
     return taken;
+  }
+
+  /** All the marks are one stop for the Tab key: it comes to this one, and no other mark takes it. */
+  enterAt(dot: HTMLElement | null): void {
+    if (dot === this.entry) return;
+    if (this.entry) this.entry.tabIndex = -1;
+    if (dot) dot.tabIndex = 0;
+    this.entry = dot;
+  }
+
+  /**
+   * An arrow key was pressed on a mark: the keyboard steps to the nearest mark in that direction. Answers whether
+   * there was one; where there is none the globe is turned that way instead, which brings more of them round.
+   */
+  step(from: HTMLElement, right: number, down: number): boolean {
+    if (this.gone) return false;
+    const to = this.dots[stepTowards(this.spots, this.dots.indexOf(from), right, down)];
+    if (!to || to.hidden) return false;
+    to.focus({ preventScroll: true });
+    this.enterAt(to);
+    return true;
   }
 
   /** The note about a mark stands above it, or below where there is no room above, and never runs off the globe's box. */
@@ -489,6 +529,9 @@ class Engine {
   setMarks(marks: ReadonlyArray<GlobeMark>, dots: (HTMLElement | null)[]): void {
     this.marks = marks;
     this.dots = dots;
+    // A mark that was there before may have been the one for the Tab key: which one it is now is found anew.
+    for (const dot of dots) if (dot && dot.tabIndex !== -1) dot.tabIndex = -1;
+    this.entry = null;
     if (this.width) this.place();
     this.dirty();
   }
@@ -865,9 +908,14 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, n
   function onKeyDown(e: KeyboardEvent) {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
     const far = e.shiftKey ? 3 : 1;
-    const turns: Record<string, [number, number] | undefined> = { ArrowLeft: [-TURN_PX, 0], ArrowRight: [TURN_PX, 0], ArrowUp: [0, -TURN_PX], ArrowDown: [0, TURN_PX] };
+    const turns: Record<string, [number, number] | undefined> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
     const turn = turns[e.key];
-    if (turn) engine.current?.turnBy(turn[0] * far, turn[1] * far);
+    const mark = (e.target as HTMLElement).classList.contains('globe__mark') ? (e.target as HTMLElement) : null;
+    if (turn) {
+      // On a mark the arrow keys step to the next mark that way. With Shift, or with no mark that way, they turn the globe as they do on the globe itself.
+      const stepped = mark && !e.shiftKey && engine.current?.step(mark, turn[0], turn[1]);
+      if (!stepped) engine.current?.turnBy(turn[0] * TURN_PX * far, turn[1] * TURN_PX * far);
+    } else if (e.key === 'Escape' && mark) root.current?.focus({ preventScroll: true });
     else if (e.key === '+' || e.key === '=') engine.current?.zoomBy(STEP, null, focusNow());
     else if (e.key === '-' || e.key === '_') engine.current?.zoomBy(-STEP, null, focusNow());
     else return;
@@ -890,7 +938,7 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, n
       <canvas ref={sky} className="globe__stars" aria-hidden />
       <canvas ref={canvas} className="globe__canvas" aria-hidden />
       <p id={hintId} className="globe__hint">
-        Turn the globe with the arrow keys, zoom with plus and minus. Each mark is a button that takes you there. The list of activities names everything that is marked.
+        Turn the globe with the arrow keys, zoom with plus and minus. Tab goes on to the marks: there the arrow keys move from mark to mark, Enter takes you to the place, and Escape comes back to the globe. The list of activities names everything that is marked.
       </p>
       {marks.map((mark, i) => {
         const many = mark.activities.length > 1;
@@ -902,6 +950,7 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, n
             }}
             type="button"
             hidden
+            tabIndex={-1}
             className={cx('globe__mark', `globe__mark--${mark.vibe}`, many && 'is-many', mark.featured && 'is-featured', mark.activities.some((a) => a.id === hoverId) && 'is-hover', mark.key === notedKey && 'is-noted')}
             aria-label={mark.label}
             data-first={mark.activities[0].id}
@@ -915,7 +964,11 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, n
             }}
             onPointerEnter={(e) => e.pointerType === 'mouse' && setNotedKey(mark.key)}
             onPointerLeave={() => setNotedKey((key) => (key === mark.key ? null : key))}
-            onFocus={(e) => e.currentTarget.matches(':focus-visible') && setNotedKey(mark.key)}
+            onFocus={(e) => {
+              // Wherever the keyboard came to this mark from, Tab leaves the marks from here.
+              engine.current?.enterAt(e.currentTarget);
+              if (e.currentTarget.matches(':focus-visible')) setNotedKey(mark.key);
+            }}
             onBlur={() => setNotedKey((key) => (key === mark.key ? null : key))}
           >
             <span className="globe__dot" style={many ? ({ '--ring': mark.ring, '--digits': String(mark.activities.length).length } as CSSProperties) : undefined}>

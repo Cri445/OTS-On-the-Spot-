@@ -260,6 +260,29 @@ export function joinSpots(spots: ReadonlyArray<Spot>, reach: number): Mark[] {
 }
 
 /**
+ * Of some points, the one an arrow key steps to from one of them: the nearest of those that lie more in the
+ * direction of the arrow than beside it, with a point straight ahead counting as nearer than one as far off to
+ * the side. Answers its place among the points, or -1 where nothing lies that way. The points are in pixels,
+ * `null` for one that is not to be seen; the direction is (1, 0) for right, (0, 1) for down, and so on.
+ */
+export function stepTowards(points: ReadonlyArray<readonly [number, number] | null>, from: number, right: number, down: number): number {
+  const start = points[from];
+  if (!start) return -1;
+  let best = -1;
+  let nearest = Infinity;
+  points.forEach((point, i) => {
+    if (!point || i === from) return;
+    const [x, y] = [point[0] - start[0], point[1] - start[1]];
+    const ahead = x * right + y * down;
+    const beside = Math.abs(x * down - y * right);
+    if (ahead <= 0.5 || beside > ahead) return;
+    const far = Math.hypot(ahead, 2 * beside);
+    if (far < nearest) [best, nearest] = [i, far];
+  });
+  return best;
+}
+
+/**
  * The smallest stretch of flat map that holds some places, or nothing where there are none. Longitudes are
  * counted on from the first place the short way round, so neighbours across the date line stay neighbours:
  * the box may then reach beyond 180° east or west, which a flat map that repeats sideways takes as it is.

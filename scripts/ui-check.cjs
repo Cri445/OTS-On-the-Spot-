@@ -947,9 +947,16 @@ async function globeSteps(browser, page, v, size) {
     await insideScreen(page, note, 'the note about a mark');
     await page.mouse.move(view.x, view.box.top + view.box.height - 4);
     await note.waitFor({ state: 'hidden' });
+    // Tab from the globe comes to its marks, which are one stop: at the one nearest the middle of the disc.
     await ball.focus();
     await page.keyboard.press('Tab');
-    check(await page.evaluate(() => document.activeElement?.classList.contains('globe__mark') && !document.activeElement.hidden), 'Tab from the globe should reach its first mark that shows');
+    check(await page.evaluate(() => document.activeElement?.classList.contains('globe__mark') && !document.activeElement.hidden), 'Tab from the globe should reach a mark that shows');
+    view = await globeAtRest(page);
+    const fromMiddle = (one) => Math.hypot(one.x - view.x, one.y - view.y);
+    const on = await page.evaluate(() => document.activeElement.dataset.ids);
+    const reached = view.marks.find((one) => one.ids.join(' ') === on);
+    const middlemost = Math.min(...showing(view).map(fromMiddle));
+    check(fromMiddle(reached) <= middlemost + 1, `Tab from the globe came to ${reached.name}, ${Math.round(fromMiddle(reached))} px from the middle of the disc; the nearest mark is ${Math.round(middlemost)} px from it`);
     await note.waitFor();
     await insideScreen(page, note, 'the note about a mark the keyboard is on');
   });
@@ -1037,10 +1044,22 @@ async function globeSteps(browser, page, v, size) {
       check(single().name === `${alone.title}, ${price}`, `the mark of "${alone.title}" is announced as "${single().name}", the list has its price as "${price}"`);
       check(/^· \S/.test(where), `in the list of the world a card should say where its activity is, this one says "${where}"`);
       // Pressed with the keyboard, it takes the map down to the activity and picks it there.
+      // Tab comes to the marks, and from the one it comes to the arrow keys lead to this one.
       const button = page.locator(`.globe__mark[data-ids="${alone.id}"]`);
       await ball.focus();
-      for (let tabs = 0; tabs < 30 && !(await hasFocus(button)); tabs++) await page.keyboard.press('Tab');
-      check(await hasFocus(button), `Tab from the globe never reached the mark of "${alone.title}"`);
+      await page.keyboard.press('Tab');
+      for (let presses = 0; presses < 30 && !(await hasFocus(button)); presses++) {
+        const from = await page.evaluate(() => {
+          const box = document.activeElement.getBoundingClientRect();
+          return document.activeElement.classList.contains('globe__mark') ? { x: box.left + box.width / 2, y: box.top + box.height / 2 } : null;
+        });
+        check(from, `on the way to the mark of "${alone.title}" the keyboard left the marks`);
+        const to = single();
+        const [right, down] = [to.x - from.x, to.y - from.y];
+        await page.keyboard.press(Math.abs(right) >= Math.abs(down) ? (right > 0 ? 'ArrowRight' : 'ArrowLeft') : down > 0 ? 'ArrowDown' : 'ArrowUp');
+        view = await globeAtRest(page);
+      }
+      check(await hasFocus(button), `Tab and the arrow keys never reached the mark of "${alone.title}"`);
       await page.locator('.globe__note').waitFor();
       check((await page.locator('.globe__note').innerText()).includes(price), `the note about "${alone.title}" reads "${(await page.locator('.globe__note').innerText()).replace(/\s+/g, ' ')}", without its price`);
       await page.keyboard.press('Enter');
@@ -1057,6 +1076,139 @@ async function globeSteps(browser, page, v, size) {
       await search.fill('');
       await page.keyboard.press('Escape');
     }
+  });
+
+  await step('globe: the keyboard passes the globe in a few stops, and on its marks the arrow keys step from mark to mark by where they stand', page, async () => {
+    await overHome();
+    let view = await wholeWorld();
+    check(showing(view).length >= 8, `only ${showing(view).length} marks show on the whole Earth over the home city: too few to tell an order from a jumble`);
+    /** What the keyboard is on: a mark by the activities it stands for, or one of the other things of the globe, or something outside it. */
+    const focusNow = () =>
+      page.evaluate(() => {
+        const on = document.activeElement;
+        if (!on?.closest('.explore__map .globe')) return { outside: true, what: on?.className || on?.tagName };
+        return on.classList.contains('globe__mark') ? { mark: on.dataset.ids, name: on.getAttribute('aria-label'), hidden: on.hidden } : { what: on.className };
+      });
+    const byKey = (seen) => new Map(showing(seen).map((mark) => [mark.ids.join(' '), mark]));
+    const ARROWS = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] };
+    /** How a mark lies from another for an arrow key: how far ahead, how far to the side, and how far in all with the side counting double. */
+    const lies = (from, to, [right, down]) => {
+      const [x, y] = [to.x - from.x, to.y - from.y];
+      const [ahead, beside] = [x * right + y * down, Math.abs(x * down - y * right)];
+      return { ahead, beside, far: Math.hypot(ahead, 2 * beside) };
+    };
+    /** The mark an arrow key should step to: the nearest of those that lie more that way than beside it. */
+    const nextTo = (seen, from, arrow) => {
+      let best = null;
+      for (const mark of showing(seen)) {
+        const way = lies(from, mark, ARROWS[arrow]);
+        if (mark === from || way.ahead <= 0.5 || way.beside > way.ahead) continue;
+        if (!best || way.far < best.far) best = { mark, far: way.far };
+      }
+      return best?.mark ?? null;
+    };
+
+    // Tab by Tab from the globe itself until the keyboard is past it: the marks are one stop, whatever their number.
+    await ball.focus();
+    const stops = [];
+    for (let presses = 0; presses < 60; presses++) {
+      await page.keyboard.press('Tab');
+      const on = await focusNow();
+      if (on.outside) break;
+      stops.push(on);
+    }
+    const said = stops.map((stop) => (stop.mark ? `the mark of ${stop.name}` : stop.what)).join(', ');
+    check(stops.filter((stop) => stop.mark).length === 1, `on the way past the globe Tab should stop at its marks once, it stopped at: ${said}`);
+    check(stops[0].mark && !stops[0].hidden, `the first Tab from the globe should come to a mark, it came to ${said}`);
+    check(stops.length <= 4, `it takes ${stops.length + 1} presses of Tab to get past a globe with ${showing(view).length} marks: ${said}`);
+    check((await page.locator('.explore__map .globe__mark:not([hidden])[tabindex="0"]').count()) === 1, 'more or less than one mark takes the Tab key');
+    // Every mark is still a button with a name of its own for a screen reader, and the globe says how its keys work.
+    const named = await page.locator('.explore__map .globe__mark:not([hidden])').evaluateAll((all) => all.filter((mark) => mark.tagName === 'BUTTON' && mark.getAttribute('aria-label')?.trim() && mark.getAttribute('aria-hidden') !== 'true').length);
+    check(named === showing(view).length, `${named} of the ${showing(view).length} marks that show are buttons with a name`);
+    const hint = await page.evaluate(() => document.getElementById(document.querySelector('.explore__map .globe').getAttribute('aria-describedby'))?.textContent ?? '');
+    check(/arrow keys/.test(hint) && /marks/.test(hint) && /Escape/.test(hint), `the globe describes its keys as "${hint.trim()}"`);
+
+    // Back on the marks: Shift+Tab from behind them comes to the same mark, and from there back to the globe itself.
+    await ball.focus();
+    await page.keyboard.press('Tab');
+    const first = await focusNow();
+    await page.keyboard.press('Tab');
+    check(!(await focusNow()).mark, 'Tab from a mark went to another mark');
+    await page.keyboard.press('Shift+Tab');
+    check((await focusNow()).mark === first.mark, 'Shift+Tab from behind the marks did not come back to the mark the keyboard had been on');
+    await page.keyboard.press('Shift+Tab');
+    check(await hasFocus(ball), 'Shift+Tab from a mark should go back to the globe itself');
+    await page.keyboard.press('Tab');
+
+    // From mark to mark with the arrow keys, to marks all over the disc: each press steps to the nearest mark that
+    // way and leaves the globe as it is turned. The way to each is planned from where the marks stand.
+    view = await globeAtRest(page);
+    const targets = [...showing(view)].sort((a, b) => Math.atan2(a.y - view.y, a.x - view.x) - Math.atan2(b.y - view.y, b.x - view.x)).filter((mark, i, all) => i % Math.ceil(all.length / 6) === 0);
+    let pressed = 0;
+    for (const target of targets) {
+      for (let presses = 0; presses < 40; presses++) {
+        const on = byKey(view).get((await focusNow()).mark);
+        check(on, `on the way to ${target.name} the keyboard is not on a mark that shows`);
+        if (on === target) break;
+        // The first arrow of the shortest way there.
+        const from = new Map([[on, null]]);
+        const queue = [on];
+        let key = null;
+        while (queue.length && !key) {
+          const at = queue.shift();
+          for (const arrow of Object.keys(ARROWS)) {
+            const to = nextTo(view, at, arrow);
+            if (!to || from.has(to)) continue;
+            from.set(to, from.get(at) ?? arrow);
+            if (to === target) key = from.get(to);
+            queue.push(to);
+          }
+        }
+        check(key, `no arrow keys lead from ${on.name} to ${target.name}`);
+        const wanted = nextTo(view, on, key);
+        await page.keyboard.press(key);
+        pressed++;
+        const now = await focusNow();
+        const got = byKey(view).get(now.mark);
+        check(got && got !== on, `${key} on ${on.name} should step to ${wanted.name}; the keyboard is on ${now.name ?? now.what}`);
+        // The mark it came to is that way, and no other mark that way is nearer by more than the width of a hair.
+        const way = lies(on, got, ARROWS[key]);
+        check(way.ahead > 0 && way.beside <= way.ahead + 3 && way.far <= lies(on, wanted, ARROWS[key]).far + 3, `${key} on ${on.name} stepped to ${got.name}, ${Math.round(way.ahead)} px that way and ${Math.round(way.beside)} beside it; ${wanted.name} is the nearest that way`);
+        const after = await globeNow(page);
+        check(after.lat === view.lat && after.lng === view.lng && after.zoom === view.zoom, `${key} on a mark with another mark that way turned the globe`);
+      }
+      check((await focusNow()).mark === target.ids.join(' '), `the arrow keys did not reach ${target.name}`);
+      // The mark the keyboard is on says what it is.
+      await page.locator('.globe__note').waitFor();
+    }
+    check(pressed >= 5, `only ${pressed} presses of an arrow key were tried between ${targets.length} marks`);
+
+    // Where no mark lies that way the globe turns on, as it does under the arrow keys on the globe itself, and the keyboard keeps its mark.
+    let on = byKey(view).get((await focusNow()).mark);
+    for (let presses = 0; presses < 30 && nextTo(view, on, 'ArrowRight'); presses++) {
+      await page.keyboard.press('ArrowRight');
+      on = byKey(view).get((await focusNow()).mark);
+    }
+    check(on && !nextTo(view, on, 'ArrowRight'), 'the right arrow never came to the last mark on the right');
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(250);
+    const turned = await globeAtRest(page);
+    check(wrapLng(turned.lng - view.lng) > 2, `the right arrow on the last mark on the right should turn the globe on to the east, it went from ${view.lng} to ${turned.lng}`);
+    const kept = await focusNow();
+    check(kept.mark === on.ids.join(' ') || (kept.what && !kept.outside), `after that turn the keyboard is on ${kept.name ?? kept.what}`);
+    // Shift with an arrow turns the globe from a mark as well, whatever lies that way.
+    if (kept.mark) {
+      await page.keyboard.press('Shift+ArrowLeft');
+      await page.waitForTimeout(250);
+      const back = await globeAtRest(page);
+      check(wrapLng(back.lng - turned.lng) < -2, 'Shift and the left arrow on a mark did not turn the globe');
+    }
+    // Escape leaves the marks for the globe itself.
+    await ball.focus();
+    await page.keyboard.press('Tab');
+    check((await focusNow()).mark, 'Tab from the globe did not come to a mark after it had been turned');
+    await page.keyboard.press('Escape');
+    check(await hasFocus(ball), 'Escape on a mark should bring the keyboard back to the globe itself');
   });
 
   await step('globe: "The whole world" shows the whole Earth, a city leaves it again, and coming back from an activity finds the globe as it was', page, async () => {
