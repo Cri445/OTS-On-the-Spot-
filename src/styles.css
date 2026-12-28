@@ -699,7 +699,9 @@ small {
   position: relative;
   width: min(44vw, 200px);
   aspect-ratio: 1;
-  filter: drop-shadow(0 0 26px rgba(184, 227, 255, 0.45));
+  /* A dark edge and a soft shadow first: a piece that starts over the bright left of the screen is light on light
+     without them. Then the glow. */
+  filter: drop-shadow(0 0 2px rgba(5, 10, 40, 0.8)) drop-shadow(0 2px 6px rgba(5, 10, 40, 0.5)) drop-shadow(0 0 26px rgba(184, 227, 255, 0.45));
 }
 
 .opening__paint {
@@ -732,6 +734,12 @@ small {
 .opening.is-set .opening__whole,
 .opening.is-leave .opening__whole {
   opacity: 1;
+}
+
+/* The ring in one piece takes the five pieces' place: left underneath, their outlines would thicken its own. */
+.opening.is-set .opening__piece,
+.opening.is-leave .opening__piece {
+  visibility: hidden;
 }
 
 @keyframes opening-piece {
