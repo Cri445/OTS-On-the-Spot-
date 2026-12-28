@@ -40,9 +40,12 @@
     linear-gradient(96deg, #122c80 0%, #0b1a5c 34%, #0a1650 66%, #08113f 100%);
 
   /* The field of triangles, as wide as whatever it lies on: for the page and the bars across it, for cards and
-     banners, for buttons and pills. The "sky" ones are for light fades. */
+     banners, for buttons as wide as their card and for buttons as wide as their words, for pills, pins and tiles.
+     The "sky" ones are for light fades. A strip has a fixed number of triangles across, so a thing takes the one
+     that leaves its triangles some 9 to 30 pixels wide (scripts/build-halftone.cjs counts them). */
   --tri-page: var(--tri-page-img) 0 0 / 100% auto repeat-y;
   --tri-md: var(--tri-md-img) 0 0 / 100% auto repeat-y;
+  --tri-btn-wide: var(--tri-btn-wide-img) 0 0 / 100% auto repeat-y;
   --tri-btn: var(--tri-btn-img) 0 0 / 100% auto repeat-y;
   --tri-sm: var(--tri-sm-img) 0 0 / 100% auto repeat-y;
   --tri-md-sky: var(--tri-md-sky-img) 0 0 / 100% auto repeat-y;
@@ -123,6 +126,14 @@ body::before {
   z-index: -1;
   background: var(--tri-page), var(--grad-galaxy);
   pointer-events: none;
+}
+
+/* On paper a browser leaves every background away unless it is told that they matter. Here they do: the words that
+   stand on the page itself are light, written for the galaxy, and without it they are pale grey on white. So a
+   printed page keeps its fades and its triangles and looks as it does on the screen. */
+:root {
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
 }
 
 body.no-scroll {
@@ -552,6 +563,14 @@ small {
 
 .btn--block {
   width: 100%;
+}
+
+/* A button as wide as its card has room for more triangles across than one as wide as its words: with the same strip
+   on both, the triangles of the one would be dust or those of the other as tall as the button. A stack stretches
+   whatever stands in it, so a button there is as wide as its card without saying so ("Save" on the profile). */
+.btn--primary.btn--block,
+.stack > .btn--primary {
+  background: var(--tri-btn-wide), var(--grad-action) border-box;
 }
 
 .btn--lg {
@@ -2202,6 +2221,13 @@ textarea.input {
 .pin.is-featured {
   background: var(--tri-sm), var(--grad-action);
   color: #fff;
+}
+
+/* The tail takes its background from the pin, and a whole fade with a whole strip of triangles squeezed into its ten
+   pixels is a smudge. It shows the stretch of the fade it hangs under, the middle, and no triangles. A pin that is
+   full or selected has put the fade away (see below), and its tail goes on taking what the pin has. */
+.pin-anchor:not(.is-selected) .pin.is-featured:not(.is-full)::after {
+  background: var(--grad-action) 50% 50% / 600% 100%;
 }
 
 .pin.is-featured .pin__icon {
@@ -4136,6 +4162,12 @@ a.hostline:hover strong {
     padding-bottom: env(safe-area-inset-bottom);
     border-radius: 26px 26px 0 0;
     background: var(--tri-page), var(--grad-deep);
+    /* The triangles are counted from the top of the screen, not from the top of the bar: so they stand exactly where
+       the page's own stand behind it, and the field runs on unbroken from the page into the bar. This is a line of
+       its own so that a browser that cannot work it out starts them at the top of the bar and still has a bar. */
+    background-position:
+      0 calc(var(--tab-h) - 100dvh),
+      0 0;
     box-shadow:
       inset 0 1px 0 rgba(184, 227, 255, 0.34),
       0 -10px 30px -12px rgba(63, 139, 245, 0.5);
@@ -4194,8 +4226,12 @@ a.hostline:hover strong {
     padding: 10px 12px;
     border-bottom: 0;
     border-radius: 0 0 22px 22px;
-    /* Floating over the map: the same dark glass as the bar above it. */
+    /* Floating over the map: the same dark glass as the bar above it. Its triangles are counted from the top of the
+       screen like that bar's, so the field runs on from the one into the other. */
     background: var(--tri-page), linear-gradient(100deg, #153591 0%, #0a1650 44%, #070c2e 100%);
+    background-position:
+      0 calc(-1 * var(--top-h)),
+      0 0;
     box-shadow: var(--shadow-lg);
     pointer-events: auto;
   }
@@ -4222,13 +4258,20 @@ a.hostline:hover strong {
   .explore__list {
     display: none;
     padding: 14px 12px 96px;
-    /* The list lies over the map here, so it brings its own piece of the galaxy. */
-    background: var(--tri-page), var(--grad-galaxy);
     pointer-events: auto;
   }
 
   .explore[data-view='list'] .explore__list {
     display: block;
+  }
+
+  /* The list lies over the map here, so it brings its own piece of the galaxy. The panel around it carries that
+     piece, from right under the top bar, so that the triangles of the filters above run on into the list. */
+  .explore[data-view='list'] .explore__panel {
+    background: var(--tri-page), var(--grad-galaxy);
+    background-position:
+      0 calc(-1 * var(--top-h)),
+      0 0;
   }
 
   .leaflet-control-zoom {
@@ -4369,6 +4412,8 @@ a.hostline:hover strong {
   .ticket__stub {
     border-top: 2px dashed var(--ink);
     border-left: 0;
+    /* Lying across the whole ticket it is twice as wide as standing beside it, and takes a strip with twice the triangles. */
+    background: var(--tri-md-sky), var(--grad-accent);
   }
 
   .hostrow,
@@ -4383,6 +4428,12 @@ a.hostline:hover strong {
   .payout .btn,
   .checkin .btn {
     flex: 1;
+  }
+
+  /* Stretched like that, "Pay out" is as wide as its card and takes the strip the wide buttons wear. ("Check in"
+     shares its row with the field for the code and stays half as wide.) */
+  .payout .btn--primary {
+    background: var(--tri-btn-wide), var(--grad-action) border-box;
   }
 
   .checkin,

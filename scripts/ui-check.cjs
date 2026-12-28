@@ -1914,6 +1914,87 @@ async function globeSteps(browser, page, v, size) {
   }
 }
 
+// ---- The look ---------------------------------------------------------------
+
+/**
+ * What the brand's look comes to on this screen, measured from screenshots of it: how bright the page behind
+ * everything is on its left and on its right quarter (0 to 255), what share of each quarter its triangles cover, and
+ * how bright the O of the logo in the top bar is at each of its two ends.
+ */
+async function lookOf(page) {
+  const drawn = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  // The O is a ring round the middle of the first hundred units of the logo's own drawing, open at the bottom, and
+  // the middle of its band lies 39 units out. Each end is looked at twenty degrees in from the gap, where the pixels
+  // around the spot are still inside the band. The drawing itself says where on the screen that is, so the check
+  // does not depend on what the ring is put together from inside the drawing. It is read from the screen as the
+  // visitor sees it, before anything is hidden.
+  const ends = await page
+    .locator('.topbar')
+    .getByRole('img', { name: 'OTS' })
+    .evaluate((logo) => {
+      const toScreen = logo.getScreenCTM();
+      // Degrees clockwise from three o'clock: the gap at the bottom runs from 70 to 110.
+      return [130, 50].map((degrees) => {
+        const turn = (degrees * Math.PI) / 180;
+        const spot = new DOMPoint(50 + 39 * Math.cos(turn), 50 + 39 * Math.sin(turn)).matrixTransform(toScreen);
+        return { x: Math.floor(spot.x), y: Math.floor(spot.y) };
+      });
+    });
+  const shots = [await page.screenshot()];
+  // The page behind everything: all that lies on it is put out of sight, and it is taken once as it is and once
+  // without its triangles (every picture among the layers of its background taken away, the fade under them left).
+  // Where the two differ, there is a triangle.
+  const bare = await page.addStyleTag({ content: 'body > * { visibility: hidden !important }' });
+  let plain = null;
+  try {
+    await drawn();
+    shots.push(await page.screenshot());
+    const fade = await page.evaluate(() => getComputedStyle(document.body, '::before').backgroundImage.replace(/url\("(?:[^"\\]|\\.)*"\)/g, 'none'));
+    plain = await page.addStyleTag({ content: `body::before { background-image: ${fade} !important }` });
+    await drawn();
+    shots.push(await page.screenshot());
+  } finally {
+    // Whatever happens, the next check finds the page as it was.
+    for (const tag of [plain, bare]) if (tag) await tag.evaluate((el) => el.remove());
+    await drawn();
+  }
+  // The browser reads its own pictures.
+  return page.evaluate(
+    async ({ shots, ends }) => {
+      const [seen, withTriangles, withoutTriangles] = await Promise.all(
+        shots.map(async (png) => {
+          const picture = await createImageBitmap(new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], { type: 'image/png' }));
+          const canvas = new OffscreenCanvas(picture.width, picture.height);
+          const pen = canvas.getContext('2d');
+          pen.drawImage(picture, 0, 0);
+          return pen.getImageData(0, 0, picture.width, picture.height);
+        }),
+      );
+      const light = (shot, x, y) => 0.2126 * shot.data[(y * shot.width + x) * 4] + 0.7152 * shot.data[(y * shot.width + x) * 4 + 1] + 0.0722 * shot.data[(y * shot.width + x) * 4 + 2];
+      const { width, height } = withTriangles;
+      /** A quarter of the page's width, from top to bottom. */
+      const quarter = (from) => {
+        let lightness = 0;
+        let covered = 0;
+        const columns = Math.floor(width / 4);
+        for (let y = 0; y < height; y += 1) {
+          for (let x = from; x < from + columns; x += 1) {
+            const at = (y * width + x) * 4;
+            lightness += light(withTriangles, x, y);
+            const differs = [0, 1, 2].reduce((sum, c) => sum + Math.abs(withTriangles.data[at + c] - withoutTriangles.data[at + c]), 0);
+            if (differs >= 3) covered += 1;
+          }
+        }
+        return { lightness: lightness / (columns * height), covered: covered / (columns * height) };
+      };
+      /** An end of the O: the pixel there and the eight around it. */
+      const end = ({ x, y }) => [-1, 0, 1].flatMap((dy) => [-1, 0, 1].map((dx) => light(seen, x + dx, y + dy))).reduce((sum, one) => sum + one, 0) / 9;
+      return { left: quarter(0), right: quarter(width - Math.floor(width / 4)), o: { left: end(ends[0]), right: end(ends[1]) } };
+    },
+    { shots: shots.map((shot) => shot.toString('base64')), ends },
+  );
+}
+
 // ---- The static demo, once per screen size ---------------------------------
 
 async function demoVisit(browser, size) {
@@ -1931,6 +2012,22 @@ async function demoVisit(browser, size) {
     await pins(page).first().waitFor({ state: 'attached', timeout: 30_000 });
     await page.locator('.topbar__me').waitFor();
     check(await page.evaluate(() => typeof window.otsDemo?.skipTime === 'function'), 'the demo controls are missing');
+  });
+
+  // ---- The look ----
+
+  // What the look was asked to be, whatever else changes: every fade runs from light on the left to dark on the
+  // right, the triangles that carry it are small where it is bright and large where it is dark, and the O of the logo
+  // is a dial whose colours run from the lightest at its lower left end to the deepest at its lower right end.
+  await step('the look: the page is brighter and its triangles are smaller on the left than on the right, and the O of the logo is lighter at its lower left end', page, async () => {
+    const { left, right, o } = await lookOf(page);
+    const levels = (n) => Math.round(n);
+    const share = (n) => `${Math.round(n * 100)} %`;
+    check(left.lightness > right.lightness + 8, `the page behind everything should be brighter on the left: its left quarter has a lightness of ${levels(left.lightness)} of 255, its right quarter of ${levels(right.lightness)}`);
+    check(right.covered > 0.3, `the triangles should be large where the page is dark, and they cover ${share(right.covered)} of its right quarter`);
+    check(left.covered > 0.005, `the triangles should still show where the page is bright, and they cover ${share(left.covered)} of its left quarter`);
+    check(right.covered > left.covered + 0.3, `the triangles should cover far less of the page on the left than on the right: they cover ${share(left.covered)} of its left quarter and ${share(right.covered)} of its right quarter`);
+    check(o.left > o.right + 40, `the O of the logo should be lighter at its lower left end than at its lower right end: its lower left end has a lightness of ${levels(o.left)} of 255, its lower right end of ${levels(o.right)}`);
   });
 
   // ---- The host form ----
@@ -2507,6 +2604,9 @@ async function demoVisit(browser, size) {
     } finally {
       await page.setViewportSize(size.viewport);
       await v.become('Demo');
+      // The static demo saves a moment after a change; a reload before that would find Maya still logged in, and the
+      // checks after this one would look at her own activities as their host.
+      await page.waitForTimeout(1200);
       // Loaded anew, the map has no search and is no globe: no other check gets this one's.
       await page.reload();
       await page.locator('.topbar__me').waitFor();

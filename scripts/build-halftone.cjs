@@ -49,7 +49,14 @@ function chance(a, b, salt) {
   return (n >>> 0) / 4294967296;
 }
 
-const number = (n) => String(Math.round(n * 10) / 10);
+// Places are written in tenths of a unit: a twentieth of a pixel or less on any screen.
+const tenths = (n) => Math.round(n * 10);
+/** Numbers one after the other as a path takes them, as short as they can be written: ".5" for 0.5, and no space before a minus. */
+const numbers = (...all) =>
+  all
+    .map((n) => String(n / 10).replace(/^(-?)0\./, '$1.'))
+    .map((text, i) => (i > 0 && !text.startsWith('-') ? ` ${text}` : text))
+    .join('');
 
 /**
  * A strip of the field, `columns` triangles wide. It is `columns * RISE` units wide and repeats downwards.
@@ -59,6 +66,9 @@ function strip(columns, { rows = ROWS, grow = 1, from = SMALLEST, to = LARGEST }
   const width = columns * RISE;
   const height = rows * SIDE;
   let d = '';
+  // Where the triangle before began: each one is written as steps from there, which takes fewer digits than its place
+  // on the strip. The first of a column has nothing before it and is written by its place.
+  let before = null;
 
   function triangle(a, b, c, column, row, kind) {
     const middle = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3];
@@ -66,15 +76,20 @@ function strip(columns, { rows = ROWS, grow = 1, from = SMALLEST, to = LARGEST }
     const stray = (chance(wrap(row, rows), column * 2 + kind, 11) * 2 - 1) * WOBBLE;
     const size = Math.min(0.97, from + (to - from) * along ** grow + stray);
     if (size < LEAST) return;
-    const corners = [a, b, c].map((p) => [middle[0] + (p[0] - middle[0]) * size, middle[1] + (p[1] - middle[1]) * size]);
+    const [top, foot, tip] = [a, b, c].map((p) => [tenths(middle[0] + (p[0] - middle[0]) * size), tenths(middle[1] + (p[1] - middle[1]) * size)]);
     // Only what shows in the strip is drawn; a triangle the top or bottom edge cuts is drawn at both.
-    if (Math.max(...corners.map((p) => p[1])) <= 0 || Math.min(...corners.map((p) => p[1])) >= height) return;
-    d += `M${number(corners[0][0])} ${number(corners[0][1])}L${number(corners[1][0])} ${number(corners[1][1])}L${number(corners[2][0])} ${number(corners[2][1])}Z`;
+    if (foot[1] <= 0 || top[1] >= height * 10) return;
+    // Down its upright side, across to its tip, and closed: "m" and "l" count from where the pen is, and closing puts it back at the start.
+    d += `${before ? `m${numbers(top[0] - before[0], top[1] - before[1])}` : `M${numbers(...top)}`}v${numbers(foot[1] - top[1])}l${numbers(tip[0] - foot[0], tip[1] - foot[1])}z`;
+    before = top;
   }
 
   for (let column = 0; column < columns; column += 1) {
     const left = column * RISE;
     const right = left + RISE;
+    // Every column starts from its place on the strip again, so that whatever a browser loses in adding up the steps
+    // never grows across the strip.
+    before = null;
     // On every second upright line the corners sit half a side lower.
     const onLeft = (column % 2) * (SIDE / 2);
     const onRight = ((column + 1) % 2) * (SIDE / 2);
@@ -102,19 +117,26 @@ const ON_PAGE = 0.46;
 const ON_DARK = 0.5;
 const ON_LIGHT = 0.2;
 
-// The page's strip is as wide as the window, so a wide window gets one with more columns: a triangle stays between
-// about 30 and 55 pixels wide on every screen.
+// The page's strip is as wide as the window, so a wider window gets one with more columns: a triangle stays between
+// about 36 and 50 pixels wide on every screen up to 2700 pixels. Each strip has about a third more columns than the
+// one before it, so a window that is dragged wider never sees the triangles shrink by more than that at once.
 const PAGE = [
-  { upTo: 480, columns: 9 },
-  { upTo: 860, columns: 16 },
-  { upTo: 1280, columns: 24 },
-  { upTo: 1700, columns: 32 },
-  { upTo: 2200, columns: 42 },
+  { upTo: 450, columns: 9 },
+  { upTo: 600, columns: 12 },
+  { upTo: 800, columns: 16 },
+  { upTo: 1100, columns: 22 },
+  { upTo: 1500, columns: 30 },
+  { upTo: 2000, columns: 40 },
   { upTo: Infinity, columns: 54 },
 ];
-// Things inside a page are narrower: banners and cards; buttons, which are wide but low; and pills, pins and tiles.
+// Things inside a page are narrower: banners and cards; buttons as wide as their card, which are wide but low, and
+// buttons only as wide as their words; and pills, pins and tiles. Each gets the strip that leaves its triangles
+// some 9 to 30 pixels wide: smaller ones are dust, larger ones no longer read as a field on so small a thing.
+// A wide page stretches a few of them further (a group's clock and the button under it are 734 pixels on a laptop):
+// those go up to 60, a little coarser than the page around them, and are too few for a strip of their own.
 const MEDIUM = 12;
-const BUTTON = 14;
+const WIDE_BUTTON = 14;
+const BUTTON = 8;
 const SMALL = 6;
 
 const root = path.join(__dirname, '..');
@@ -125,6 +147,7 @@ const css =
   `/* ${note} */\n\n:root {\n` +
   `  /* The field of triangles as strips: small on the left, large on the right, repeating downwards. */\n` +
   `  --tri-md-img: ${asUrl(picture(strip(MEDIUM), INK, ON_DARK))};\n` +
+  `  --tri-btn-wide-img: ${asUrl(picture(strip(WIDE_BUTTON, { rows: 2 }), INK, ON_DARK))};\n` +
   `  --tri-btn-img: ${asUrl(picture(strip(BUTTON, { rows: 2 }), INK, ON_DARK))};\n` +
   `  --tri-sm-img: ${asUrl(picture(strip(SMALL), INK, ON_DARK))};\n` +
   `  /* The same for light fades. */\n` +
@@ -234,4 +257,4 @@ drawInto(
     .concat([`<g class="whole">${wedges(DIAL.ice)}<path fill="url(#mark-halftone)" d="${ringPiece(50, 50, RING.outer, RING.inner, RING.from, RING.to)}"/></g>`]),
 );
 
-console.log(`Halftone written: ${css.length} bytes of CSS, strips of ${[...PAGE.map((p) => p.columns), MEDIUM, BUTTON, SMALL].join(', ')} columns.`);
+console.log(`Halftone written: ${css.length} bytes of CSS, strips of ${[...PAGE.map((p) => p.columns), MEDIUM, WIDE_BUTTON, BUTTON, SMALL].join(', ')} columns.`);
