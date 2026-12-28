@@ -30,6 +30,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { pinsOnMap } = require('./map-pins.cjs');
+const { WHOLE_EARTH_SHARE, WHOLE_WORLD, flatAtRest, flatFromFor, flatNow, globeAtRest, globeNow, groundAgrees } = require('./globe-check.cjs');
 
 const [baseUrl, memoryUrl, singleFileUrl] = process.argv.slice(2);
 if (!baseUrl) {
@@ -927,7 +928,8 @@ async function offlineMapVisit(browser) {
   });
 
   await step('offline map: jumping between the demo cities keeps the page answering', page, async () => {
-    const offered = await jump.locator('option:not([disabled])').evaluateAll((options) => options.map((option) => option.value));
+    // The last entry of the picker is the whole world: that is the globe, which has steps of its own below.
+    const offered = (await jump.locator('option:not([disabled])').evaluateAll((options) => options.map((option) => option.value))).filter((value) => value !== WHOLE_WORLD);
     check(offered.length >= 2, 'expected several demo cities to jump between');
     // Round the world and back home, so every leg is flown, the long ones included.
     for (const city of [...offered, offered[0]]) {
@@ -1038,46 +1040,95 @@ async function offlineMapVisit(browser) {
     await longestBusy();
   });
 
-  await step('offline map: zooming all the way out keeps the page answering', page, async () => {
-    const zoomOut = page.locator('.leaflet-control-zoom-out');
+  const globeUp = () => page.locator('.explore__map .globe:not(.is-leaving)').count();
+
+  await step('offline map: zooming all the way out keeps the page answering, through the hand-over to the globe and on to the whole Earth', page, async () => {
+    // The zoom-out button of the flat map as far as the flat map goes, then the one of the globe that takes over from it.
+    const zoomOut = () => page.locator('.explore__map .globe:not(.is-leaving) .globe__zoomout, .explore__map .map-canvas:not(.is-under-globe) .leaflet-control-zoom-out').first();
+    const ranOut = () => zoomOut().evaluate((button) => button.classList.contains('leaflet-disabled') || button.getAttribute('aria-disabled') === 'true');
+    const box = (await flatNow(page)).box;
+    const floor = flatFromFor(box.width, box.height);
     let clicks = 0;
-    while (!(await zoomOut.evaluate((button) => button.classList.contains('leaflet-disabled')))) {
-      check(++clicks <= 25, 'the zoom-out button never ran out');
-      await staysResponsive(page, `zooming out ${clicks} times`, () => zoomOut.click(), 700);
+    let onFlat = 0;
+    while (!(await ranOut())) {
+      check(++clicks <= 25, 'the zoom-out buttons never ran out');
+      if (!(await globeUp())) {
+        onFlat = clicks;
+        const flat = await flatNow(page);
+        check(flat.zoom > floor - 0.01, `the flat map is at zoom ${flat.zoom}: below zoom ${floor} the globe should have taken over`);
+        if (Math.abs(flat.zoom - floor) < 0.01) {
+          // The furthest the flat map goes. From this far away there is no street to be seen anywhere: the same count that found them in the cities finds none.
+          let view = null;
+          for (const until = Date.now() + 15_000; Date.now() < until && !(view && view.drawn); await sleep(100)) view = await mapView(page);
+          const share = await shareOfColours(page, STREET_COLOURS);
+          check(share < STREET_SHARE / 4, `expected no streets on the map of a continent, but ${(share * 100).toFixed(1)}% of it has their colour`);
+        }
+      }
+      await staysResponsive(page, `zooming out ${clicks} times`, () => zoomOut().click(), 700);
       const busy = await longestBusy();
       check(busy <= BUSY_MS, `the page was busy for ${busy} ms in one go while zooming out ${clicks} times`);
     }
     check(clicks >= 8, `expected to zoom out at least 8 times from the opening view, managed ${clicks}`);
-    // From this far away there is no street to be seen anywhere: the same count that found them in the cities finds none.
-    const share = await shareOfColours(page, STREET_COLOURS);
-    check(share < STREET_SHARE / 4, `expected no streets on the map of the whole world, but ${(share * 100).toFixed(1)}% of it has their colour`);
+    check(onFlat >= 6 && clicks - onFlat >= 2, `expected the flat map to take most of the way out and the globe the rest, it was ${onFlat} and ${clicks - onFlat} presses`);
+    // As far out as it goes: the whole Earth, drawn from the map of the world that came with the app.
+    const view = await globeAtRest(page);
+    const whole = (WHOLE_EARTH_SHARE / 2) * Math.min(view.box.width, view.box.height);
+    check(Math.abs(view.radius - whole) < 1.5, `as far out as it goes the globe has a radius of ${view.radius} px, the whole Earth on this map is ${whole.toFixed(1)}`);
+    const ground = await groundAgrees(page, view);
+    check(ground.wrong.length === 0 && ground.land >= 1 && ground.water >= 1, `the globe should show the Earth (${ground.land} places on land and ${ground.water} at sea were looked at): ${ground.wrong.join('; ')}`);
+    check(view.marks.some((mark) => mark.shows), 'no activity is marked on the side of the globe that faces');
+    check(/Natural Earth/.test(await page.locator('.globe__credit').innerText()), 'the globe does not say where its map of the world comes from');
   });
 
   await step('offline map: "Take me there" brings the pins back', page, async () => {
-    // Drag the map sideways until no pin is left in view; the list then offers the way back.
-    const box = await page.locator('.map-canvas').first().boundingBox();
-    const takeMeThere = page.getByRole('button', { name: 'Take me there' });
-    for (let drags = 0; drags < 4 && !(await takeMeThere.isVisible()); drags++) {
-      await page.mouse.move(box.x + box.width * 0.15, box.y + box.height / 2);
-      await page.mouse.down();
-      await page.mouse.move(box.x + box.width * 0.9, box.y + box.height / 2, { steps: 8 });
-      await page.mouse.up();
-      await sleep(500);
+    // The globe is turned to the far south of the Pacific, where nothing is on, and zoomed in there until the flat
+    // map takes over: no pin is in view then, and the list offers the way back.
+    await page.locator('.explore__map .globe').focus();
+    const south = (view) => view.lat < -52 && view.lat > -66;
+    const west = (view) => view.lng < -105 && view.lng > -150;
+    let view = await globeAtRest(page);
+    for (let presses = 0; presses < 40 && !(south(view) && west(view)); presses++) {
+      await page.keyboard.press(!south(view) ? (view.lat > -59 ? 'ArrowDown' : 'ArrowUp') : view.lng > -127 ? 'ArrowLeft' : 'ArrowRight');
+      await sleep(80);
+      view = await globeAtRest(page);
     }
+    check(south(view) && west(view), `the arrow keys never brought the globe over the South Pacific: it looks at ${view.lat}, ${view.lng}`);
+    for (let presses = 0; await globeUp(); presses++) {
+      check(presses < 10, 'the plus key never brought the flat map back');
+      await staysResponsive(page, 'zooming the globe in', () => page.keyboard.press('='), 500);
+    }
+    const flat = await flatAtRest(page);
+    check(Math.abs(flat.lat - view.lat) < 2 && Math.abs(flat.lng - view.lng) < 2, `the flat map took over at ${flat.lat.toFixed(1)}, ${flat.lng.toFixed(1)}, the globe was looking at ${view.lat}, ${view.lng}`);
+    const takeMeThere = page.getByRole('button', { name: 'Take me there' });
+    await takeMeThere.waitFor();
+    check((await pins(page).count()) === 0, 'there are pins in the far south of the Pacific');
     await staysResponsive(page, 'pressing "Take me there"', () => takeMeThere.click(), 2500);
     await page.locator('.acard').first().waitFor();
-    await longestBusy();
+    // The activities are in cities an ocean apart: the way back to all of them is the globe, turned to face them.
+    const back = await globeAtRest(page);
+    const facing = back.marks.filter((mark) => mark.shows).reduce((sum, mark) => sum + mark.ids.length, 0);
+    const all = back.marks.reduce((sum, mark) => sum + mark.ids.length, 0);
+    check(facing > 0 && facing >= all / 2, `"Take me there" turned the globe so that ${facing} of the ${all} activities are on the side that faces`);
+    const busy = await longestBusy();
+    check(busy <= BUSY_MS, `the page was busy for ${busy} ms in one go on the way back to the activities`);
   });
 
-  await step('offline map: zooming all the way in keeps the page answering', page, async () => {
-    const zoomIn = page.locator('.leaflet-control-zoom-in');
+  await step('offline map: zooming all the way in keeps the page answering, from the whole Earth through the hand-over down to the streets', page, async () => {
+    const zoomIn = () => page.locator('.explore__map .globe:not(.is-leaving) .globe__zoomin, .explore__map .map-canvas:not(.is-under-globe) .leaflet-control-zoom-in').first();
+    await page.locator('.citypick select').selectOption(WHOLE_WORLD);
+    await globeAtRest(page);
+    await longestBusy();
     let clicks = 0;
-    while (!(await zoomIn.evaluate((button) => button.classList.contains('leaflet-disabled')))) {
-      check(++clicks <= 25, 'the zoom-in button never ran out');
-      await staysResponsive(page, `zooming in ${clicks} times`, () => zoomIn.click(), 500);
+    let onGlobe = 0;
+    while (!(await zoomIn().evaluate((button) => button.classList.contains('leaflet-disabled')))) {
+      check(++clicks <= 30, 'the zoom-in buttons never ran out');
+      if (await globeUp()) onGlobe = clicks;
+      await staysResponsive(page, `zooming in ${clicks} times`, () => zoomIn().click(), 500);
       const busy = await longestBusy();
       check(busy <= BUSY_MS, `the page was busy for ${busy} ms in one go while zooming in ${clicks} times`);
     }
+    check(onGlobe >= 2, `expected the globe to take the first presses on the way in, it took ${onGlobe}`);
+    check((await globeNow(page)) === null, 'the globe is still up after zooming all the way in');
     const view = await mapView(page);
     check(view && view.zoom >= 18, `expected to get as close as zoom 18, got to ${view && view.zoom}`);
   });
@@ -1101,6 +1152,36 @@ async function offlineMapVisit(browser) {
       check(share >= STREET_SHARE, `expected streets on the opening view of the one-file demo, but only ${(share * 100).toFixed(1)}% of it has their colour`);
       const fetched = asked.filter((url) => url !== singleFileUrl && !/^(data|blob|about):/.test(url) && !OUTSIDE_WORLD.test(new URL(url).hostname));
       check(fetched.length === 0, `the one-file demo should need nothing but itself, it asked for ${fetched.join(', ')}`);
+    });
+
+    await step('globe: the one-file demo has the Earth inside it, also in a sandboxed frame, and asks for nothing to draw it', page, async () => {
+      // The frame of the step before: nothing can be fetched or stored in there, and the tiles of the real map are out of reach.
+      const asked = [];
+      page.on('request', (request) => asked.push(request.url()));
+      const app = page.frameLocator('iframe');
+      await app.locator('.citypick select').selectOption(WHOLE_WORLD);
+      const view = await globeAtRest(app);
+      const whole = (WHOLE_EARTH_SHARE / 2) * Math.min(view.box.width, view.box.height);
+      check(Math.abs(view.radius - whole) < 1.5, `"The whole world" shows a globe with a radius of ${view.radius} px, the whole Earth in this frame is ${whole.toFixed(1)}`);
+      const ground = await groundAgrees(app, view);
+      check(ground.wrong.length === 0 && ground.land >= 1 && ground.water >= 1, `the globe in the frame should show the Earth (${ground.land} places on land and ${ground.water} at sea were looked at): ${ground.wrong.join('; ')}`);
+      check(view.marks.some((mark) => mark.shows), 'no activity is marked on the side of the globe that faces');
+      await app.locator('.listhead h1', { hasText: /^\d+ activit(y|ies) around the world$/ }).waitFor();
+      // The keyboard turns it in there too, and zooming in brings the flat map back.
+      await app.locator('.explore__map .globe').focus();
+      await page.keyboard.press('ArrowRight');
+      await sleep(100);
+      const turned = await globeAtRest(app);
+      check(turned.lng !== view.lng, 'the right arrow did not turn the globe in the frame');
+      for (let presses = 0; await app.locator('.explore__map .globe:not(.is-leaving)').count(); presses++) {
+        check(presses < 10, 'the plus key never brought the flat map back in the frame');
+        await page.keyboard.press('=');
+        await sleep(450);
+      }
+      const flat = await flatAtRest(app);
+      check(Math.abs(flat.zoom - turned.flatFrom) < 0.01, `in the frame the flat map took over at zoom ${flat.zoom}, it should at ${turned.flatFrom}`);
+      const fetched = asked.filter((url) => url !== singleFileUrl && !/^(data|blob|about):/.test(url) && !OUTSIDE_WORLD.test(new URL(url).hostname));
+      check(fetched.length === 0, `the globe of the one-file demo should need nothing but the file, it asked for ${fetched.join(', ')}`);
     });
   }
 
@@ -1827,6 +1908,36 @@ async function keptCopyVisit(browser) {
     await waitForMap(page);
     check((await pins(page).count()) > 0, 'no pins on the map after reloading without a connection');
     await page.locator('.leaflet-control-attribution', { hasText: 'Offline map' }).waitFor();
+  });
+
+  await step('kept copy: with every connection cut, zooming far out still brings the globe, with the Earth drawn on it and the activities marked', page, async () => {
+    await page.locator('.explore__map .map-canvas').focus();
+    for (let presses = 0; !(await page.locator('.explore__map .globe:not(.is-leaving)').count()); presses++) {
+      check(presses < 25, 'the minus key never brought the globe');
+      await page.keyboard.press('-');
+      await sleep(350);
+    }
+    // On to the whole Earth.
+    for (let presses = 0; presses < 6; presses++) {
+      await page.keyboard.press('-');
+      await sleep(150);
+    }
+    const view = await globeAtRest(page);
+    const whole = (WHOLE_EARTH_SHARE / 2) * Math.min(view.box.width, view.box.height);
+    check(Math.abs(view.radius - whole) < 1.5, `as far out as it goes the globe has a radius of ${view.radius} px, the whole Earth on this map is ${whole.toFixed(1)}`);
+    const ground = await groundAgrees(page, view);
+    check(ground.wrong.length === 0 && ground.land >= 1 && ground.water >= 1, `without a connection the globe should still show the Earth (${ground.land} places on land and ${ground.water} at sea were looked at): ${ground.wrong.join('; ')}`);
+    const marked = view.marks.reduce((sum, mark) => sum + mark.ids.length, 0);
+    const listed = Number(/^(\d+) activit(?:y|ies) around the world$/.exec(await page.locator('.listhead h1').innerText())?.[1]);
+    check(listed > 0 && marked === listed && view.marks.some((mark) => mark.shows), `the list of the world has ${listed} activities, the globe marks ${marked}`);
+    // And back down to the flat map, which is the offline one.
+    for (let presses = 0; await page.locator('.explore__map .globe:not(.is-leaving)').count(); presses++) {
+      check(presses < 10, 'the plus key never brought the flat map back');
+      await page.keyboard.press('=');
+      await sleep(450);
+    }
+    await flatAtRest(page);
+    await page.locator('.map-canvas .leaflet-control-attribution', { hasText: 'Offline map' }).first().waitFor();
   });
 
   await step('kept copy: a window opened while cut off starts too, on the screen its address names', page, async () => {
