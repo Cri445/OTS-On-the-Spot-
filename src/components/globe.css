@@ -1,0 +1,346 @@
+/* The globe the map turns into when it is zoomed out beyond a continent (Globe.tsx). It floats on the galaxy
+   behind the page: nothing here paints a background behind it. */
+
+.globe {
+  position: absolute;
+  inset: 0;
+  /* Over the flat map it takes over from, under the buttons that float over both. */
+  z-index: 1;
+  overflow: hidden;
+  outline: none;
+  cursor: grab;
+  /* Every touch is the globe's own: the browser neither scrolls nor zooms the page under it. */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  animation: globe-arrives 0.14s ease-out;
+}
+
+@keyframes globe-arrives {
+  from {
+    opacity: 0;
+  }
+}
+
+.globe.is-turning {
+  cursor: grabbing;
+}
+
+/* The flat map is back underneath: the globe fades away over it. */
+.globe.is-leaving {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease-out;
+}
+
+.globe__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Reached with the keyboard, the globe shows a ring just inside the edge of the map, as nothing else here has an edge to put one around. */
+.globe:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  border: 3px solid var(--focus);
+  border-radius: 27px;
+  pointer-events: none;
+}
+
+/* For a screen reader only. */
+.globe__hint {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* While the globe is up the flat map waits underneath, out of sight and out of reach. It fades as the globe
+   arrives, so that the corners the globe leaves bare go over to the galaxy without a jump. */
+.map-canvas.is-under-globe {
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity 0.25s ease-out,
+    visibility 0s 0.25s;
+}
+
+/* ---- Marks ---- */
+
+/* A mark is a button of a size a finger can hit, with the dot that is seen in its middle. Globe.tsx moves it to its place. */
+.globe__mark {
+  --dot: var(--ink);
+  --glow: var(--spot);
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: -16px 0 0 -16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+  will-change: transform;
+}
+
+.globe__mark[hidden] {
+  display: none;
+}
+
+.globe__mark--calm {
+  --dot: var(--calm);
+  --glow: #37d3e0;
+}
+
+.globe__mark--lively {
+  --dot: var(--lively);
+  --glow: #a48bff;
+}
+
+.globe__mark--active {
+  --dot: var(--active);
+  --glow: #ff8d6b;
+}
+
+.globe__dot {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--dot);
+  box-shadow:
+    0 0 0 1px rgba(7, 12, 46, 0.16),
+    0 0 11px 3px color-mix(in srgb, var(--glow) 72%, transparent),
+    0 1px 4px rgba(7, 12, 46, 0.35);
+  transition: transform 0.12s;
+}
+
+/* A featured activity wears the brand's dark ring inside the white one, and glows further. */
+.globe__mark.is-featured {
+  z-index: 1;
+}
+
+.globe__mark.is-featured .globe__dot {
+  width: 21px;
+  height: 21px;
+  border: 3px solid var(--navy);
+  box-shadow:
+    0 0 0 2px #fff,
+    0 0 16px 6px color-mix(in srgb, var(--glow) 85%, transparent),
+    0 1px 5px rgba(7, 12, 46, 0.4);
+}
+
+/* A mark that stands for several: their number on white, in a ring shared out between their vibes. */
+.globe__mark.is-many {
+  z-index: 2;
+}
+
+.globe__mark.is-many .globe__dot {
+  width: calc(20px + var(--digits, 1) * 5px);
+  height: calc(20px + var(--digits, 1) * 5px);
+  padding: 3.5px;
+  border: 0;
+  background: var(--ring, var(--dot));
+  box-shadow:
+    0 0 0 1.5px #fff,
+    0 0 15px 5px color-mix(in srgb, var(--glow) 70%, transparent),
+    0 2px 6px rgba(7, 12, 46, 0.4);
+}
+
+.globe__mark.is-many b {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: #fff;
+  color: var(--ink);
+  font: 700 11.5px/1 var(--font-display);
+  letter-spacing: -0.01em;
+}
+
+.globe__mark:hover,
+.globe__mark:focus-visible,
+.globe__mark.is-hover,
+.globe__mark.is-noted {
+  z-index: 3;
+}
+
+.globe__mark:hover .globe__dot,
+.globe__mark:focus-visible .globe__dot,
+.globe__mark.is-hover .globe__dot,
+.globe__mark.is-noted .globe__dot {
+  transform: scale(1.22);
+}
+
+.globe__mark:focus-visible {
+  outline: none;
+}
+
+.globe__mark:focus-visible .globe__dot,
+.globe__mark.is-hover .globe__dot {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+/* The activity a card of the list is pointed at: a white ring, so it is told from the keyboard's. */
+.globe__mark.is-hover:not(:focus-visible) .globe__dot {
+  outline-color: #fff;
+}
+
+@media (pointer: coarse) {
+  .globe__mark {
+    width: 40px;
+    height: 40px;
+    margin: -20px 0 0 -20px;
+  }
+}
+
+/* What a mark stands for, said in a small card when it is pointed at or the keyboard is on it. A light surface of
+   its own: it sets the dark text itself (see "Light surfaces" in styles.css). */
+.globe__note {
+  --text: var(--ink);
+  --text-soft: var(--ink-soft);
+  --text-muted: var(--muted);
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 4;
+  display: grid;
+  gap: 1px;
+  max-width: min(250px, calc(100% - 16px));
+  padding: 7px 12px 8px;
+  border-radius: 14px;
+  background: var(--card);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  font: 400 13px/1.3 var(--font-body);
+  pointer-events: none;
+}
+
+.globe__note[hidden] {
+  display: none;
+}
+
+.globe__note strong {
+  font: 700 13.5px/1.25 var(--font-display);
+}
+
+.globe__note span {
+  color: var(--text-muted);
+}
+
+/* ---- Zoom buttons and the credit line, where the flat map has its own ---- */
+
+.globe__zoom,
+.globe__credit {
+  --text: var(--ink);
+  --text-soft: var(--ink-soft);
+  --text-muted: var(--muted);
+  position: absolute;
+  z-index: 5;
+  cursor: auto;
+}
+
+.globe__zoom {
+  right: 14px;
+  bottom: 36px;
+  display: grid;
+  border: 2px solid rgba(0, 0, 0, 0.2);
+  border-radius: 4px;
+  background-clip: padding-box;
+}
+
+.globe__zoom button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  background: #fff;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.globe__zoom button:first-child {
+  border-bottom: 1px solid #ccc;
+  border-radius: 2px 2px 0 0;
+}
+
+.globe__zoom button:last-child {
+  border-radius: 0 0 2px 2px;
+}
+
+.globe__zoom button:hover {
+  background: #f4f4f4;
+}
+
+.globe__zoom button[aria-disabled='true'] {
+  background: #f4f4f4;
+  color: #bbb;
+  cursor: default;
+}
+
+.globe__zoom button:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 1px;
+  z-index: 1;
+}
+
+.globe__credit {
+  right: 14px;
+  bottom: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.8);
+  color: #333;
+  font: 10.5px/1.4 var(--font-body);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.globe__credit a {
+  color: #0078a8;
+  text-decoration: none;
+}
+
+.globe__credit a:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 860px) {
+  /* On a phone the map has no zoom buttons, and neither has the globe: two fingers do it, or two taps. */
+  .globe__zoom {
+    display: none;
+  }
+
+  .globe__credit {
+    right: 8px;
+    bottom: 3px;
+  }
+
+  .globe:focus-visible::after {
+    inset: 3px;
+    border-radius: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map-canvas.is-under-globe {
+    transition: none;
+  }
+}
