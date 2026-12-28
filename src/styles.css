@@ -4365,6 +4365,8 @@ a.hostline:hover strong {
   .ticket__stub {
     border-top: 2px dashed var(--ink);
     border-left: 0;
+    /* Lying across the whole ticket it is twice as wide as standing beside it, and takes a strip with twice the triangles. */
+    background: var(--tri-md-sky), var(--grad-accent);
   }
 
   .hostrow,
