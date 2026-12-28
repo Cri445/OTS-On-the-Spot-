@@ -136,6 +136,42 @@ export function comparableAmount(amount: number, from: string, to: string): numb
 
 // ---- Writing amounts --------------------------------------------------------
 
+/** The sign a currency is written with in a language, with what the eye does not tell apart taken out: "F CFA" and "FCFA" are both "fcfa". */
+const signOf = (currency: string, locale: string | undefined): string =>
+  new Intl.NumberFormat(locale, { style: 'currency', currency })
+    .formatToParts(1)
+    .filter((part) => part.type === 'currency')
+    .map((part) => part.value)
+    .join('')
+    .replace(/[\s.]/g, '')
+    .toLowerCase();
+
+const alikeIn = new Map<string, ReadonlySet<string>>();
+
+/**
+ * The currencies that are written alike in a language. The two CFA francs are "F CFA" and "FCFA" nearly everywhere:
+ * two different monies, of West and of Central Africa, whose activities lie side by side on the map. Looked for
+ * among every currency OTS prices in, once per language, so that no other pair goes unnoticed where a language
+ * has one.
+ */
+function writtenAlike(locale: string | undefined): ReadonlySet<string> {
+  const key = locale ?? '';
+  let found = alikeIn.get(key);
+  if (!found) {
+    const bySign = new Map<string, string[]>();
+    for (const code of CURRENCIES) {
+      const sign = signOf(code, locale);
+      bySign.set(sign, [...(bySign.get(sign) ?? []), code]);
+    }
+    found = new Set([...bySign.values()].filter((codes) => codes.length > 1).flat());
+    alikeIn.set(key, found);
+  }
+  return found;
+}
+
+/** A currency is written with its sign, and with its code where the sign is another currency's too: "XOF 5,000", "XAF 5,000". */
+const written = (currency: string, locale: string | undefined): 'symbol' | 'code' => (writtenAlike(locale).has(currency) ? 'code' : 'symbol');
+
 /** "$12", "$12.50", "CHF 12", "¥1,800": a round amount without its decimals. `locale` is the reader's unless given. */
 export function formatMoney(cents: number, currency: string, locale?: string): string {
   const decimals = currencyDecimals(currency);
@@ -143,6 +179,7 @@ export function formatMoney(cents: number, currency: string, locale?: string): s
   return new Intl.NumberFormat(locale, {
     style: 'currency',
     currency,
+    currencyDisplay: written(currency, locale),
     minimumFractionDigits: whole ? 0 : decimals,
     maximumFractionDigits: decimals,
   }).format(cents / minorPerMajor(currency));
@@ -151,7 +188,7 @@ export function formatMoney(cents: number, currency: string, locale?: string): s
 /** "$12.00": every decimal the currency has, also for a round amount. */
 export function formatMoneyExact(cents: number, currency: string, locale?: string): string {
   const decimals = currencyDecimals(currency);
-  return new Intl.NumberFormat(locale, { style: 'currency', currency, minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(cents / minorPerMajor(currency));
+  return new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: written(currency, locale), minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(cents / minorPerMajor(currency));
 }
 
 /** An amount as plain digits in the currency's own decimals, for a form field or a spreadsheet: "12.50", "1800", "0.300". */

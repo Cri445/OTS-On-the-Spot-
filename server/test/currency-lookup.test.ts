@@ -243,6 +243,39 @@ test('currency: amounts are written with the decimals their currency has', () =>
   assert.deepEqual([plainAmount(1250, 'USD'), plainAmount(1800, 'JPY'), plainAmount(300, 'KWD')], ['12.50', '1800', '0.300']);
 });
 
+test('currency: no two currencies are written alike, in any language tried: the two CFA francs go by their codes', () => {
+  // What the eye tells apart of an amount: its sign, without the digits, the spaces and the marks between them.
+  const signIn = (currency: string, locale: string) =>
+    formatMoney(123_400, currency, locale)
+      .replace(/[\p{Nd}\p{Z}\p{Cf}.,'\u2019\u066b\u066c]/gu, '')
+      .toLowerCase();
+  // West and Central Africa were both "F CFA 5,000" and "FCFA 5,000" in most languages: two monies, one look.
+  const said = (cents: number, currency: string, locale: string) => formatMoney(cents, currency, locale).replace(/\s/g, ' ');
+  assert.deepEqual([said(5000, 'XOF', 'en-US'), said(5000, 'XAF', 'en-US')], ['XOF 5,000', 'XAF 5,000']);
+  assert.deepEqual([said(5000, 'XOF', 'fr-FR'), said(5000, 'XAF', 'fr-FR')], ['5 000 XOF', '5 000 XAF']);
+  assert.equal(formatMoneyExact(5000, 'XOF', 'en-US').replace(/\s/g, ' '), 'XOF 5,000');
+  // In words they always differed, and still do.
+  assert.deepEqual([currencyName('XOF', 'en'), currencyName('XAF', 'en')], ['West African CFA francs', 'Central African CFA francs']);
+  // The many dollars, pesos, francs, pounds and rupees keep the signs a reader of each language knows them by.
+  const kept = { USD: '$', CAD: 'CA$', AUD: 'A$', NZD: 'NZ$', HKD: 'HK$', MXN: 'MX$', XCD: 'EC$', TWD: 'NT$', ARS: 'ARS', CLP: 'CLP', COP: 'COP', CHF: 'CHF', CDF: 'CDF', XPF: 'CFPF', GBP: '£', EGP: 'EGP', INR: '₹', PKR: 'PKR', IDR: 'IDR' };
+  for (const [currency, sign] of Object.entries(kept)) assert.equal(signIn(currency, 'en-US'), sign.toLowerCase(), `${currency} in en-US`);
+  assert.deepEqual([said(1200, 'CAD', 'en-CA'), said(1200, 'USD', 'en-CA'), said(1200, 'AUD', 'en-AU'), said(1200, 'USD', 'en-AU')], ['$12', 'US$12', '$12', 'USD 12']);
+
+  // Every currency OTS prices in against every other, where the app's visitors read: nothing is written like anything else.
+  const LOCALES = [
+    'en-US', 'en-GB', 'en-CA', 'en-AU', 'en-NZ', 'en-SG', 'en-HK', 'en-ZA', 'en-NG', 'en-KE', 'en-IN', 'en-PK', 'en-PH', 'en-JM', 'en-GH', 'en-CM', 'es-ES', 'es-MX', 'es-AR', 'es-CO', 'es-CL',
+    'es-UY', 'es-DO', 'es-CU', 'es-US', 'fr-FR', 'fr-CH', 'fr-CA', 'fr-SN', 'fr-CI', 'fr-CM', 'fr-GA', 'fr-CD', 'fr-CG', 'fr-BI', 'fr-RW', 'fr-DJ', 'fr-KM', 'fr-GN', 'fr-PF', 'pt-BR', 'pt-PT',
+    'pt-GW', 'de-DE', 'de-CH', 'it-IT', 'nl-NL', 'sv-SE', 'nb-NO', 'da-DK', 'is-IS', 'pl-PL', 'tr-TR', 'ru-RU', 'ar-EG', 'ar-SA', 'ar-LB', 'ar-SD', 'fa-IR', 'ur-PK', 'hi-IN', 'bn-BD', 'ne-NP',
+    'si-LK', 'th-TH', 'vi-VN', 'id-ID', 'fil-PH', 'zh-CN', 'zh-TW', 'zh-HK', 'ja-JP', 'ko-KR', 'sw-KE', 'sw-CD', 'ha-NG', 'wo-SN', 'ln-CD',
+  ];
+  for (const locale of LOCALES) {
+    const bySign = new Map<string, string[]>();
+    for (const currency of CURRENCIES) bySign.set(signIn(currency, locale), [...(bySign.get(signIn(currency, locale)) ?? []), currency]);
+    const alike = [...bySign].filter(([, codes]) => codes.length > 1).map(([sign, codes]) => `${codes.join(' and ')} are both "${sign}"`);
+    assert.deepEqual(alike, [], `in ${locale}`);
+  }
+});
+
 test('currency: a currency and a country are named the way they stand in a sentence', () => {
   assert.deepEqual(['USD', 'CHF', 'JPY', 'EUR', 'GBP'].map((c) => currencyName(c, 'en')), ['US dollars', 'Swiss francs', 'Japanese yen', 'euros', 'British pounds']);
   assert.deepEqual(['CH', 'JP', 'US'].map((c) => countryName(c, 'en')), ['Switzerland', 'Japan', 'United States']);
