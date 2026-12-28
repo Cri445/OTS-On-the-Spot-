@@ -156,14 +156,28 @@ export function Intro({ onDone }: { onDone: () => void }) {
     } catch {
       /* private mode: it will simply play again next time */
     }
+  }, []);
+
+  /*
+   * From one phase to the next. The pieces fly by the clock of the browser's animations, and on a busy page that
+   * clock starts some frames after a timer set here would. The ring in one piece takes the pieces' place, so it must
+   * not come before the last of them has landed: that piece says so itself (see `landed`). The wait in 'fly' is only
+   * for when no landing is heard of, long after the 1.8 seconds a flight takes: without movement, or in a tab nobody
+   * is looking at.
+   */
+  useEffect(() => {
     const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const timers = [
-      setTimeout(() => setPhase('set'), calm ? 0 : 1800),
-      setTimeout(() => setPhase('leave'), calm ? 700 : 2350),
-      setTimeout(onDone, calm ? 1000 : 2700),
-    ];
-    return () => timers.forEach(clearTimeout);
-  }, [onDone]);
+    const timer =
+      phase === 'fly'
+        ? setTimeout(() => setPhase('set'), calm ? 0 : 2600)
+        : phase === 'set'
+          ? setTimeout(() => setPhase('leave'), calm ? 700 : 550)
+          : setTimeout(onDone, calm ? 300 : 350);
+    return () => clearTimeout(timer);
+  }, [phase, onDone]);
+
+  // Said by the last piece, which sets off last and so lands last.
+  const landed = () => setPhase((now) => (now === 'fly' ? 'set' : now));
 
   return (
     <div className={`opening is-${phase}`} onClick={onDone} aria-hidden>
@@ -173,7 +187,7 @@ export function Intro({ onDone }: { onDone: () => void }) {
           {paints}
         </svg>
         {pieces.map((p, i) => (
-          <svg key={i} className="opening__piece" viewBox="0 0 100 100" style={p.style} focusable="false">
+          <svg key={i} className="opening__piece" viewBox="0 0 100 100" style={p.style} focusable="false" onAnimationEnd={i === pieces.length - 1 ? landed : undefined}>
             {wear(p.d)}
           </svg>
         ))}
