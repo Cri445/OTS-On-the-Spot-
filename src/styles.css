@@ -2198,6 +2198,13 @@ textarea.input {
   color: #fff;
 }
 
+/* The tail takes its background from the pin, and a whole fade with a whole strip of triangles squeezed into its ten
+   pixels is a smudge. It shows the stretch of the fade it hangs under, the middle, and no triangles. A pin that is
+   full or selected has put the fade away (see below), and its tail goes on taking what the pin has. */
+.pin-anchor:not(.is-selected) .pin.is-featured:not(.is-full)::after {
+  background: var(--grad-action) 50% 50% / 600% 100%;
+}
+
 .pin.is-featured .pin__icon {
   color: var(--sky);
 }
