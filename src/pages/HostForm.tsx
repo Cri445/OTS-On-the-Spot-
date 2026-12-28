@@ -241,8 +241,8 @@ export function HostForm() {
   }, [placeQuery, placeAsked, toast]);
 
   const priceCents = parseAmount(d.price, currency);
-  // The price was typed in other money than the pin is in now, and has not been looked at since.
-  const priceTypedIn = hasPrice && currencyWas !== null && currencyWas !== currency ? currencyWas : null;
+  // The price was typed in other money than the pin is in now, and has not been looked at since. Free is free in any money.
+  const priceTypedIn = hasPrice && priceCents !== 0 && currencyWas !== null && currencyWas !== currency ? currencyWas : null;
 
   // The payment sheet names the listing fee, and stands for the price, in the money the form had when it opened.
   // Should that change under it (the pin was still being named when Continue was pressed), the sheet closes on the
@@ -376,7 +376,7 @@ export function HostForm() {
     if (spotsTyped === null) return 'Say how many spots there are: a whole number from 1 to 500.';
     if (priceCents === null) return `Enter the price as ${priceExample(currency)}.`;
     // An amount is never carried into other money by itself: 200 francs are not 200 yen.
-    if (priceTypedIn !== null) return `The price was typed in ${currencyName(priceTypedIn, 'en')}. Type it again in ${currencyName(currency, 'en')}, or say that ${money(priceCents, currency)} is right.`;
+    if (priceTypedIn !== null) return `The price was typed in ${currencyName(priceTypedIn, 'en')}. Type it in ${currencyName(currency, 'en')}, or press "Keep ${money(priceCents, currency)}" under the price.`;
     if (priceCents !== 0 && (priceCents < priceLimits.min || priceCents > priceLimits.max)) {
       return `Make it free, or charge between ${money(priceLimits.min, currency)} and ${money(priceLimits.max, currency)}.`;
     }
@@ -735,7 +735,7 @@ export function HostForm() {
                     }}
                     placeholder="0"
                     disabled={locked}
-                    aria-describedby={priceTypedIn !== null && priceCents === null ? 'price-money price-fix' : 'price-money'}
+                    aria-describedby={priceTypedIn !== null ? 'price-money price-fix' : 'price-money'}
                     aria-invalid={priceTypedIn !== null && priceCents === null ? true : undefined}
                   />
                 </div>
@@ -755,9 +755,22 @@ export function HostForm() {
                       {d.price.trim()} cannot be a price in {currencyName(currency, 'en')}. Type {priceExample(currency)}.
                     </p>
                   ) : (
-                    <button type="button" className="link" onClick={() => { setCurrencyWas(null); setError(null); }}>
-                      {money(priceCents, currency)} is right
-                    </button>
+                    // The number is a price in this money too, but hardly the one that was meant. What it was, and the two ways on.
+                    <>
+                      <p id="price-fix">
+                        You typed {d.price.trim()} for {currencyName(priceTypedIn, 'en')}. Type the price in {currencyName(currency, 'en')}, or keep the number.
+                      </p>
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        onClick={() => {
+                          setCurrencyWas(null);
+                          setError(null);
+                        }}
+                      >
+                        Keep {money(priceCents, currency)}
+                      </button>
+                    </>
                   )}
                 </div>
               </div>
