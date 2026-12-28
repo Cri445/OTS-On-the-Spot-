@@ -277,14 +277,15 @@ async function staysResponsive(page, what, act, watchFor = 1500) {
  * Do something that changes the demo, and leave the page the moment the app
  * confirms it. Changes are saved a moment after they happen, so this one is
  * still waiting when the page closes and gets written down in a hurry.
+ * `sign` is what the app shows to confirm it: a note, unless something else is named.
  */
-async function leavingAtOnce(page, act) {
-  await page.evaluate(() => {
-    const isNote = (node) => node.nodeType === 1 && (node.matches('.toast') || node.querySelector('.toast'));
+async function leavingAtOnce(page, act, sign = '.toast') {
+  await page.evaluate((shown) => {
+    const isNote = (node) => node.nodeType === 1 && (node.matches(shown) || node.querySelector(shown));
     new MutationObserver((changes) => {
       if (changes.some((change) => [...change.addedNodes].some(isNote))) location.replace('about:blank');
     }).observe(document.body, { childList: true, subtree: true });
-  });
+  }, sign);
   await Promise.all([page.waitForURL('about:blank'), act()]);
 }
 
@@ -1546,6 +1547,25 @@ async function loginAcrossTabsVisit(browser) {
       await page.reload();
       check(!(await loggedInHere(page)), 'the visitor logged out, and a reload logged them in again');
     }
+  });
+  await context.close();
+
+  ({ context, page: first } = await openWindow(browser));
+  second = watch(await context.newPage());
+  await step('login across tabs: logging out and leaving that tab at once logs the other one out too', first, async () => {
+    await first.goto(baseUrl);
+    await waitForMap(first);
+    check(await loggedInHere(first), 'a first-time visitor should arrive logged in');
+    await first.waitForTimeout(1200);
+    await second.goto(profile);
+    const leave = second.getByRole('button', { name: 'Log out' });
+    await leave.waitFor();
+    // Logging out shows no note. The app draws the screen anew for a visitor who is nobody, and the tab leaves at that.
+    // It is gone before its save is stored and answered for, so it has to tell the other tab on its way out.
+    await followedBy(first, () => leavingAtOnce(second, () => leave.click(), 'main'));
+    check(!(await loggedInHere(first)), 'the visitor logged out in a tab and left it at once, and the other tab reloaded logged in');
+    await first.reload();
+    check(!(await loggedInHere(first)), 'the visitor logged out, and a reload logged them in again');
   });
   await context.close();
 }
