@@ -157,7 +157,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [config, user, setUser, logout, toast, playIntro, epoch, refreshAll, demoGuideOpen],
   );
 
-  // The opening animation plays over whatever is underneath while the app loads.
+  // The opening animation plays over whatever is underneath while the app loads. In both returns below it comes
+  // first in the same kind of wrapper, so that it stays the one component when the app arrives under it: put on the
+  // page anew, it would start over, with its pieces in other places.
   const opening = intro && <Intro onDone={endIntro} />;
 
   if (failed) {
@@ -186,16 +188,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     );
   }
   return (
-    <AppContext.Provider value={value}>
+    <>
       {opening}
-      {children}
-      <div className="toasts" role="status" aria-live="polite">
-        {toasts.map((t) => (
-          <div key={t.id} className={`toast toast--${t.kind}`}>
-            {t.text}
-          </div>
-        ))}
-      </div>
-    </AppContext.Provider>
+      <AppContext.Provider value={value}>
+        {children}
+        <div className="toasts" role="status" aria-live="polite">
+          {toasts.map((t) => (
+            <div key={t.id} className={`toast toast--${t.kind}`}>
+              {t.text}
+            </div>
+          ))}
+        </div>
+      </AppContext.Provider>
+    </>
   );
 }
