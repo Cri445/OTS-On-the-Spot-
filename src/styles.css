@@ -3780,6 +3780,7 @@ textarea.input {
 }
 
 .lightbox__btn {
+  --glass: rgba(255, 255, 255, 0.16);
   position: absolute;
   display: grid;
   place-items: center;
@@ -3787,12 +3788,14 @@ textarea.input {
   height: 46px;
   border: 0;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.16);
+  /* Light glass on a dark pane. On the dark around the photo the pane does not show; on a narrow screen the arrows lie
+     on the photo itself, and there it keeps a white arrow readable on the brightest part of any picture. */
+  background: linear-gradient(var(--glass), var(--glass)), rgba(7, 12, 46, 0.7);
   color: #fff;
 }
 
 .lightbox__btn:hover {
-  background: rgba(255, 255, 255, 0.3);
+  --glass: rgba(255, 255, 255, 0.3);
 }
 
 .lightbox__close {
