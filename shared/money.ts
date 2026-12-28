@@ -159,14 +159,51 @@ export function plainAmount(cents: number, currency: string): string {
   return (cents / minorPerMajor(currency)).toFixed(currencyDecimals(currency));
 }
 
-/** "12", "12.5" or "12,50" as an amount of the currency's smallest unit. Empty is 0. Null when it is no amount this currency can have. */
+/** Digits as other keyboards write them: the wide ones of an East Asian keyboard, Arabic and Persian ones. */
+const plainDigits = (text: string): string =>
+  text
+    .normalize('NFKC')
+    .replace(/[\u0660-\u0669\u06f0-\u06f9]/g, (digit) => String(digit.charCodeAt(0) & 0xf))
+    .replace(/\u066b/g, '.')
+    .replace(/\u066c/g, ',');
+
+/**
+ * "12", "12.5" or "12,50" as an amount of the currency's smallest unit. Empty is 0. Null when it is no amount this
+ * currency can have.
+ *
+ * Thousands may be set apart the way people write them, where that can be read one way only: "1 800" and "1'800"
+ * anywhere, "1,800" and "1.800" in a currency without a smaller unit, "1,800.50" and "1.800,50" where two marks
+ * tell which is which. "12.345" dollars could be twelve dollars and a slip of the finger or twelve thousand: it
+ * is not guessed at.
+ */
 export function parseAmount(text: string, currency: string): number | null {
-  const typed = text.trim().replace(',', '.');
+  let typed = plainDigits(text).trim().replace(/\s/g, ' ');
   if (typed === '') return 0;
+  // A space or an apostrophe before every three digits sets thousands apart, and nothing else: "12 50" is no amount.
+  const spaced = /^(\d{1,3}(?:[ '\u2019]\d{3})+)([.,]\d*)?$/.exec(typed);
+  if (spaced) typed = spaced[1].replace(/\D/g, '') + (spaced[2] ?? '');
   const decimals = currencyDecimals(currency);
-  const shape = decimals === 0 ? /^\d+$/ : new RegExp(`^\\d+(\\.\\d{1,${decimals}})?$`);
-  if (!shape.test(typed)) return null;
-  return Math.round(Number(typed) * minorPerMajor(currency));
+  let whole = typed;
+  let fraction = '';
+  const both = /^(\d{1,3}(?:([.,])\d{3})(?:\2\d{3})*)([.,])(\d*)$/.exec(typed);
+  if (both && both[2] !== both[3]) {
+    // Two different marks: the first sets thousands apart, the last one is the decimal point.
+    whole = both[1].split(both[2]).join('');
+    fraction = both[4];
+  } else if (/^\d{1,3}([.,])\d{3}(\1\d{3})+$/.test(typed)) {
+    // The same mark more than once can only set thousands apart.
+    whole = typed.replace(/[.,]/g, '');
+  } else if (decimals === 0 && /^\d{1,3}[.,]\d{3}$/.test(typed)) {
+    // Where there is no smaller unit, a mark before three digits sets thousands apart: "1,800" yen.
+    whole = typed.replace(/[.,]/g, '');
+  } else {
+    const plain = /^(\d+)(?:[.,](\d*))?$/.exec(typed);
+    if (!plain) return null;
+    whole = plain[1];
+    fraction = plain[2] ?? '';
+  }
+  if (fraction.length > decimals) return null;
+  return Math.round(Number(`${whole}.${fraction || '0'}`) * minorPerMajor(currency));
 }
 
 /**

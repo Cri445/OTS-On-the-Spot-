@@ -264,3 +264,36 @@ test('currency: a typed price is read in the decimals its currency has', () => {
   assert.equal(parseAmount('twelve', 'USD'), null);
   assert.equal(parseAmount('-5', 'USD'), null);
 });
+
+test('currency: a typed price may set its thousands apart, and is refused where it could be read two ways', () => {
+  // A yen has nothing smaller, so a mark before three digits can only set thousands apart.
+  assert.deepEqual(['1,800', '1.800', '1 800', "1'800", '1\u00a0800', '1\u202f800'].map((typed) => parseAmount(typed, 'JPY')), [1800, 1800, 1800, 1800, 1800, 1800]);
+  assert.equal(parseAmount('15,000', 'KRW'), 15_000);
+  assert.equal(parseAmount('150.000', 'VND'), 150_000);
+  // Two different marks say which is which, and so does one mark used twice.
+  assert.equal(parseAmount('1,800.50', 'USD'), 180_050);
+  assert.equal(parseAmount('1.800,50', 'EUR'), 180_050);
+  assert.equal(parseAmount('1,800,000', 'IDR'), 180_000_000);
+  assert.equal(parseAmount("1'800.50", 'CHF'), 180_050);
+  assert.equal(parseAmount('1 234 567,89', 'EUR'), 123_456_789);
+  // Twelve dollars and a slip of the finger, or twelve thousand? Not guessed at. In dinars it is 1.8, as it always was.
+  assert.equal(parseAmount('1,800', 'USD'), null);
+  assert.equal(parseAmount('150.000', 'IDR'), null);
+  assert.equal(parseAmount('1,800', 'KWD'), 1800);
+  // A space is no decimal point, and marks that fit no way of writing a number are no amount.
+  for (const typed of ['12 50', '18,00', '1,8000', '1,,800', '1.800.50', '12..5', '.5', '1e3', '0x10', '$12', '12 yen']) {
+    assert.equal(parseAmount(typed, 'JPY'), null, `"${typed}" was read as yen`);
+  }
+  assert.equal(parseAmount('12 50', 'USD'), null);
+  // While somebody is still typing: "12." is twelve so far.
+  assert.equal(parseAmount('12.', 'USD'), 1200);
+  assert.equal(parseAmount('1800.', 'JPY'), 1800);
+});
+
+test('currency: a typed price may be in the digits of another keyboard', () => {
+  // The wide digits an East Asian keyboard types, and Arabic and Persian ones.
+  assert.equal(parseAmount('\uff11\uff18\uff10\uff10', 'JPY'), 1800);
+  assert.equal(parseAmount('\uff11\uff12\uff0e\uff15', 'USD'), 1250);
+  assert.equal(parseAmount('\u0661\u0662\u066b\u0665', 'EGP'), 1250);
+  assert.equal(parseAmount('\u06f1\u06f8\u06f0\u06f0', 'JPY'), 1800);
+});
