@@ -84,7 +84,7 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
 - The logo is drawn in code (`src/components/Logo.tsx`): an **O** with a trapezoid slice out of the bottom, a **T** and an **S** each with a piece sliced off and nudged outwards.
 - On the first visit of a session the O arrives in five pieces from random spots across the screen and locks together. The demo guide can replay it.
 - The colours are one fade, from baby blue into the darkest navy. Every page lies on its dark end, a galaxy of deep blues, with light cards floating on it.
-- Over every fade, the logo included, lies a faint sheet of triangles whose three corners meet in the middle, so that each reads as a low pyramid. `scripts/build-facets.cjs` draws it.
+- Over every fade, the logo included, lies a faint sheet of triangles whose three corners meet near the middle, so that each reads as a low pyramid. No two are alike: every corner is pushed a little off its place, as if the sheet were cut by hand. `scripts/build-facets.cjs` draws it.
 
 ## The demo guide
 
