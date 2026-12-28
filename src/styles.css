@@ -2111,6 +2111,8 @@ textarea.input {
   right: 6px;
   width: 34px;
   height: 34px;
+  /* It lies on the white card but is not inside it, so it would take the light colour meant for the galaxy. */
+  color: var(--ink-soft);
 }
 
 .viewtoggle {
