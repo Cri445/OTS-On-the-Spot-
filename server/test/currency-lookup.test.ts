@@ -1,0 +1,250 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { COUNTRY_SHAPES } from '../../shared/country-shapes';
+import { countryAt, currencyAt, isNearCountry, placeAt } from '../../shared/currencies';
+import {
+  COUNTRIES, CURRENCIES, comparableAmount, currencyDecimals, currencyOfCountry, formatMoney, formatMoneyExact, fromUsd, localAmount, parseAmount, plainAmount,
+} from '../../shared/money';
+
+// ------------------------------------------------- which country a point is in
+
+/** Places whose country is not in doubt: name, latitude, longitude, country, currency. */
+const PLACES: [string, number, number, string, string][] = [
+  // The four demo cities.
+  ['New York, Union Square', 40.7359, -73.9911, 'US', 'USD'],
+  ['Zürich', 47.385, 8.522, 'CH', 'CHF'],
+  ['Berlin', 52.52, 13.405, 'DE', 'EUR'],
+  ['London', 51.53, -0.123, 'GB', 'GBP'],
+  // City centres on the water, where a simplified coast runs through the streets.
+  ['New York, Battery Park', 40.7033, -74.017, 'US', 'USD'],
+  ['Copenhagen', 55.6761, 12.5683, 'DK', 'DKK'],
+  ['Stockholm', 59.3293, 18.0686, 'SE', 'SEK'],
+  ['Venice', 45.4371, 12.3326, 'IT', 'EUR'],
+  ['Istanbul, Sultanahmet', 41.0054, 28.9768, 'TR', 'TRY'],
+  ['Hong Kong, Central', 22.2819, 114.1582, 'HK', 'HKD'],
+  ['Macau', 22.1987, 113.5439, 'MO', 'MOP'],
+  ['Sydney Opera House', -33.8568, 151.2153, 'AU', 'AUD'],
+  ['Rio de Janeiro, Copacabana', -22.9711, -43.1822, 'BR', 'BRL'],
+  ['Cape Town, waterfront', -33.9036, 18.4207, 'ZA', 'ZAR'],
+  ['Mumbai, Colaba', 18.9067, 72.8147, 'IN', 'INR'],
+  ['Lagos Island', 6.4541, 3.3947, 'NG', 'NGN'],
+  ['Dubai Marina', 25.0805, 55.1403, 'AE', 'AED'],
+  ['Helsinki', 60.1699, 24.9384, 'FI', 'EUR'],
+  ['Vancouver', 49.2827, -123.1207, 'CA', 'CAD'],
+  ['Auckland', -36.8485, 174.7633, 'NZ', 'NZD'],
+  ['Reykjavik', 64.1466, -21.9426, 'IS', 'ISK'],
+  // Islands.
+  ['Honolulu, Waikiki', 21.2767, -157.8275, 'US', 'USD'],
+  ['Malé', 4.1755, 73.5093, 'MV', 'MVR'],
+  ['Ibiza town', 38.9067, 1.4206, 'ES', 'EUR'],
+  ['Mykonos', 37.4467, 25.3289, 'GR', 'EUR'],
+  ['Suva', -18.1416, 178.4419, 'FJ', 'FJD'],
+  ['Taveuni, east of the date line', -16.85, -179.97, 'FJ', 'FJD'],
+  // Every continent, away from any border.
+  ['Tokyo', 35.6812, 139.7671, 'JP', 'JPY'],
+  ['Seoul', 37.5665, 126.978, 'KR', 'KRW'],
+  ['Bangkok', 13.7563, 100.5018, 'TH', 'THB'],
+  ['Nairobi', -1.2921, 36.8219, 'KE', 'KES'],
+  ['Cairo', 30.0444, 31.2357, 'EG', 'EGP'],
+  ['Buenos Aires', -34.6037, -58.3816, 'AR', 'ARS'],
+  ['Mexico City', 19.4326, -99.1332, 'MX', 'MXN'],
+  ['Anchorage', 61.2181, -149.9003, 'US', 'USD'],
+  ['Vienna', 48.2082, 16.3738, 'AT', 'EUR'],
+  // Pairs of cities that face each other across a border.
+  ['Basel, the cathedral', 47.5564, 7.5925, 'CH', 'CHF'],
+  ['Basel, the main station', 47.5476, 7.5896, 'CH', 'CHF'],
+  ['Saint-Louis, by Basel', 47.5903, 7.565, 'FR', 'EUR'],
+  ['Lörrach, by Basel', 47.6156, 7.6614, 'DE', 'EUR'],
+  ['Geneva', 46.2044, 6.1432, 'CH', 'CHF'],
+  ['Geneva airport', 46.2381, 6.109, 'CH', 'CHF'],
+  ['Annemasse, by Geneva', 46.1944, 6.2344, 'FR', 'EUR'],
+  ['Strasbourg, the cathedral', 48.5818, 7.7509, 'FR', 'EUR'],
+  ['Kehl, across from Strasbourg', 48.5714, 7.8153, 'DE', 'EUR'],
+  ['Detroit', 42.3314, -83.0458, 'US', 'USD'],
+  ['Windsor, across from Detroit', 42.3149, -83.0364, 'CA', 'CAD'],
+  ['San Diego', 32.7157, -117.1611, 'US', 'USD'],
+  ['San Ysidro, the last of San Diego', 32.5556, -117.047, 'US', 'USD'],
+  ['Tijuana', 32.5149, -117.0382, 'MX', 'MXN'],
+  ['El Paso', 31.7619, -106.485, 'US', 'USD'],
+  ['Ciudad Juárez', 31.7385, -106.487, 'MX', 'MXN'],
+  ['Singapore', 1.2903, 103.852, 'SG', 'SGD'],
+  ['Singapore, Woodlands', 1.436, 103.786, 'SG', 'SGD'],
+  ['Johor Bahru', 1.4655, 103.7578, 'MY', 'MYR'],
+  ['Malmö', 55.605, 13.0038, 'SE', 'SEK'],
+  ['Helsingør', 56.0361, 12.6136, 'DK', 'DKK'],
+  ['Helsingborg', 56.0465, 12.6945, 'SE', 'SEK'],
+  ['Shenzhen', 22.5431, 114.0579, 'CN', 'CNY'],
+  ['Niagara Falls, New York', 43.0962, -79.0377, 'US', 'USD'],
+  ['Niagara Falls, Ontario', 43.0896, -79.0849, 'CA', 'CAD'],
+  ['Kinshasa', -4.325, 15.3222, 'CD', 'CDF'],
+  ['Brazzaville', -4.2634, 15.2429, 'CG', 'XAF'],
+  ['Vientiane', 17.9757, 102.6331, 'LA', 'LAK'],
+  ['Nong Khai, across from Vientiane', 17.8783, 102.742, 'TH', 'THB'],
+  ['Bratislava', 48.1486, 17.1077, 'SK', 'EUR'],
+  ['Dover', 51.1279, 1.3134, 'GB', 'GBP'],
+  ['Calais', 50.9513, 1.8587, 'FR', 'EUR'],
+  ['Corfu town', 39.6243, 19.9217, 'GR', 'EUR'],
+  ['Sarandë, across from Corfu', 39.8756, 20.0053, 'AL', 'ALL'],
+  ['Kos town', 36.8938, 27.2877, 'GR', 'EUR'],
+  ['Bodrum, across from Kos', 37.0344, 27.4305, 'TR', 'TRY'],
+  // Small countries and territories with money of their own or of a neighbour.
+  ['Monaco', 43.7384, 7.4246, 'MC', 'EUR'],
+  ['Vaduz', 47.141, 9.5209, 'LI', 'CHF'],
+  ['Gibraltar', 36.1408, -5.3536, 'GI', 'GIP'],
+  ['La Línea, by Gibraltar', 36.1681, -5.3478, 'ES', 'EUR'],
+  ['Ceuta', 35.8894, -5.3213, 'ES', 'EUR'],
+  ['Pristina', 42.6629, 21.1655, 'XK', 'EUR'],
+  ['Kralendijk, Bonaire', 12.15, -68.27, 'BQ', 'USD'],
+  ['Cayenne', 4.9224, -52.3135, 'GF', 'EUR'],
+  ['Longyearbyen', 78.2232, 15.6267, 'SJ', 'NOK'],
+];
+
+test('currency: a point on the map gives its country and the money used there', () => {
+  assert.ok(PLACES.length >= 40);
+  const wrong = PLACES.filter(([, lat, lng, country, currency]) => {
+    const found = currencyAt(lat, lng);
+    return found.country !== country || found.currency !== currency;
+  }).map(([name, lat, lng, country]) => `${name}: ${JSON.stringify(currencyAt(lat, lng))}, not ${country}`);
+  assert.deepEqual(wrong, []);
+});
+
+test('currency: the open sea and Antarctica have no country, and take the currency they are given', () => {
+  assert.deepEqual(currencyAt(30, -40), { country: null, currency: 'USD' });
+  assert.deepEqual(currencyAt(0, -140, 'EUR'), { country: null, currency: 'EUR' });
+  assert.equal(currencyAt(-80, 20, 'CHF').currency, 'CHF', 'Antarctica has no money of its own');
+  assert.equal(countryAt(Number.NaN, 0), null);
+  assert.equal(countryAt(95, 0), null);
+});
+
+test('currency: a point just off the drawn coast still finds its country, and one far out does not', () => {
+  // On the water of the harbour, a pier's length from the shore.
+  assert.equal(countryAt(40.7, -74.03), 'US', 'New York harbour');
+  assert.equal(countryAt(55.69, 12.62), 'DK', 'Copenhagen harbour');
+  assert.equal(countryAt(-33.85, 151.23), 'AU', 'Sydney harbour');
+  // Twenty kilometres out is still the nearest country, a hundred is nobody's.
+  assert.equal(countryAt(40.4, -73.8), 'US');
+  assert.equal(countryAt(39.5, -72.5), null);
+});
+
+/*
+ * How exact it is at a border. The outlines come from Natural Earth at
+ * 1:10 million and are themselves off by up to a kilometre, so a town centre
+ * that lies a few hundred metres from the line can come out as the neighbour.
+ * These are such centres: the look-up may get them wrong by itself, and must
+ * get them right once the address search has named the country.
+ */
+const ON_THE_LINE: [string, number, number, string][] = [
+  ['Konstanz, old town', 47.6603, 9.1758, 'DE'],
+  ['Ferney-Voltaire, by Geneva airport', 46.2558, 6.1081, 'FR'],
+  ['Görlitz, old town', 51.1528, 14.9872, 'DE'],
+  ['Słubice, across from Frankfurt (Oder)', 52.35, 14.56, 'PL'],
+  ['Irun', 43.339, -1.789, 'ES'],
+  ['Narva', 59.3772, 28.1903, 'EE'],
+];
+
+test('currency: within a kilometre of a border the country named by the address search settles it', () => {
+  for (const [name, lat, lng, country] of ON_THE_LINE) {
+    const alone = countryAt(lat, lng);
+    assert.ok(alone !== null && isNearCountry(country, lat, lng, 1.5), `${name} should lie within 1.5 km of ${country} (found in ${alone})`);
+    assert.equal(placeAt(lat, lng, country).country, country, name);
+    assert.equal(placeAt(lat, lng, country.toLowerCase()).country, country, `${name}, said in small letters`);
+  }
+});
+
+test('currency: a country that is only claimed is not believed', () => {
+  // New York is not within ten kilometres of Switzerland, whatever the request says.
+  assert.deepEqual(placeAt(40.7359, -73.9911, 'CH'), { country: 'US', currency: 'USD' });
+  // Zürich is 24 km from Germany: too far for the benefit of the doubt.
+  assert.deepEqual(placeAt(47.385, 8.522, 'DE'), { country: 'CH', currency: 'CHF' });
+  // Basel's cathedral is two kilometres from Germany: there the search is taken at its word.
+  assert.deepEqual(placeAt(47.5564, 7.5925, 'DE'), { country: 'DE', currency: 'EUR' });
+  // Not a country at all.
+  assert.deepEqual(placeAt(47.385, 8.522, 'ZZ'), { country: 'CH', currency: 'CHF' });
+  assert.deepEqual(placeAt(47.385, 8.522, ''), { country: 'CH', currency: 'CHF' });
+  assert.equal(isNearCountry('ZZ', 47.385, 8.522), false);
+});
+
+test('currency: the outlines stay small enough to travel inside the one-file demo', () => {
+  assert.ok(COUNTRY_SHAPES.length < 350_000, `country-shapes.ts holds ${COUNTRY_SHAPES.length} characters`);
+  // The file is written by a script and read by the server as it is: world-atlas is not needed to run.
+  const lookup = readFileSync(new URL('../../shared/currencies.ts', import.meta.url), 'utf8');
+  assert.ok(!/world-atlas|topojson/.test(lookup.replace(/\/\*[\s\S]*?\*\//g, '')));
+});
+
+// ------------------------------------------------------------ the money tables
+
+test('currency: every country has a currency, and every currency a price', () => {
+  assert.ok(COUNTRIES.length > 240);
+  for (const country of COUNTRIES) {
+    const currency = currencyOfCountry(country);
+    assert.ok(currency && CURRENCIES.includes(currency), `${country} pays in ${currency}, which has no price`);
+  }
+  assert.equal(currencyOfCountry('ch'), 'CHF');
+  assert.equal(currencyOfCountry('JP'), 'JPY');
+  assert.equal(currencyOfCountry('ZZ'), null);
+  assert.equal(currencyOfCountry('AQ'), null);
+});
+
+test('currency: a buck or two is a friendly amount in every currency', () => {
+  const fees = (currency: string) => [fromUsd(100, currency), fromUsd(200, currency)];
+  assert.deepEqual(fees('USD'), [100, 200]);
+  assert.deepEqual(fees('EUR'), [100, 200]);
+  assert.deepEqual(fees('GBP'), [100, 200]);
+  assert.deepEqual(fees('CHF'), [100, 200]);
+  assert.deepEqual(fees('JPY'), [150, 300], 'the yen has no smaller unit');
+  assert.deepEqual(fees('KRW'), [1500, 3000]);
+  assert.deepEqual(fees('CAD'), [150, 300]);
+  assert.deepEqual(fees('KWD'), [300, 600], 'a dinar has a thousand fils');
+  // Two digits that count, in whole units of the currency: nobody is asked for 11.73 or for 1,347 yen.
+  for (const currency of CURRENCIES) {
+    for (const usd of [100, 200, 300, 400, 500, 600, 800, 900, 1000, 1200, 1400, 1500, 1600, 1800, 50_000]) {
+      const amount = fromUsd(usd, currency);
+      assert.ok(Number.isInteger(amount) && amount > 0, `${usd} US cents in ${currency} is ${amount}`);
+      const digits = String(amount).replace(/0+$/, '');
+      assert.ok(digits.length <= 2, `${usd} US cents in ${currency} came to ${amount}`);
+    }
+  }
+});
+
+test('currency: an amount in one currency is priced in another through the table', () => {
+  assert.equal(localAmount(1234, 'USD', 'USD'), 1234, 'an amount that already is in the currency stays as it is');
+  assert.equal(localAmount(100, 'EUR', 'JPY'), 150);
+  assert.equal(localAmount(150, 'JPY', 'USD'), 100);
+  assert.equal(localAmount(900, 'USD', 'CAD'), 1400, '13.50 becomes 14');
+  assert.equal(localAmount(0, 'USD', 'JPY'), 0);
+  // For comparing, nothing is rounded.
+  assert.equal(comparableAmount(2000, 'USD', 'JPY'), 3000);
+  assert.equal(comparableAmount(3000, 'JPY', 'CHF'), 2000);
+  assert.equal(comparableAmount(600, 'KWD', 'USD'), 200);
+});
+
+test('currency: amounts are written with the decimals their currency has', () => {
+  assert.deepEqual([currencyDecimals('USD'), currencyDecimals('JPY'), currencyDecimals('KWD'), currencyDecimals('XOF')], [2, 0, 3, 0]);
+  assert.equal(formatMoney(1200, 'USD', 'en-US'), '$12');
+  assert.equal(formatMoney(1250, 'USD', 'en-US'), '$12.50');
+  assert.equal(formatMoney(1800, 'JPY', 'en-US'), '¥1,800');
+  assert.equal(formatMoney(1200, 'CHF', 'en-US').replace(/\s/g, ' '), 'CHF 12');
+  assert.equal(formatMoney(1200, 'EUR', 'en-US'), '€12');
+  assert.equal(formatMoney(1200, 'GBP', 'en-US'), '£12');
+  assert.equal(formatMoney(300, 'KWD', 'en-US').replace(/\s/g, ' '), 'KWD 0.300');
+  assert.equal(formatMoney(3000, 'KWD', 'en-US').replace(/\s/g, ' '), 'KWD 3');
+  assert.equal(formatMoneyExact(1200, 'USD', 'en-US'), '$12.00');
+  assert.equal(formatMoneyExact(1800, 'JPY', 'en-US'), '¥1,800');
+  assert.deepEqual([plainAmount(1250, 'USD'), plainAmount(1800, 'JPY'), plainAmount(300, 'KWD')], ['12.50', '1800', '0.300']);
+});
+
+test('currency: a typed price is read in the decimals its currency has', () => {
+  assert.equal(parseAmount('12', 'USD'), 1200);
+  assert.equal(parseAmount('12.5', 'USD'), 1250);
+  assert.equal(parseAmount('12,50', 'EUR'), 1250);
+  assert.equal(parseAmount(' 19.99 ', 'CHF'), 1999);
+  assert.equal(parseAmount('', 'USD'), 0, 'empty means free');
+  assert.equal(parseAmount('12.345', 'USD'), null);
+  assert.equal(parseAmount('1800', 'JPY'), 1800);
+  assert.equal(parseAmount('1800.5', 'JPY'), null, 'there is no half yen');
+  assert.equal(parseAmount('0.3', 'KWD'), 300);
+  assert.equal(parseAmount('0.305', 'KWD'), 305);
+  assert.equal(parseAmount('twelve', 'USD'), null);
+  assert.equal(parseAmount('-5', 'USD'), null);
+});
