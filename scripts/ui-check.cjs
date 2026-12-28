@@ -3190,6 +3190,39 @@ async function serverVisit(browser) {
     check(sent && sent.startsAt === stored.startsAt && sent.endsAt === stored.endsAt, `the edit sent ${sent && sent.startsAt} to ${sent && sent.endsAt}, the activity runs from ${stored.startsAt} to ${stored.endsAt}`);
   });
 
+  await step('server: an edit from another clock leaves the clock of the activity as it was written down', page, async () => {
+    // Listed where it is, in New York, with the clock on the wall there. The form it is then edited in is in India.
+    const start = Math.floor(Date.now() / 3_600_000) * 3_600_000 + 30 * 3_600_000;
+    const there = clockOfZone('America/New_York', start);
+    const listing = {
+      title: `On its own clock ${stamp}`, description: '', category: 'music', vibe: 'calm', tags: [], lat: 40.7359, lng: -73.9911, address: '1 Check Square', hideExact: false,
+      startsAt: new Date(start).toISOString(), endsAt: new Date(start + 5_400_000).toISOString(), utcOffsetMinutes: there, capacity: 8, priceCents: 0, security: 'open', minAge: null, photos: [], featured: false, paymentMethod: 'demo_card_ok',
+    };
+    const made = await page.evaluate(async (body) => {
+      const res = await fetch('/api/activities', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      return { status: res.status, body: await res.json() };
+    }, listing);
+    check(made.status === 201, `could not list an activity to edit: ${made.status} ${JSON.stringify(made.body)}`);
+    const kept = async () => (await (await context.request.get(new URL(`api/activities/${made.body.id}`, serverUrl).href)).json()).activity;
+    const stored = await kept();
+    check(stored.utcOffsetMinutes === there, `the server should stand behind the clock of New York, ${there} minutes from UTC; it says ${stored.utcOffsetMinutes}`);
+    const edits = watch(api(new RegExp(`/activities/${made.body.id}$`)));
+    await v.go(`/a/${made.body.id}/edit`);
+    await page.getByLabel(/^Description/).waitFor();
+    // The United States keep several clocks, and the form could not say which is New York's. For this activity it is known.
+    const told = timesToRead(stored, there, 'Asia/Kolkata', Date.now());
+    const sentence = `These are times on your own clock. At the pin it starts ${told.full}.`;
+    const note = words((await page.locator('.clocknote').allInnerTexts()).join(' '));
+    check(note === sentence, `the form should say "${sentence}", it says "${note}"`);
+    await page.getByLabel(/^Description/).fill('Bring a friend.');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await toastSaying(page, 'Changes saved.').waitFor();
+    const sent = edits.find((r) => r.method === 'PATCH')?.body;
+    check(sent && sent.utcOffsetMinutes === there, `the edit should send the clock of New York back, ${there} minutes from UTC; it sent ${sent && sent.utcOffsetMinutes}`);
+    const after = await kept();
+    check(after.utcOffsetMinutes === there && after.description === 'Bring a friend.', `after the edit the server says the clock of the activity is ${after.utcOffsetMinutes} minutes from UTC, it was ${there}`);
+  });
+
   await step('server: somebody watching a group from outside is not told "You\'re all in" when it gets in', page, async () => {
     check(hostedPath, 'needs the activity hosted earlier');
     // Maya, in a browser of her own, starts a group for Demo's activity and brings sample friends.
