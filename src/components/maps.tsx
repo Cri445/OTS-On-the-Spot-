@@ -28,8 +28,8 @@ export interface ExploreMapHandle {
   /** Show all of some places: on the flat map where one view of it holds them, on the globe where they are further apart than that. */
   fit(points: LatLng[]): void;
   center(): LatLng;
-  /** Leave the flat map for the globe, with the whole Earth in view. */
-  showWorld(): void;
+  /** Leave the flat map for the globe, with the whole Earth in view. With `focus` the keyboard goes to the globe: for a button that is gone once it has been pressed. */
+  showWorld(to?: { focus?: boolean }): void;
 }
 
 /** A part of the map something else lies over (a bar, a button): its edges in pixels from the map's top left corner. */
@@ -242,7 +242,7 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
     globeUp.current = true;
     // What was picked on the flat map is not picked on the globe.
     handlers.current.onSelect(null);
-    setGlobe({ opening: { ...opening, focus: focusInMap() }, leaving: false, nth: ++globes.current });
+    setGlobe({ opening: { ...opening, focus: opening.focus ?? focusInMap() }, leaving: false, nth: ++globes.current });
     handlers.current.onGlobe?.(opening.kind === 'back' ? opening.view : globeViewOf(opening.from));
     void loadGlobe().catch(() => globeIsLost.current());
   };
@@ -450,11 +450,11 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
         const c = (globeUp.current && globeHandle.current?.view()) || map.current!.getCenter();
         return { lat: c.lat, lng: c.lng };
       },
-      showWorld: () => {
+      showWorld: ({ focus = false } = {}) => {
         const m = map.current;
         if (!m) return;
-        if (globeUp.current) globeHandle.current?.showWhole();
-        else raiseGlobe.current({ kind: 'whole', from: { lat: m.getCenter().lat, lng: m.getCenter().lng, zoom: m.getZoom() } });
+        if (globeUp.current) globeHandle.current?.showWhole(undefined, focus);
+        else raiseGlobe.current({ kind: 'whole', from: { lat: m.getCenter().lat, lng: m.getCenter().lng, zoom: m.getZoom() }, focus: focus ? 'map' : undefined });
       },
     }),
     [],

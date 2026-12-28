@@ -65,8 +65,8 @@ export interface GlobeLeave {
 
 export interface GlobeHandle {
   view(): GlobeView;
-  /** Draw back until the whole Earth is in view, turned to a place if one is given. */
-  showWhole(centre?: LatLng): void;
+  /** Draw back until the whole Earth is in view, turned to a place if one is given. With `focus` the keyboard goes to the globe. */
+  showWhole(centre?: LatLng, focus?: boolean): void;
 }
 
 interface GlobeProps {
@@ -770,7 +770,17 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useImperativeHandle(ref, () => ({ view: () => ({ ...engine.current!.view }), showWhole: (centre) => engine.current?.showWhole(centre) }), []);
+  useImperativeHandle(
+    ref,
+    () => ({
+      view: () => ({ ...engine.current!.view }),
+      showWhole: (centre, focus) => {
+        engine.current?.showWhole(centre);
+        if (focus) root.current?.focus({ preventScroll: true });
+      },
+    }),
+    [],
+  );
 
   // The marks have been made anew: put them where they belong before the browser paints them anywhere else.
   useLayoutEffect(() => {

@@ -281,6 +281,15 @@ export function Explore() {
     }
   }
 
+  /**
+   * "See the whole world" is gone once it has been pressed, and on a phone it stands in the list that lies over
+   * the map: whoever asks for the world is shown it, with the keyboard on the globe.
+   */
+  function seeWorld() {
+    setView('map');
+    map.current?.showWorld({ focus: true });
+  }
+
   const sampleButton = config.demoMode && !filtered && (
     <button className="btn btn--ghost" onClick={dropSamples} disabled={seeding}>
       {seeding && <Spinner />} Drop sample activities here
@@ -381,7 +390,7 @@ export function Explore() {
         <button className="btn btn--primary" onClick={() => nearest && map.current?.fit(nearest.activities)}>
           Take me there
         </button>
-        <button className="btn btn--ghost" onClick={() => map.current?.showWorld()}>
+        <button className="btn btn--ghost" onClick={seeWorld}>
           <Globe size={16} aria-hidden="true" /> See the whole world
         </button>
         {sampleButton}

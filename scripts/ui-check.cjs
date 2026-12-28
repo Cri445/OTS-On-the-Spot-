@@ -1105,6 +1105,33 @@ async function globeSteps(browser, page, v, size) {
     check(kmBetween(there, { lat: NOWHERE.latitude, lng: NOWHERE.longitude }) < 5, `"Go to my location" from the globe ended over ${there.lat.toFixed(2)}, ${there.lng.toFixed(2)}`);
   });
 
+  await step('globe: "See the whole world", asked for where nothing is on, shows the whole Earth in place of the list, with the keyboard on the globe', page, async () => {
+    await overHome();
+    // The visitor's "own location" is the middle of the ocean here.
+    await page.getByRole('button', { name: 'Go to my location' }).click();
+    const empty = page.locator('.explore__list .empty', { hasText: 'Nothing in this part of the map' });
+    await empty.waitFor({ state: 'attached' });
+    if (v.phone) await page.locator('.viewtoggle').click();
+    const button = empty.getByRole('button', { name: 'See the whole world' });
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await headingSays(WORLD_HEADING);
+    const view = await globeAtRest(page);
+    const whole = (WHOLE_EARTH_SHARE / 2) * Math.min(view.box.width, view.box.height);
+    check(Math.abs(view.radius - whole) < 1.5, `"See the whole world" shows a globe with a radius of ${view.radius} px, the whole Earth on this map is ${whole.toFixed(1)}`);
+    // The visitor is looking at it: on a phone the list that held the button has made way for the map.
+    check((await page.locator('.explore').getAttribute('data-view')) === 'map', 'after "See the whole world" the list is still up');
+    const top = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('.globe, .explore__list')?.className ?? 'something else', [view.x, view.y]);
+    check(/\bglobe\b/.test(top), `in the middle of the map, where the Earth should be seen, is ${top}`);
+    // And the keyboard is on the globe, not on nothing: the arrow keys turn it.
+    const on = await page.evaluate(() => document.activeElement?.className || document.activeElement?.tagName);
+    check(await hasFocus(ball), `after "See the whole world" the keyboard is on ${on}`);
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(300);
+    const after = await globeAtRest(page);
+    check(Math.abs(wrapLng(after.lng - view.lng)) > 5, 'the right arrow did not turn the globe after "See the whole world"');
+  });
+
   await step('globe: a still field of stars lies around the Earth and never on it, is painted once, and is the same on every visit', page, async () => {
     await overHome();
     let view = await wholeWorld();
