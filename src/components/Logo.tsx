@@ -79,7 +79,7 @@ function Pyramids({ id }: { id: string }) {
   return (
     <pattern id={id} patternUnits="userSpaceOnUse" width={FACETS.width} height={FACETS.height} patternTransform={`scale(${FACET_SCALE})`}>
       {FACETS.faces.map((face, i) => (
-        <path key={i} d={face.d} fill={face.fill === '#b9e2ff' ? '#ffffff' : face.fill} fillOpacity={Math.min(1, face.opacity * FACET_STRENGTH)} />
+        <path key={i} d={face.d} fill={face.lit ? '#ffffff' : face.fill} fillOpacity={Math.min(1, face.opacity * FACET_STRENGTH)} />
       ))}
       <path d={FACETS.ridges.d} fill="none" stroke="#ffffff" strokeOpacity={FACETS.ridges.opacity * 3} strokeWidth={FACETS.ridges.width} />
     </pattern>
