@@ -1,10 +1,10 @@
 import { useEffect, useId, useMemo, useState, type CSSProperties } from 'react';
-import { FACETS } from '../lib/facets-tile';
+import { DIAL, HALFTONE } from '../lib/brand-art';
 
 /*
  * The OTS logo, drawn rather than typed.
  *
- *  O — a ring with a trapezoid slice cut out of the bottom.
+ *  O — a ring with a trapezoid slice cut out of the bottom, read as a dial: its colours run round it.
  *  T — the bottom-left corner of the stem is sliced off and nudged outwards.
  *  S — the tip of the top terminal is sliced off and nudged outwards.
  *
@@ -42,87 +42,99 @@ const S_PATH = `M${point(232.5, 30.5, 19.5, -61)}A19.5 19.5 0 1 0 232.5 50A19.5 
 const S_BIT = ringPiece(232.5, 30.5, 30.5, 8.5, -61, -35);
 
 /*
- * The brand's fade, for filling the mark: baby blue at the top running into a
- * deeper blue at the foot. It is measured in the mark's own 100-unit box, not
- * per shape, so pieces of the ring drawn separately still share one fade.
+ * The O is a dial, like the gauge of a cruise control: its colours run round the ring from the lightest blue at the
+ * lower left, over the top, to a deep blue at the lower right, each fading into the next. SVG cannot fade round a
+ * circle, so the ring is drawn as thin wedges, each a step further along the colours (scripts/build-halftone.cjs
+ * keeps them and draws the same dial into the icon and the README's banner).
  */
-const FADES = {
+const channels = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+
+/** The colour a share of the way round the dial (0 to 1). */
+function colourAt(stops: readonly string[], share: number): string {
+  const place = Math.min(Math.max(share, 0), 1) * (stops.length - 1);
+  const i = Math.min(Math.floor(place), stops.length - 2);
+  const [from, to] = [channels(stops[i]), channels(stops[i + 1])];
+  return `#${from.map((v, k) => Math.round(v + (to[k] - v) * (place - i)).toString(16).padStart(2, '0')).join('')}`;
+}
+
+type Wedge = { d: string; fill: string };
+const WEDGE = 5; // degrees
+
+/** The dial between two angles. Each wedge runs a little under the next, so that no hairline shows between them. */
+function wedges(stops: readonly string[], from = RING_FROM, to = RING_TO): Wedge[] {
+  const all: Wedge[] = [];
+  for (let a = from; a < to - 0.01; a += WEDGE) {
+    const b = Math.min(a + WEDGE, to);
+    all.push({ d: ringPiece(50, 50, OUTER, INNER, a, Math.min(b + 0.6, to)), fill: colourAt(stops, ((a + b) / 2 - RING_FROM) / (RING_TO - RING_FROM)) });
+  }
+  return all;
+}
+
+const DIALS = {
   /** On the dark bar and tiles. */
-  sky: ['#e6f5ff', '#9bd7ff', '#4f9bf7'],
-  /** On the opening's blue: nearly white, so the pieces stand out against it. */
-  ice: ['#ffffff', '#e3f3ff', '#a9dcff'],
+  sky: wedges(DIAL.sky),
+  /** On the opening's own blue: light all the way round, so the pieces stand out against it. */
+  ice: wedges(DIAL.ice),
 } as const;
 
-function Fade({ id, kind }: { id: string; kind: keyof typeof FADES }) {
-  const [top, middle, foot] = FADES[kind];
+// The five pieces of the opening, each with its own stretch of the dial.
+const ICE_PIECES = CUTS.slice(0, -1).map((from, i) => wedges(DIAL.ice, from, CUTS[i + 1] + (i < 4 ? 0.5 : 0)));
+
+function Dial({ paint }: { paint: readonly Wedge[] }) {
   return (
-    <linearGradient id={id} gradientUnits="userSpaceOnUse" x1="22" y1="0" x2="78" y2="100">
-      <stop offset="0" stopColor={top} />
-      <stop offset="0.42" stopColor={middle} />
-      <stop offset="1" stopColor={foot} />
-    </linearGradient>
+    <>
+      {paint.map((wedge, i) => (
+        <path key={i} d={wedge.d} fill={wedge.fill} />
+      ))}
+    </>
   );
 }
 
 /*
- * The faint field of pyramids that lies over every fade of the brand (see
- * scripts/build-facets.cjs) lies over the mark too, cut to its shape. Like the
- * fade it is measured in the mark's own box, so pieces drawn apart still share
- * one field. One triangle is about as wide as the ring is thick, which makes
- * the ring look cut like a stone rather than printed with a pattern.
+ * The field of triangles that carries every fade of the brand (see scripts/build-halftone.cjs) lies over the dial
+ * too, cut to its shape: specks on its light side, all but whole on its dark side. It is measured in the mark's own
+ * box, so pieces of the ring drawn apart still share one field.
  */
-const FACET_SCALE = 0.42;
-// On the mark's light blue only the shaded faces show, so they are drawn a little stronger than on a dark fade.
-const FACET_STRENGTH = 1.35;
-
-function Pyramids({ id }: { id: string }) {
+function Triangles({ id, fill = HALFTONE.fill }: { id: string; fill?: string }) {
   return (
-    <pattern id={id} patternUnits="userSpaceOnUse" width={FACETS.width} height={FACETS.height} patternTransform={`scale(${FACET_SCALE})`}>
-      {FACETS.faces.map((face, i) => (
-        <path key={i} d={face.d} fill={face.lit ? '#ffffff' : face.fill} fillOpacity={Math.min(1, face.opacity * FACET_STRENGTH)} />
-      ))}
-      <path d={FACETS.ridges.d} fill="none" stroke="#ffffff" strokeOpacity={FACETS.ridges.opacity * 3} strokeWidth={FACETS.ridges.width} />
+    <pattern id={id} patternUnits="userSpaceOnUse" width={HALFTONE.width} height={HALFTONE.height} patternTransform={`scale(${HALFTONE.scale})`}>
+      <path d={HALFTONE.d} fill={fill} fillOpacity={HALFTONE.opacity} />
     </pattern>
   );
 }
 
-/**
- * Names for a fade and a pyramid field that no other logo on the page shares, and the two paints that use them
- * (the fade with a plain blue should it ever not resolve; the pyramids simply stay away then).
- */
-function useFade(): { id: string; paint: CSSProperties; facetsId: string; facets: CSSProperties } {
-  const key = useId().replace(/[^a-zA-Z0-9]/g, '');
-  const id = `ots-fade-${key}`;
-  const facetsId = `ots-facets-${key}`;
-  return { id, paint: { fill: `url(#${id}) #9bd7ff` }, facetsId, facets: { fill: `url(#${facetsId}) none` } };
+/** A name for a field of triangles that no other logo on the page shares, and the paint that uses it (it simply stays away should it ever not resolve). */
+function useField(): { fieldId: string; field: CSSProperties } {
+  const fieldId = `ots-field-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
+  return { fieldId, field: { fill: `url(#${fieldId}) none` } };
 }
 
 /** The round mark on its own. */
 export function LogoMark({ size = 28, className = '' }: { size?: number; className?: string }) {
-  const { id, paint, facetsId, facets } = useFade();
+  const { fieldId, field } = useField();
   return (
     <svg className={`logo-mark ${className}`} viewBox="0 0 100 100" width={size} height={size} aria-hidden focusable="false">
       <defs>
-        <Fade id={id} kind="sky" />
-        <Pyramids id={facetsId} />
+        <Triangles id={fieldId} />
       </defs>
-      <path d={O_PATH} style={paint} />
-      <path d={O_PATH} style={facets} />
+      <Dial paint={DIALS.sky} />
+      <path d={O_PATH} style={field} />
     </svg>
   );
 }
 
 /** The full "OTS" wordmark. Height is the cap height; the nudged pieces overhang slightly. */
 export function Logo({ height = 26 }: { height?: number }) {
-  const { id, paint, facetsId, facets } = useFade();
+  const { fieldId, field } = useField();
   return (
     <svg className="logo" viewBox="-2 -8 280 118" height={(height * 118) / 100} width={(height * 280) / 100} role="img" aria-label="OTS" focusable="false">
       <defs>
-        <Fade id={id} kind="sky" />
-        <Pyramids id={facetsId} />
+        <Triangles id={fieldId} />
       </defs>
-      <path className="logo__o" d={O_PATH} style={paint} />
-      <path d={O_PATH} style={facets} />
+      <g className="logo__o">
+        <Dial paint={DIALS.sky} />
+      </g>
+      <path d={O_PATH} style={field} />
       <path className="logo__letter" d={T_PATH} />
       <path className="logo__bit" d={T_BIT} />
       <path className="logo__stroke" d={S_PATH} />
@@ -148,7 +160,7 @@ export function shouldPlayIntro(): boolean {
  */
 export function Intro({ onDone }: { onDone: () => void }) {
   const [phase, setPhase] = useState<'fly' | 'set' | 'leave'>('fly');
-  const { id, paint, facetsId, facets } = useFade();
+  const { fieldId, field } = useField();
 
   // Where each piece starts: one per direction so they spread over the whole screen,
   // then shuffled so it is never the same piece in the same corner.
@@ -164,7 +176,7 @@ export function Intro({ onDone }: { onDone: () => void }) {
         '--s': (0.8 + Math.random() * 0.7).toFixed(2),
       };
     }).sort(() => Math.random() - 0.5);
-    return O_PIECES.map((d, i) => ({ d, style: { ...starts[i], '--d': `${i * 70}ms` } as CSSProperties }));
+    return O_PIECES.map((d, i) => ({ d, paint: ICE_PIECES[i], style: { ...starts[i], '--d': `${i * 70}ms` } as CSSProperties }));
   }, []);
 
   useEffect(() => {
@@ -185,23 +197,22 @@ export function Intro({ onDone }: { onDone: () => void }) {
   return (
     <div className={`opening is-${phase}`} onClick={onDone} aria-hidden>
       <div className="opening__stage">
-        {/* One fade and one field of pyramids for all five pieces, so that both run unbroken through the ring once they have met. */}
+        {/* One field of triangles for all five pieces, so that it runs unbroken through the ring once they have met. */}
         <svg className="opening__paint" width="0" height="0" focusable="false">
           <defs>
-            <Fade id={id} kind="ice" />
-            <Pyramids id={facetsId} />
+            <Triangles id={fieldId} fill="#3f8bf5" />
           </defs>
         </svg>
         {pieces.map((p, i) => (
           <svg key={i} className="opening__piece" viewBox="0 0 100 100" style={p.style} focusable="false">
-            <path d={p.d} style={paint} />
-            <path d={p.d} style={facets} />
+            <Dial paint={p.paint} />
+            <path d={p.d} style={field} />
           </svg>
         ))}
         {/* Once the pieces have met, the one-piece mark takes over so no seams show. */}
         <svg className="opening__whole" viewBox="0 0 100 100" focusable="false">
-          <path d={O_PATH} style={paint} />
-          <path d={O_PATH} style={facets} />
+          <Dial paint={DIALS.ice} />
+          <path d={O_PATH} style={field} />
         </svg>
       </div>
     </div>

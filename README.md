@@ -91,7 +91,7 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
 - The logo is drawn in code (`src/components/Logo.tsx`): an **O** with a trapezoid slice out of the bottom, a **T** and an **S** each with a piece sliced off and nudged outwards.
 - On the first visit of a session the O arrives in five pieces from random spots across the screen and locks together. The demo guide can replay it.
 - The colours are one fade, from baby blue into the darkest navy. Every page lies on its dark end, a galaxy of deep blues, with light cards floating on it.
-- Over every fade, the logo included, lies a faint sheet of triangles whose three corners meet near the middle, so that each reads as a low pyramid. No two are alike: every corner is pushed a little off its place, as if the sheet were cut by hand. `scripts/build-facets.cjs` draws it.
+- Every fade runs from light on the left to dark on the right, and a field of triangles carries it, the way a newspaper prints a grey: specks where the fade is bright, growing until they all but touch where it is dark. The same field lies on the logo, whose O is a dial: its colours run round the ring from the lightest blue to a deep one, each fading into the next.
 
 ## The demo guide
 
@@ -232,7 +232,7 @@ src/       React web app (Vite)
 demo/      The browser-only demo: runs server/ inside the page on an in-browser database
 scripts/   demo-smoke.cjs (drives the demo in a real browser), smoke.cjs (serves the built demo and runs the browser checks),
            serve-static.cjs, screenshots.cjs, single-file.cjs, build-offline-map.py (rebuilds the data of the offline map),
-           build-facets.cjs (draws the faint pyramids that lie over the brand's fades),
+           build-halftone.cjs (draws the field of triangles that carries the brand's fades, and the dial of the logo),
            build-countries.cjs (thins the outlines of the countries for the currency look-up),
            build-world-cities.cjs (picks the cities for the sample activities all over the world)
 docs/      README pictures

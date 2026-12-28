@@ -1,9 +1,10 @@
 /* OTS — On the Spot
    Baby blue fading into the darkest navy for the brand; teal, violet and coral for the three vibes.
-   The page behind everything is that fade's dark end, a galaxy of deep blues, with light cards on it and a faint
-   field of pyramids (facets.css) over every fade. */
+   Every fade runs from light on the left to dark on the right, and a field of triangles (halftone.css) carries it:
+   specks where the fade is bright, growing until they all but touch where it is dark. The page behind everything is
+   that fade's dark end, a galaxy of deep blues, with light cards on it. */
 
-@import './facets.css';
+@import './halftone.css';
 
 :root {
   /* The dark end of the brand: text, the top bar, dark buttons. */
@@ -26,21 +27,25 @@
 
   /* The fade itself, in the three strengths the interface uses. */
   --grad-brand: linear-gradient(135deg, #daf0ff 0%, #a8dcff 16%, #4a97f3 40%, #1d49b6 64%, #0a1856 85%, #050a28 100%);
-  --grad-accent: linear-gradient(135deg, #e6f5ff 0%, #bde5ff 48%, #98d4ff 100%); /* the light end is the logo's own */
-  --grad-action: linear-gradient(135deg, #2b6de0 0%, #1c4fc0 44%, #0b1a5c 100%); /* white text reads on all of it */
-  --grad-deep: linear-gradient(120deg, #050a28 0%, #0a1650 52%, #153591 100%);
+  --grad-accent: linear-gradient(100deg, #eaf7ff 0%, #c4e8ff 46%, #9dd6ff 100%); /* the light end is the logo's own */
+  --grad-action: linear-gradient(100deg, #2a6ad9 0%, #1c4fc0 42%, #0b1a5c 100%); /* white text reads on all of it */
+  --grad-deep: linear-gradient(100deg, #17389a 0%, #0b1a5c 46%, #050a28 100%);
 
-  /* The galaxy behind every page. Nowhere brighter than a royal blue, so that light text reads on all of it. */
+  /* The galaxy behind every page: brightest on the left, the darkest navy on the right. Nowhere brighter than a
+     royal blue, so that light text reads on all of it. */
   --grad-galaxy:
-    radial-gradient(72% 56% at 90% -4%, rgba(43, 109, 224, 0.52) 0%, rgba(28, 71, 179, 0.24) 44%, rgba(28, 71, 179, 0) 76%),
-    radial-gradient(64% 52% at -4% 104%, rgba(63, 139, 245, 0.36) 0%, rgba(28, 71, 179, 0.17) 46%, rgba(28, 71, 179, 0) 78%),
-    linear-gradient(165deg, #0b1a5c 0%, #070c2e 48%, #050a28 100%);
+    radial-gradient(70% 120% at -8% 24%, rgba(47, 116, 230, 0.44) 0%, rgba(28, 71, 179, 0.2) 46%, rgba(28, 71, 179, 0) 78%),
+    linear-gradient(96deg, #122c80 0%, #0b1a5c 34%, #070c2e 66%, #050a28 100%);
 
-  /* The pyramid field in three sizes: for the page, for bars and cards, for buttons and pills. */
-  --facets-page: var(--facets-faint-img) 50% 0 / var(--facets-size-lg);
-  --facets-lg: var(--facets-img) 50% 0 / var(--facets-size-lg);
-  --facets-md: var(--facets-img) 50% 0 / var(--facets-size-md);
-  --facets-sm: var(--facets-img) 50% 0 / var(--facets-size-sm);
+  /* The field of triangles, as wide as whatever it lies on: for the page and the bars across it, for cards and
+     banners, for buttons and pills. The "sky" ones are for light fades. */
+  --tri-page: var(--tri-page-img) 0 0 / 100% auto repeat-y;
+  --tri-md: var(--tri-md-img) 0 0 / 100% auto repeat-y;
+  --tri-btn: var(--tri-btn-img) 0 0 / 100% auto repeat-y;
+  --tri-sm: var(--tri-sm-img) 0 0 / 100% auto repeat-y;
+  --tri-md-sky: var(--tri-md-sky-img) 0 0 / 100% auto repeat-y;
+  --tri-btn-sky: var(--tri-btn-sky-img) 0 0 / 100% auto repeat-y;
+  --tri-sm-sky: var(--tri-sm-sky-img) 0 0 / 100% auto repeat-y;
 
   /* Text. On the galaxy it is light; on a light surface it goes back to ink (see "Light surfaces"). */
   --text: #f0f7ff;
@@ -114,7 +119,7 @@ body::before {
   position: fixed;
   inset: 0;
   z-index: -1;
-  background: var(--facets-page), var(--grad-galaxy);
+  background: var(--tri-page), var(--grad-galaxy);
   pointer-events: none;
 }
 
@@ -485,7 +490,7 @@ small {
 
 .btn--primary {
   /* From the outer edge: otherwise the fade starts again under the see-through border and shows as a sliver of its other end. */
-  background: var(--facets-sm), var(--grad-action) border-box;
+  background: var(--tri-btn), var(--grad-action) border-box;
   color: #fff;
   box-shadow: 0 6px 16px rgba(28, 71, 179, 0.28);
 }
@@ -495,7 +500,7 @@ small {
 }
 
 .btn--spot {
-  background: var(--facets-sm), var(--grad-accent) border-box;
+  background: var(--tri-btn-sky), var(--grad-accent) border-box;
   color: var(--text);
   box-shadow: 0 6px 16px rgba(63, 139, 245, 0.3);
 }
@@ -622,7 +627,7 @@ small {
   color: #fff;
 }
 
-/* The O carries the brand's fade (see Logo.tsx); the two cut-off bits are the blue it ends in. */
+/* The O is a dial that paints its own colours (see Logo.tsx); this is what it falls back on. The two cut-off bits are the blue the dial runs through. */
 .logo__o,
 .logo-mark {
   fill: var(--spot);
@@ -654,7 +659,7 @@ small {
   width: 64px;
   height: 64px;
   border-radius: 22px;
-  background: var(--facets-sm), var(--grad-deep);
+  background: var(--tri-sm), var(--grad-deep);
   box-shadow: 0 10px 26px rgba(10, 22, 80, 0.3);
 }
 
@@ -679,10 +684,13 @@ small {
   display: grid;
   place-items: center;
   overflow: hidden;
-  /* The brand in one picture: baby blue along the top edge, fading into the darkest navy. */
+  /* The brand in one picture: baby blue on the left, fading into the darkest navy on the right, the triangles at
+     full strength (the page's strip, laid on three times over). */
   background:
-    var(--facets-lg),
-    radial-gradient(160% 125% at 50% -22%, #c2e8ff 0%, #8fcfff 14%, #4d99f4 30%, #1f4fc0 46%, #0c1d68 64%, #050a28 90%);
+    var(--tri-page),
+    var(--tri-page),
+    var(--tri-page),
+    linear-gradient(90deg, #d3edff 0%, #9bd7ff 9%, #4f9bf7 20%, #1f4fc0 33%, #0c1d68 54%, #060c30 100%);
   cursor: pointer;
   transition: opacity 0.35s ease-in;
 }
@@ -1061,7 +1069,7 @@ small {
 
 .stat--spot {
   border-color: transparent;
-  background: var(--facets-md), var(--grad-accent) border-box;
+  background: var(--tri-md-sky), var(--grad-accent) border-box;
 }
 
 .stat--spot .stat__label,
@@ -1071,7 +1079,7 @@ small {
 
 .stat--ink {
   border-color: var(--rule);
-  background: var(--facets-md), var(--grad-deep) border-box;
+  background: var(--tri-md), var(--grad-deep) border-box;
   color: #fff;
 }
 
@@ -1200,14 +1208,14 @@ textarea.input {
    inside a card or a sheet the deep end. */
 .chip.is-on {
   border-color: transparent;
-  background: var(--facets-sm), var(--grad-accent) border-box;
+  background: var(--tri-sm-sky), var(--grad-accent) border-box;
   color: var(--ink);
   box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
 }
 
 .card .chip.is-on,
 .modal .chip.is-on {
-  background: var(--facets-sm), var(--grad-deep) border-box;
+  background: var(--tri-sm), var(--grad-deep) border-box;
   color: #fff;
   box-shadow: none;
 }
@@ -1405,7 +1413,7 @@ textarea.input {
   height: var(--top-h);
   padding: 0 20px;
   border-radius: 0 0 26px 26px;
-  background: var(--facets-md), var(--grad-deep);
+  background: var(--tri-page), var(--grad-deep);
   color: #fff;
   /* A line of baby blue light along the foot sets the bar off from the galaxy behind it. */
   box-shadow:
@@ -1552,7 +1560,7 @@ textarea.input {
   border: 1px solid rgba(184, 227, 255, 0.4);
   border-radius: 20px;
   /* The lighter end of the dark fade, so that a toast stands out from the galaxy as well as from a white card. */
-  background: var(--facets-sm), var(--grad-action) border-box;
+  background: var(--tri-md), var(--grad-action) border-box;
   color: #fff;
   font-weight: 600;
   font-size: 14.5px;
@@ -1859,7 +1867,7 @@ textarea.input {
   padding: 20px;
   border: 1px solid var(--rule);
   border-radius: var(--radius);
-  background: var(--facets-md), var(--grad-deep) border-box;
+  background: var(--tri-md), var(--grad-deep) border-box;
   color: #fff;
 }
 
@@ -2177,7 +2185,7 @@ textarea.input {
 
 /* Featured pins wear the brand: the deep end of the fade, with the price in white. */
 .pin.is-featured {
-  background: var(--facets-sm), var(--grad-action);
+  background: var(--tri-sm), var(--grad-action);
   color: #fff;
 }
 
@@ -2700,7 +2708,7 @@ textarea.input {
   width: 72px;
   height: 72px;
   border-radius: 50%;
-  background: var(--facets-sm), var(--grad-accent);
+  background: var(--tri-sm-sky), var(--grad-accent);
   color: var(--ink);
 }
 
@@ -2710,7 +2718,7 @@ textarea.input {
   gap: 14px;
   padding: 14px 16px;
   border-radius: 20px;
-  background: var(--facets-md), var(--grad-deep);
+  background: var(--tri-md), var(--grad-deep);
   color: #fff;
 }
 
@@ -2848,7 +2856,7 @@ textarea.input {
 
 .tile.is-on {
   border-color: transparent;
-  background: var(--facets-sm), var(--grad-deep) border-box;
+  background: var(--tri-sm), var(--grad-deep) border-box;
   color: #fff;
 }
 
@@ -3329,7 +3337,7 @@ textarea.input {
   gap: 6px;
   padding: 16px;
   border-left: 2px dashed var(--ink);
-  background: var(--facets-md), var(--grad-accent);
+  background: var(--tri-sm-sky), var(--grad-accent);
 }
 
 .ticket__qr {
@@ -4107,7 +4115,7 @@ a.hostline:hover strong {
     height: var(--tab-h);
     padding-bottom: env(safe-area-inset-bottom);
     border-radius: 26px 26px 0 0;
-    background: var(--facets-md), var(--grad-deep);
+    background: var(--tri-page), var(--grad-deep);
     box-shadow:
       inset 0 1px 0 rgba(184, 227, 255, 0.34),
       0 -10px 30px -12px rgba(63, 139, 245, 0.5);
@@ -4135,7 +4143,7 @@ a.hostline:hover strong {
     margin-top: -16px;
     border: 3px solid #0a1650;
     border-radius: 50%;
-    background: var(--facets-sm), var(--grad-accent);
+    background: var(--tri-sm-sky), var(--grad-accent);
     color: var(--ink);
     box-shadow: 0 6px 14px rgba(63, 139, 245, 0.35);
     box-sizing: content-box;
@@ -4167,7 +4175,7 @@ a.hostline:hover strong {
     border-bottom: 0;
     border-radius: 0 0 22px 22px;
     /* Floating over the map: the same dark glass as the bar above it. */
-    background: var(--facets-md), linear-gradient(120deg, #070c2e 0%, #0a1650 60%, #153591 100%);
+    background: var(--tri-page), linear-gradient(100deg, #153591 0%, #0a1650 44%, #070c2e 100%);
     box-shadow: var(--shadow-lg);
     pointer-events: auto;
   }
@@ -4195,7 +4203,7 @@ a.hostline:hover strong {
     display: none;
     padding: 14px 12px 96px;
     /* The list lies over the map here, so it brings its own piece of the galaxy. */
-    background: var(--facets-page), var(--grad-galaxy);
+    background: var(--tri-page), var(--grad-galaxy);
     pointer-events: auto;
   }
 
@@ -4257,7 +4265,7 @@ a.hostline:hover strong {
     padding: 0 20px;
     border: 0;
     border-radius: 999px;
-    background: var(--facets-sm), var(--grad-deep);
+    background: var(--tri-btn), var(--grad-deep);
     color: #fff;
     font: 700 14.5px/1 var(--font-display);
     box-shadow: var(--shadow-lg);
