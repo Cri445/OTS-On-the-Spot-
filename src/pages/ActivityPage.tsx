@@ -13,7 +13,7 @@ import { CategoryGlyph } from '../components/glyphs';
 import { Avatar, CategoryIcon, LoadState, Modal, SpotsBar, Spinner, UserAvatar, VerifiedBadge, VibeChip, cx } from '../components/ui';
 import { appUrl, linksStayInThisBrowser } from '../lib/app-url';
 import { copyText } from '../lib/clipboard';
-import { formatDateTime, formatWhen, phaseOf, plural, prettyCode, timingLabel } from '../lib/format';
+import { formatDateTime, formatWhen, phaseOf, plural, prettyCode, startElsewhere, timingLabel } from '../lib/format';
 import { useLoad, useNow } from '../lib/use-load';
 
 /** Hand a link to the device's share sheet; where there is none, or it may not be used here, copy the link instead. */
@@ -223,6 +223,8 @@ function JoinPanel({ a, now, onChange, reload }: { a: ActivityDetail; now: numbe
   const phase = phaseOf(a, now);
   const price = a.priceCents === 0 ? 'Free' : money(a.priceCents, a.currency);
   const loginUrl = `/login?next=${encodeURIComponent(`/a/${a.id}`)}`;
+  // Said once more on the sheet somebody pays on, where the hour is that of the place and not their own.
+  const elsewhere = startElsewhere(a);
 
   const header = (
     <div className="joinbox__price">
@@ -421,7 +423,14 @@ function JoinPanel({ a, now, onChange, reload }: { a: ActivityDetail; now: numbe
           lines={[{ label: `1 spot · ${a.title}`, cents: a.priceCents }]}
           currency={a.currency}
           confirmLabel={a.priceCents === 0 ? 'Confirm my spot' : undefined}
-          note={a.security === 'verified' ? <p>The host will see your legal name ({user?.legalName}) on the door list.</p> : undefined}
+          note={
+            elsewhere || a.security === 'verified' ? (
+              <>
+                {elsewhere && <p className="clocknote">{elsewhere}</p>}
+                {a.security === 'verified' && <p>The host will see your legal name ({user?.legalName}) on the door list.</p>}
+              </>
+            ) : undefined
+          }
           onPay={pay}
           onClose={() => setSheet(null)}
         />

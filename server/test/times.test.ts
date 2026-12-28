@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { canBeClockAt, clockAtPlace, clocksOfCountry, fitsTheSun, zoneMoment, zoneOffsetMinutes } from '../../shared/clock';
 import {
-  LOCAL_TIME, dayLabel, formatDateTime, formatDay, formatExact, formatStart, formatTime, formatWhen, isLocalTime, timingLabel, type Reader,
+  LOCAL_TIME, dayLabel, formatDateTime, formatDay, formatExact, formatStart, formatTime, formatWhen, isLocalTime, startElsewhere, timingLabel, type Reader,
 } from '../../src/lib/format';
 import { clockOfPlace } from '../activities';
 import { ensureDemoData } from '../demo';
@@ -264,6 +264,21 @@ test('times: where the two clocks agree, and where nothing is known, a time read
   assert.equal(timingLabel(soon, now.getTime()), 'Starts in 2 h');
   assert.equal(timingLabel(soon, Date.parse(soon.startsAt) + 30 * MINUTE), 'Happening now · 1 h 30 min left');
   assert.equal(timingLabel(soon, Date.parse(soon.endsAt) + 1), 'Ended');
+});
+
+test('times: before paying, the hour of another place is said once more, and nothing where the hour is the reader\'s own', () => {
+  const run = activityIn('Asia/Seoul', '2026-12-29T19:00');
+  assert.equal(plain(startElsewhere(run, IN_ZURICH) ?? ''), 'It starts Tue, Dec 29, 7:00 PM local time. That is the time at the place, not on your own clock.');
+  assert.equal(plain(startElsewhere(run, IN_LOS_ANGELES) ?? ''), 'It starts Tue, Dec 29, 7:00 PM local time. That is the time at the place, not on your own clock.');
+  // Across the date line the day is the day there: Monday evening in Los Angeles is Tuesday morning in Seoul.
+  const early = activityIn('Asia/Seoul', '2026-12-29T07:00');
+  assert.equal(plain(formatDateTime(early.startsAt, null, IN_LOS_ANGELES)), 'Mon, Dec 28, 2:00 PM');
+  assert.equal(plain(startElsewhere(early, IN_LOS_ANGELES) ?? ''), 'It starts Tue, Dec 29, 7:00 AM local time. That is the time at the place, not on your own clock.');
+  // The reader's own clock, a clock that agrees with it, and a clock nobody knows: nothing to add.
+  assert.equal(startElsewhere(run, { timeZone: 'Asia/Seoul', locale: 'en-US' }), null);
+  assert.equal(startElsewhere(run, { timeZone: 'Asia/Tokyo', locale: 'en-US' }), null);
+  assert.equal(startElsewhere({ ...run, utcOffsetMinutes: null }, IN_ZURICH), null);
+  assert.equal(startElsewhere({ startsAt: run.startsAt }, IN_ZURICH), null);
 });
 
 test('times: summer time that begins or ends between now and the start', () => {

@@ -142,6 +142,17 @@ export function formatStart(a: Pick<ActivitySummary, 'startsAt'> & Placed, now =
   return marked(`${dayOn(clock, at, now.getTime())} ${clock.write('time', at)}`, clock);
 }
 
+/**
+ * What is said to somebody who is about to pay for a spot at an hour that is
+ * not on their own clock, where a day turns into a booking:
+ * "It starts Tue, Dec 29, 7:00 PM local time. That is the time at the place, not on your own clock."
+ * Null where the start is written on the reader's own clock: nothing can be mistaken then.
+ */
+export function startElsewhere(a: Pick<ActivitySummary, 'startsAt'> & Placed, reader?: Reader): string | null {
+  if (!isLocalTime(a.startsAt, a.utcOffsetMinutes, reader)) return null;
+  return `It starts ${formatDateTime(a.startsAt, a.utcOffsetMinutes, reader)}. That is the time at the place, not on your own clock.`;
+}
+
 /** "Today · 9:00 PM – 2:00 AM", or "Tomorrow · 7:00 PM – 9:00 PM local time" */
 export function formatWhen(a: Pick<ActivitySummary, 'startsAt' | 'endsAt'> & Placed, now = new Date(), reader?: Reader): string {
   const at = Date.parse(a.startsAt);
