@@ -1,7 +1,7 @@
 import type { CategoryId, TagId, VibeId } from '../shared/catalog';
 import type { ActivityInput, Security } from '../shared/types';
 import { scene, type SceneId } from './art';
-import { getActivityView, insertActivity } from './activities';
+import { insertActivity, type ActivityRow } from './activities';
 import { insertTicket } from './booking';
 import { MAX_UPCOMING_SAMPLES, ensureSampleUser, sampleGuests } from './demo';
 import { CONTINENTS, WORLD_CITIES, type ContinentId, type WorldCity } from './demo-world-cities';
@@ -486,8 +486,10 @@ export interface WorldOptions {
   youngest?: number;
 }
 
-/** At most this many sample guests are put on one activity: enough to look lived in. */
-const MOST_GOING = 12;
+/** At most this many sample guests are put on one activity: a few, enough to look lived in. */
+const MOST_GOING = 6;
+/** This share of the activities has sample guests when it is put on the map. */
+const SHARE_WITH_GUESTS = 0.4;
 /** One activity in this many is featured. */
 const ONE_FEATURED_IN = 25;
 
@@ -558,7 +560,7 @@ export function generateWorld({ random, now, activities, cities = WORLD_CITIES, 
       here.add(t.id);
       const start = startAt(now, city.lng, whole(random, 0, DAYS_AHEAD - 1), pick(random, t.hours), pick(random, [0, 30]));
       const capacity = pick(random, t.spots);
-      const fill = random() < 0.65 ? 0.1 + 0.5 * random() : 0;
+      const fill = random() < SHARE_WITH_GUESTS ? 0.1 + 0.4 * random() : 0;
       const security: Security = t.door === 'open' ? 'open' : 'verified';
       const minAge = typeof t.door === 'number' ? Math.max(t.door, youngest) : null;
       const text = (words: string): string => words.replaceAll('{city}', city.name).replaceAll('{age}', String(minAge));
@@ -607,22 +609,28 @@ function worldHosts(ctx: Ctx): number[] {
 }
 
 /**
- * Store a picture that comes with the app once, whoever shows it. The four
+ * Stores a picture that comes with the app once, whoever shows it. The four
  * cities keep a copy for every host; with a host for every few cities of the
  * world that would be the same photograph a dozen times over, in a database
- * the browser demo saves whole after every change.
+ * the browser demo saves whole after every change. So a copy that a sample
+ * member keeps already is used again, and what is new is kept by `ownerId`.
  */
-function sharedPicture(ctx: Ctx, ownerId: number, picture: string | Uint8Array): string {
-  const bytes = typeof picture === 'string' ? new TextEncoder().encode(picture) : picture;
-  const mime = typeof picture === 'string' ? DRAWING_TYPE : sniffImage(bytes);
-  // The length is read without the picture itself, so only a picture of the same size is ever compared byte by byte.
-  // Only a copy a sample member keeps: a member who happened to upload the same picture may take theirs away again.
-  const stored = ctx.db.get<{ id: string }>(
-    `SELECT i.id FROM images i JOIN users u ON u.id = i.owner_id
-      WHERE u.is_demo = 1 AND i.kind = 'venue' AND i.mime = ? AND LENGTH(i.bytes) = ? AND i.bytes = ? ORDER BY i.created_at, i.id LIMIT 1`,
-    mime, bytes.length, bytes,
-  );
-  return stored?.id ?? saveSeedImage(ctx, ownerId, 'venue', picture);
+function pictureStore(ctx: Ctx, ownerId: number): (picture: string | Uint8Array) => string {
+  // Only what sample members keep: a member who happened to upload the same picture may take theirs away again.
+  // Type and size are read once for all of them. The pictures themselves are only compared where both match.
+  let kept: { id: string; mime: string; size: number }[] | undefined;
+  return (picture) => {
+    const bytes = typeof picture === 'string' ? new TextEncoder().encode(picture) : picture;
+    const mime = typeof picture === 'string' ? DRAWING_TYPE : sniffImage(bytes);
+    kept ??= ctx.db.all<{ id: string; mime: string; size: number }>(
+      `SELECT i.id, i.mime, LENGTH(i.bytes) AS size FROM images i JOIN users u ON u.id = i.owner_id WHERE u.is_demo = 1 AND i.kind = 'venue' ORDER BY i.created_at, i.id`,
+    );
+    const same = kept.find((k) => k.mime === mime && k.size === bytes.length && ctx.db.get('SELECT 1 FROM images WHERE id = ? AND bytes = ?', k.id, bytes));
+    if (same) return same.id;
+    const id = saveSeedImage(ctx, ownerId, 'venue', picture);
+    kept.push({ id, mime: mime!, size: bytes.length });
+    return id;
+  };
 }
 
 export interface DemoWorldOptions {
@@ -660,6 +668,7 @@ export function ensureDemoWorld(ctx: Ctx, { random = Math.random }: DemoWorldOpt
     const world = generateWorld({ random, now: ctx.now(), activities: wanted, cities, inUse, youngest: ctx.config.minAccountAge });
 
     const guests = sampleGuests(ctx);
+    const store = pictureStore(ctx, hosts[0]);
     const pictures = new Map<string, string>();
     world.forEach((w, i) => {
       const hostId = hosts[w.host];
@@ -667,14 +676,14 @@ export function ensureDemoWorld(ctx: Ctx, { random = Math.random }: DemoWorldOpt
       if (w.picture) {
         const { scene: name, drawn } = w.picture;
         const key = `${name} ${drawn}`;
-        if (!pictures.has(key)) pictures.set(key, sharedPicture(ctx, hostId, (drawn ? undefined : ctx.photos?.(name)) ?? scene(name)));
+        if (!pictures.has(key)) pictures.set(key, store((drawn ? undefined : ctx.photos?.(name)) ?? scene(name)));
         photos.push(pictures.get(key)!);
       }
       const id = insertActivity(ctx, hostId, { ...w.input, photos }, w.featured);
       if (w.going === 0) return;
       const pool = guests.filter((g) => w.input.security !== 'verified' || g.verified);
       const going = Math.min(w.going, pool.length - SPARE_GUESTS);
-      const a = getActivityView(ctx, id);
+      const a = ctx.db.get<ActivityRow>('SELECT * FROM activities WHERE id = ?', id)!;
       for (let n = 0; n < going; n++) insertTicket(ctx, a, pool[(n + i * 5) % pool.length].id, 'active', null, null);
     });
     return world.length;

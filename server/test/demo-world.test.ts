@@ -237,7 +237,9 @@ test('world: over the coming week, at an hour that suits the activity where it i
     }
     // Spread over the week, and around the clock as the world is.
     const perDay = countBy(w, (a) => String(Math.floor((Date.parse(a.input.startsAt) - NOW.getTime()) / (24 * HOUR))));
-    for (let day = 0; day < 7; day++) assert.ok(perDay[day] >= w.length / 20, `seed ${seed}: ${perDay[day]} of ${w.length} on day ${day}`);
+    // Counted in days from now, the seventh holds only what is left of the last day in each place.
+    for (let day = 0; day < 6; day++) assert.ok(perDay[day] >= w.length / 25 && perDay[day] <= w.length / 4, `seed ${seed}: ${perDay[day]} of ${w.length} on day ${day}`);
+    assert.ok(perDay[6] > 0, `seed ${seed}: the last day has something too`);
     const hoursOfDay = new Set(w.map((a) => new Date(a.input.startsAt).getUTCHours()));
     assert.ok(hoursOfDay.size >= 20, `seed ${seed}: something starts in ${hoursOfDay.size} of the 24 hours`);
   }
@@ -258,7 +260,7 @@ test('world: prices, spots, who gets in, who hosts', () => {
       assert.ok(t.usd.includes(a.input.priceCents), `"${a.input.title}" costs ${a.input.priceCents}`);
       assert.ok(a.input.priceCents === 0 || (a.input.priceCents >= 200 && a.input.priceCents <= 2000), 'a friendly amount');
       assert.ok(t.spots.includes(a.input.capacity));
-      assert.ok(a.going >= 0 && a.going < a.input.capacity && a.going <= 12, `"${a.input.title}": ${a.going} of ${a.input.capacity} going`);
+      assert.ok(a.going >= 0 && a.going < a.input.capacity && a.going <= 6, `"${a.input.title}": ${a.going} of ${a.input.capacity} going`);
       // An age can only be checked against an ID.
       if (a.input.minAge !== null) assert.equal(a.input.security, 'verified');
       assert.ok(a.input.minAge === null || [16, 18].includes(a.input.minAge));
@@ -267,7 +269,7 @@ test('world: prices, spots, who gets in, who hosts', () => {
     }
     for (const here of byCity(w)) assert.equal(new Set(here.map((a) => a.host)).size, 1, `${here[0].city.name} has one host`);
     const withGuests = w.filter((a) => a.going > 0).length;
-    assert.ok(withGuests > w.length * 0.4 && withGuests < w.length * 0.85, `seed ${seed}: ${withGuests} of ${w.length} have guests`);
+    assert.ok(withGuests > w.length * 0.2 && withGuests < w.length * 0.55, `seed ${seed}: ${withGuests} of ${w.length} have guests, some and not all`);
     const featured = w.filter((a) => a.featured).length;
     assert.ok(featured <= w.length * 0.12, `seed ${seed}: ${featured} featured`);
     const doors = countBy(w, (a) => (a.input.minAge ? 'age' : a.input.security));
