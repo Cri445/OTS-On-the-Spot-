@@ -30,7 +30,7 @@ const S_BIT = ringPiece(232.5, 30.5, 30.5, 8.5, -61, -35);
 
 /*
  * The O is a dial, like the gauge of a cruise control: its colours run round the ring from white at the lower left,
- * over the top, to a strong blue at the lower right, each fading into the next. SVG cannot fade round a circle, so
+ * over the top, to a navy that is almost black at the lower right, each fading into the next. SVG cannot fade round a circle, so
  * the dial is a fan of slices, each a step further along the colours and each running on under the ones that follow
  * it, and the ring is painted with that fan. scripts/build-halftone.cjs is the one place that knows the ring, its
  * five pieces and the fan (it draws the same dial into the icon and the README's banner); here they are only put on
@@ -78,11 +78,22 @@ function usePaints() {
         <Triangles id={`${name}-field`} />
       </defs>
     ),
-    /** A piece of the ring, or all of it, wearing both. */
+    /** A piece of the ring wearing both. */
     wear: (d: string) => (
       <>
         <path d={d} style={dial} />
         <path d={d} style={field} />
+      </>
+    ),
+    /**
+     * The ring in one piece, with its rim: a hairline of light just inside the outline, like the bezel of a gauge.
+     * Round the dark end it is what still draws the O where the ground behind is as dark as the dial.
+     */
+    whole: (
+      <>
+        <path d={DIAL.ring} style={dial} />
+        <path d={DIAL.ring} style={field} />
+        <path d={DIAL.rim.d} fill="none" stroke={DIAL.rim.stroke} strokeOpacity={DIAL.rim.opacity} strokeWidth={DIAL.rim.width} strokeLinejoin="round" />
       </>
     ),
   };
@@ -90,22 +101,22 @@ function usePaints() {
 
 /** The round mark on its own. */
 export function LogoMark({ size = 28, className = '' }: { size?: number; className?: string }) {
-  const { paints, wear } = usePaints();
+  const { paints, whole } = usePaints();
   return (
     <svg className={`logo-mark ${className}`} viewBox="0 0 100 100" width={size} height={size} aria-hidden focusable="false">
       {paints}
-      {wear(DIAL.ring)}
+      {whole}
     </svg>
   );
 }
 
 /** The full "OTS" wordmark. Height is the cap height; the nudged pieces overhang slightly. */
 export function Logo({ height = 26 }: { height?: number }) {
-  const { paints, wear } = usePaints();
+  const { paints, whole } = usePaints();
   return (
     <svg className="logo" viewBox="-2 -8 280 118" height={(height * 118) / 100} width={(height * 280) / 100} role="img" aria-label="OTS" focusable="false">
       {paints}
-      {wear(DIAL.ring)}
+      {whole}
       <path className="logo__letter" d={T_PATH} />
       <path className="logo__bit" d={T_BIT} />
       <path className="logo__stroke" d={S_PATH} />
@@ -131,7 +142,7 @@ export function shouldPlayIntro(): boolean {
  */
 export function Intro({ onDone }: { onDone: () => void }) {
   const [phase, setPhase] = useState<'fly' | 'set' | 'leave'>('fly');
-  const { paints, wear } = usePaints();
+  const { paints, wear, whole } = usePaints();
 
   // Where each piece starts: one per direction so they spread over the whole screen,
   // then shuffled so it is never the same piece in the same corner.
@@ -193,7 +204,7 @@ export function Intro({ onDone }: { onDone: () => void }) {
         ))}
         {/* Once the pieces have met, the one-piece mark takes their place so no seams show. */}
         <svg className="opening__whole" viewBox="0 0 100 100" focusable="false">
-          {wear(DIAL.ring)}
+          {whole}
         </svg>
       </div>
     </div>

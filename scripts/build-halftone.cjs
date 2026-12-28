@@ -14,7 +14,7 @@
  *   src/lib/brand-art.ts     one strip as shapes, and the dial, for the logo drawn in the app
  *
  * THE DIAL is the O of the logo read as a gauge: its colours run round the ring from white at the lower left, over
- * the top, to a strong blue at the lower right, each fading into the next. A picture file cannot say "fade
+ * the top, to a navy that is almost black at the lower right, each fading into the next. A picture file cannot say "fade
  * round a circle", so the dial is a fan of slices, each a step further along the colours, and the ring is painted
  * with that fan. This script is the one place that knows the dial: it hands it to the app, and draws it and the
  * field into the two pictures that are files of their own, between the marked lines in each:
@@ -63,7 +63,7 @@ const numbers = (...all) =>
  * A strip of the field, `columns` triangles wide. It is `columns * RISE` units wide and repeats downwards.
  * `grow` bends how fast the triangles grow on the way: 1 is evenly, more keeps them small for longer.
  */
-function strip(columns, { rows = ROWS, grow = 1, from = SMALLEST, to = LARGEST } = {}) {
+function strip(columns, { rows = ROWS, grow = 1, from = SMALLEST, to = LARGEST, sizeAt = null } = {}) {
   const width = columns * RISE;
   const height = rows * SIDE;
   let d = '';
@@ -75,7 +75,10 @@ function strip(columns, { rows = ROWS, grow = 1, from = SMALLEST, to = LARGEST }
     const middle = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3];
     const along = middle[0] / width;
     const stray = (chance(wrap(row, rows), column * 2 + kind, 11) * 2 - 1) * WOBBLE;
-    const size = Math.min(0.97, from + (to - from) * along ** grow + stray);
+    // A sheet may say for itself how large the triangle at a place is (the dial's does); nothing means none there.
+    const wish = sizeAt ? sizeAt(middle[0], middle[1]) : from + (to - from) * along ** grow;
+    if (!wish) return;
+    const size = Math.min(0.97, wish + stray);
     if (size < LEAST) return;
     const [top, foot, tip] = [a, b, c].map((p) => [tenths(middle[0] + (p[0] - middle[0]) * size), tenths(middle[1] + (p[1] - middle[1]) * size)]);
     // Only what shows in the strip is drawn; a triangle the top or bottom edge cuts is drawn at both.
@@ -170,14 +173,28 @@ const RING = { outer: 50, inner: 28, from: 110, to: 430 };
 // For the opening the ring is cut into five uneven pieces at these angles.
 const CUTS = [RING.from, 172, 238, 297, 365, RING.to];
 
-// The colours round the dial, from its start at the lower left to its end at the lower right: white, through baby
-// blue, into a strong blue. The end is as deep as it can be and still stand out from the top bar, which is at its
-// brightest just where the logo sits (measured there, the last stretch of the dial stands 3.3 to 1 against the bar;
-// under 3 to 1 it starts to sink into it). The same dial is worn everywhere: on the bar, the tiles, the icons, the
-// opening and the banner.
-const DIAL = ['#ffffff', '#bdeaff', '#7fcdff', '#5aabff', '#5098ff'];
-// The field on the dial: a strip as wide as the ring, in a deeper blue than the dial ends in.
-const ON_DIAL = { columns: 8, fill: '#1c4fc0', opacity: 0.3 };
+// The colours round the dial, from its start at the lower left to its end at the lower right, each with how far
+// round it stands (0 to 1). The dial starts white and stays white for its first stretch; then it runs through baby
+// blue and the blues of the brand and dives, over its last stretch, into a navy that is almost black. The same dial
+// is worn everywhere: on the bar, the tiles, the icons, the opening, the banner, and as the sign that something loads.
+const DIAL = [
+  [0, '#ffffff'],
+  [0.24, '#ffffff'],
+  [0.4, '#c3e8ff'],
+  [0.55, '#74bbfd'],
+  [0.69, '#2f74e6'],
+  [0.82, '#173a9c'],
+  [0.92, '#0a1650'],
+  [1, '#03061a'],
+];
+// The field on the dial follows the dial, not the page: no triangle lies on the white stretch or on the palest
+// blue, the first specks appear where the blue has taken hold, and they grow round the ring until, at its dark end,
+// they all but touch. They are drawn in the navy the dial ends in, so that they carry it into the dark as they do
+// on every fade.
+const ON_DIAL = { columns: 8, from: 0.5, smallest: 0.14, largest: 0.92, fill: '#03061a', opacity: 0.4 };
+// A hairline of light just inside the ring's outline, like the bezel of a gauge. On the white stretch it cannot be
+// seen; round the dark end it is what still draws the O where the ground behind it is as dark as the dial.
+const RIM = { inset: 0.7, width: 1.1, stroke: '#b8e3ff', opacity: 0.42 };
 
 const rad = (deg) => (deg * Math.PI) / 180;
 const at = (cx, cy, r, deg) => `${(cx + r * Math.cos(rad(deg))).toFixed(2)} ${(cy + r * Math.sin(rad(deg))).toFixed(2)}`;
@@ -188,16 +205,24 @@ function ringPiece(from, to) {
   return `M${at(50, 50, outer, from)}A${outer} ${outer} 0 ${large} 1 ${at(50, 50, outer, to)}L${at(50, 50, inner, to)}A${inner} ${inner} 0 ${large} 0 ${at(50, 50, inner, from)}Z`;
 }
 const WHOLE = ringPiece(RING.from, RING.to);
+// The line the rim is drawn along: the ring's outline, moved inwards by the rim's inset on every side.
+const RIM_LINE = (() => {
+  const [outer, inner] = [RING.outer - RIM.inset, RING.inner + RIM.inset];
+  // The two straight ends move inwards by the same distance, which is a wider angle on the small circle than on the large.
+  const turn = (r) => (Math.asin(RIM.inset / r) * 180) / Math.PI;
+  return `M${at(50, 50, outer, RING.from + turn(outer))}A${outer} ${outer} 0 1 1 ${at(50, 50, outer, RING.to - turn(outer))}L${at(50, 50, inner, RING.to - turn(inner))}A${inner} ${inner} 0 1 0 ${at(50, 50, inner, RING.from + turn(inner))}Z`;
+})();
 // Each piece runs half a degree under the next, so that no hairline shows where they have met.
 const PIECES = CUTS.slice(0, -1).map((from, i) => ringPiece(from, CUTS[i + 1] + (i < CUTS.length - 2 ? 0.5 : 0)));
 
 const channels = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 /** The colour a share of the way round the dial (0 to 1). */
 function colourAt(share) {
-  const place = Math.min(Math.max(share, 0), 1) * (DIAL.length - 1);
-  const i = Math.min(Math.floor(place), DIAL.length - 2);
-  const [a, b] = [channels(DIAL[i]), channels(DIAL[i + 1])];
-  return `#${a.map((v, k) => Math.round(v + (b[k] - v) * (place - i)).toString(16).padStart(2, '0')).join('')}`;
+  const s = Math.min(Math.max(share, 0), 1);
+  const i = Math.max(1, DIAL.findIndex(([place]) => place >= s));
+  const [[from, a], [to, b]] = [DIAL[i - 1], DIAL[i]].map(([place, hex]) => [place, channels(hex)]);
+  const along = to > from ? (s - from) / (to - from) : 0;
+  return `#${a.map((v, k) => Math.round(v + (b[k] - v) * along).toString(16).padStart(2, '0')).join('')}`;
 }
 
 /*
@@ -222,8 +247,25 @@ const FAN = Array.from({ length: SLICES }, (_, i) => colourAt(((i - LEAD + 0.5) 
 /** What the ring is filled with should its paint ever not be found: the colour halfway round. */
 const PLAIN = colourAt(0.5);
 
-const dialStrip = strip(ON_DIAL.columns, { rows: 2 });
-// In the logo's box the strip is 100 units wide, as the ring is.
+/**
+ * The field for the dial: the same sheet of triangles as a strip's, as wide and as high as the ring's box, but a
+ * triangle's size goes by how far round the dial its middle lies, not by how far to the right.
+ */
+function dialField() {
+  const across = ON_DIAL.columns * RISE;
+  const middle = across / 2;
+  const sizeAt = (x, y) => {
+    // The angle of the place as the ring counts it: clockwise from 3 o'clock, starting at the ring's own start.
+    let angle = (Math.atan2(y - middle, x - middle) * 180) / Math.PI;
+    while (angle < RING.from) angle += 360;
+    const round = (angle - RING.from) / (RING.to - RING.from);
+    if (round < ON_DIAL.from || round > 1) return 0;
+    return ON_DIAL.smallest + ((ON_DIAL.largest - ON_DIAL.smallest) * (round - ON_DIAL.from)) / (1 - ON_DIAL.from);
+  };
+  return strip(ON_DIAL.columns, { rows: Math.ceil(across / SIDE), sizeAt });
+}
+const dialStrip = dialField();
+// In the logo's box the field is 100 units wide, as the ring is.
 const DIAL_SCALE = Number((100 / dialStrip.width).toFixed(5));
 
 fs.writeFileSync(
@@ -233,10 +275,11 @@ fs.writeFileSync(
     ' * The dial of the O in its box of 100 units: the ring whole and in the five pieces of the opening, and the fan of\n' +
     ' * slices it is painted with. The fan is a tile that reaches `edge` units beyond the box on every side; slice number\n' +
     ' * i is `slice` turned by `start + i * step` degrees about the middle of the tile, in the i-th colour. `plain` is\n' +
-    ' * what the ring falls back on should that paint ever not be found.\n' +
+    ' * what the ring falls back on should that paint ever not be found. `rim` is the hairline of light just inside the\n' +
+    ' * outline of the whole ring.\n' +
     ' */\n' +
-    `export const DIAL = ${JSON.stringify({ ring: WHOLE, pieces: PIECES, edge: EDGE, slice: SLICE, start: START, step: STEP, colours: FAN, plain: PLAIN })} as const;\n\n` +
-    '/** One strip of the field of triangles, for the O: as wide as the ring once drawn at `scale`, repeating downwards. */\n' +
+    `export const DIAL = ${JSON.stringify({ ring: WHOLE, pieces: PIECES, edge: EDGE, slice: SLICE, start: START, step: STEP, colours: FAN, plain: PLAIN, rim: { d: RIM_LINE, width: RIM.width, stroke: RIM.stroke, opacity: RIM.opacity } })} as const;\n\n` +
+    '/** The field of triangles for the O, which grows round the dial: as wide as the ring once drawn at `scale`. */\n' +
     `export const HALFTONE = ${JSON.stringify({ width: dialStrip.width, height: dialStrip.height, scale: DIAL_SCALE, fill: ON_DIAL.fill, opacity: ON_DIAL.opacity, d: dialStrip.d })} as const;\n`,
 );
 
@@ -256,6 +299,8 @@ function fanPattern(id) {
 const PAINTS = [fanPattern('dial'), pattern('dial-halftone', dialStrip, 100, ON_DIAL.fill, ON_DIAL.opacity)];
 /** A piece of the dial, or all of it, wearing both. */
 const painted = (d) => `<path fill="url(#dial) ${PLAIN}" d="${d}"/><path fill="url(#dial-halftone) none" d="${d}"/>`;
+/** The rim, which only the ring in one piece wears. */
+const rim = `<path fill="none" stroke="${RIM.stroke}" stroke-opacity="${RIM.opacity}" stroke-width="${RIM.width}" stroke-linejoin="round" d="${RIM_LINE}"/>`;
 
 /** Put lines between a pair of marker lines of a hand-drawn SVG file. */
 function drawInto(file, name, lines) {
@@ -272,7 +317,7 @@ function drawInto(file, name, lines) {
 
 // The tab icon: the dial on a dark tile of 64 units, at 0.4 of its size, 12 units in from the corner.
 drawInto('public/favicon.svg', 'halftone', [pattern('tile-halftone', strip(7, { rows: 2 }), 64, INK, 0.55), ...PAINTS]);
-drawInto('public/favicon.svg', 'dial', [`<g transform="translate(12 12) scale(0.4)">${painted(WHOLE)}</g>`]);
+drawInto('public/favicon.svg', 'dial', [`<g transform="translate(12 12) scale(0.4)">${painted(WHOLE)}${rim}</g>`]);
 
 // The README's banner, 1200 units wide: the field at full strength over the whole of it, and the dial in five pieces
 // that fly together. Once they have met, the ring in one piece takes their place.
@@ -286,7 +331,7 @@ drawInto('docs/ots-logo.svg', 'dial', [
   '<g class="pieces">',
   ...PIECES.map((d, i) => `  <g style="${FLIGHTS[i]};animation-delay:${(i * 0.07).toFixed(2)}s">${painted(d)}</g>`),
   '</g>',
-  `<g class="whole">${painted(WHOLE)}</g>`,
+  `<g class="whole">${painted(WHOLE)}${rim}</g>`,
 ]);
 
 console.log(`Halftone written: ${css.length} bytes of CSS, strips of ${[...PAGE.map((p) => p.columns), MEDIUM, WIDE_BUTTON, BUTTON, SMALL].join(', ')} columns.`);
