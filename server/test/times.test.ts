@@ -392,3 +392,61 @@ scenario('times: the samples of the world carry the clock of their city, those o
     assert.equal(a.utcOffsetMinutes, believed ? mine : null, a.title);
   }
 }, { demoMode: true });
+
+/** Run something with the clock of this machine set to a time zone, as the browser of somebody who lives there has it. */
+async function onTheClockOf(zone: string, fn: () => Promise<void>): Promise<void> {
+  const before = process.env.TZ;
+  process.env.TZ = zone;
+  try {
+    await fn();
+  } finally {
+    if (before === undefined) delete process.env.TZ;
+    else process.env.TZ = before;
+  }
+}
+
+/*
+ * The samples of the four cities are planted on the visitor's own clock, and
+ * the visitor reads them on it: never one of them marked as the time of
+ * another place, also when the clocks change between now and the start. New
+ * York keeps one of six clocks of its country, and the clock of the days
+ * before the change is one the country still keeps afterwards, further west.
+ */
+for (const [zone, now, what] of [
+  ['America/New_York', '2027-03-12T15:00:00.000Z', 'two days before summer time begins in New York'],
+  ['America/New_York', '2027-11-05T15:00:00.000Z', 'two days before summer time ends in New York'],
+  ['America/Chicago', '2027-03-12T15:00:00.000Z', 'two days before summer time begins in Chicago'],
+  ['America/Chicago', '2027-11-05T15:00:00.000Z', 'two days before summer time ends in Chicago'],
+  ['Europe/Zurich', '2027-03-26T10:00:00.000Z', 'two days before summer time begins in Zürich'],
+  ['Europe/London', '2027-10-29T10:00:00.000Z', 'two days before summer time ends in London'],
+  ['Europe/Zurich', '2026-12-28T10:00:00.000Z', 'in the middle of winter in Zürich'],
+] as const) {
+  scenario(`times: the samples of the four cities read on the visitor's own clock, ${what}`, async (t) => {
+    await onTheClockOf(zone, async () => {
+      t.advance(Date.parse(now) - t.ctx.now().getTime());
+      const mine: Reader = { timeZone: zone, locale: 'en-US' };
+      const clockNow = zoneOffsetMinutes(zone, Date.parse(now))!;
+      assert.equal(-t.ctx.now().getTimezoneOffset(), clockNow, 'this machine keeps the clock of the visitor');
+      await ensureDemoData(t.ctx, { allCities: true });
+      const all = (await t.anonymous().get('/activities')).body.activities as { title: string; lat: number; lng: number; startsAt: string; endsAt: string; utcOffsetMinutes: number | null }[];
+      assert.ok(all.length >= 80, `${all.length} activities in the four cities`);
+      const afterAChange = all.filter((a) => zoneOffsetMinutes(zone, Date.parse(a.startsAt)) !== clockNow);
+      if (!what.includes('winter')) assert.ok(afterAChange.length >= 8 && afterAChange.length < all.length, `${afterAChange.length} of ${all.length} start after the clocks have changed`);
+      for (const a of all) {
+        const atStart = zoneOffsetMinutes(zone, Date.parse(a.startsAt))!;
+        const country = countryOfPin(a.lat, a.lng);
+        // The clock written down is the visitor's at the start, and it is passed on where the city can keep it.
+        assert.equal(a.utcOffsetMinutes, canBeClockAt(atStart, { lng: a.lng, country }, Date.parse(a.startsAt)) ? atStart : null, `${a.title} (${country}), ${a.startsAt}`);
+        assert.ok(!isLocalTime(a.startsAt, a.utcOffsetMinutes, mine), `${a.title} (${country}), ${a.startsAt}: read on the visitor's own clock`);
+        assert.equal(formatWhen(a, t.ctx.now(), mine), formatWhen({ ...a, utcOffsetMinutes: null }, t.ctx.now(), mine), a.title);
+      }
+      // At home the clock is known, before the change and after it.
+      const home = t.ctx.config.demoCities.find((city) => zone.endsWith(city.name.replace(' ', '_').replace('ü', 'u')));
+      if (home) {
+        const there = all.filter((a) => Math.abs(a.lat - home.lat) < 0.5 && Math.abs(a.lng - home.lng) < 0.5);
+        assert.ok(there.length >= 20, `${there.length} activities in ${home.name}`);
+        for (const a of there) assert.equal(a.utcOffsetMinutes, zoneOffsetMinutes(zone, Date.parse(a.startsAt)), `${a.title} in ${home.name}, ${a.startsAt}`);
+      }
+    });
+  }, { demoMode: true });
+}
