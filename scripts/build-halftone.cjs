@@ -117,14 +117,16 @@ const ON_PAGE = 0.46;
 const ON_DARK = 0.5;
 const ON_LIGHT = 0.2;
 
-// The page's strip is as wide as the window, so a wide window gets one with more columns: a triangle stays between
-// about 30 and 55 pixels wide on every screen.
+// The page's strip is as wide as the window, so a wider window gets one with more columns: a triangle stays between
+// about 36 and 50 pixels wide on every screen up to 2700 pixels. Each strip has about a third more columns than the
+// one before it, so a window that is dragged wider never sees the triangles shrink by more than that at once.
 const PAGE = [
-  { upTo: 480, columns: 9 },
-  { upTo: 860, columns: 16 },
-  { upTo: 1280, columns: 24 },
-  { upTo: 1700, columns: 32 },
-  { upTo: 2200, columns: 42 },
+  { upTo: 450, columns: 9 },
+  { upTo: 600, columns: 12 },
+  { upTo: 800, columns: 16 },
+  { upTo: 1100, columns: 22 },
+  { upTo: 1500, columns: 30 },
+  { upTo: 2000, columns: 40 },
   { upTo: Infinity, columns: 54 },
 ];
 // Things inside a page are narrower: banners and cards; buttons, which are wide but low; and pills, pins and tiles.
