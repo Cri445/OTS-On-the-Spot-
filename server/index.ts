@@ -4,6 +4,7 @@ import { loadConfig, simulatedParts, startupWarnings } from './config';
 import { Db } from './db';
 import { photosFromDisk } from './art/photo-files';
 import { ensureDemoData, DEMO_EMAIL, DEMO_PASSWORD } from './demo';
+import { ensureDemoWorld } from './demo-world';
 import { settleExpiredHolds } from './groups';
 import { retryOwedRefunds } from './hosting';
 import { DemoIdentityProvider } from './identity';
@@ -29,6 +30,8 @@ const ctx: Ctx = {
 };
 
 await ensureDemoData(ctx, { allCities: true });
+// The four demo cities have their samples. The rest of the world gets some too.
+ensureDemoWorld(ctx);
 
 // Housekeeping: give back group holds that ran out, and clear abandoned checkouts, old sessions and unused photos.
 setInterval(() => {

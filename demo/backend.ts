@@ -2,6 +2,7 @@ import { PENDING_TTL_MS } from '../server/activities';
 import { loadConfig } from '../server/config';
 import { Db } from '../server/db';
 import { ensureDemoData } from '../server/demo';
+import { ensureDemoWorld } from '../server/demo-world';
 import { bundledPhoto } from './photos';
 import { settleExpiredHolds } from '../server/groups';
 import { retryOwedRefunds } from '../server/hosting';
@@ -183,7 +184,11 @@ async function startOn(save: SavedDemo | null): Promise<Backend> {
   };
   // As on a server start: a first visit gets the demo logins and a full map; a
   // returning one only gets what is missing by now.
-  const seedMap = () => ensureDemoData(ctx, { allCities: true });
+  const seedMap = async (): Promise<void> => {
+    await ensureDemoData(ctx, { allCities: true });
+    // The four demo cities have their samples. The rest of the world gets some too, a different set for every new demo.
+    ensureDemoWorld(ctx);
+  };
   await seedMap();
   skippedHours = save?.skippedHours ?? 0;
 
