@@ -388,7 +388,7 @@ export const WORLD_TEMPLATES: readonly WorldTemplate[] = [
   {
     id: 'litter-pick', title: 'Litter pick and lemonade in {city}',
     description: 'An hour of picking litter in a park, then lemonade on the grass. Gloves, bags and grabbers are provided.',
-    category: 'other', vibe: 'active', tags: ['outdoor', 'gear-provided', 'alcohol-free', 'beginner-friendly'], hours: [9, 10, 16], lasts: 2, usd: [0], spots: [20], door: 'open',
+    category: 'other', vibe: 'active', tags: ['outdoor', 'gear-provided', 'alcohol-free', 'beginner-friendly'], hours: [9, 10, 16], lasts: 2, usd: [0], spots: [20], door: 'open', mild: true,
   },
   {
     id: 'dog-walk', title: 'Dog walk meet-up in {city}',
