@@ -62,6 +62,8 @@ const LOOKED_UP = { display_name: '7 Geocoder Lane, Stubtown', address: { house_
 const FOUND = {
   'check zurich': [{ display_name: 'Lake promenade, Zürich, Switzerland', lat: '47.3662', lon: '8.5417', address: { country_code: 'ch' } }],
   'check tokyo': [{ display_name: 'Station square, Chiyoda, Tokyo, Japan', lat: '35.6812', lon: '139.7671', address: { country_code: 'jp' } }],
+  // And one in Iran, where a price runs to nine digits.
+  'check tehran': [{ display_name: 'Park gate, Tehran, Iran', lat: '35.6997', lon: '51.3380', address: { country_code: 'ir' } }],
 };
 // Far from every demo city, from the pin above and from every city the world's samples are put in (the nearest,
 // Ōsaka, is 230 km away): the middle of Kanazawa. A place with samples of the world would not offer to drop any.
@@ -1821,6 +1823,64 @@ async function demoVisit(browser, size) {
       await closeFilters();
     } finally {
       // Loaded anew, the map has no filter and is no globe: no other check gets this one's.
+      await page.reload();
+      await page.locator('.topbar__me').waitFor();
+      await v.openMap();
+    }
+  });
+
+  await step('money: the longest amount stands whole in the join box, and a long price under the title of its card, on the narrowest phones too', page, async () => {
+    // The dearest an activity can be where a dollar is a million rials, down to the last hundredth: eighteen characters.
+    const LONGEST = 'IRR 499,999,999.50';
+    const marked = `price ${stamp}`;
+    const box = (locator) => locator.evaluate((el) => (({ left, right, top, bottom, width }) => ({ left, right, top, bottom, width }))(el.getBoundingClientRect()));
+    const dear = await v.hostAt('check tehran', { title: `Long ${marked} in the park by the gate`, price: '499999999.50', currency: 'IRR' });
+    await v.host({ title: `Short ${marked}`, price: '5' });
+    const screens = v.phone ? [size.viewport, { width: 360, height: 740 }, { width: 320, height: 640 }] : [size.viewport];
+    try {
+      // Somebody who could join looks at it: the host has no price above the box.
+      await v.become('Maya');
+      for (const screen of screens) {
+        const at = `at ${screen.width} px`;
+        await page.setViewportSize(screen);
+        await v.go(dear);
+        const joinbox = page.locator('.joinbox');
+        const amount = joinbox.locator('.joinbox__price strong');
+        await amount.waitFor();
+        check((await amount.innerText()).replace(/\s/g, ' ') === LONGEST, `the join box should cost ${LONGEST}, it says "${await amount.innerText()}"`);
+        await onOneLine(amount, `${at} the price of the join box`);
+        const around = await box(joinbox);
+        const number = await box(amount);
+        const each = await box(joinbox.locator('.joinbox__price span'));
+        check(number.left >= around.left && number.right <= around.right - 12, `${at} the price runs out of its box: it ends at ${Math.round(number.right)} px, the box at ${Math.round(around.right)}`);
+        check(each.left >= number.right || each.top >= number.bottom - 4, `${at} "per person" lies on the price`);
+        check(each.left >= around.left && each.right <= around.right - 12, `${at} "per person" runs out of the box`);
+        await fitsScreen(page, `${at} the page of an activity with a long price`);
+
+        // Its card in a list: found by its name in the list of the world, with a cheap one beside it.
+        await v.go('/');
+        await page.getByLabel('Search activities').fill(marked);
+        await page.locator('.citypick select').selectOption(WHOLE_WORLD);
+        await page.waitForFunction((source) => new RegExp(source).exec(document.querySelector('.listhead h1')?.textContent ?? '')?.[1] === '2', WORLD_HEADING.source);
+        await showList();
+        const cardOf = (title) => page.locator('.explore__list .acard', { hasText: `${title} ${marked}` });
+        const long = { title: await box(cardOf('Long').locator('h3')), price: await box(cardOf('Long').locator('.price')), body: await box(cardOf('Long').locator('.acard__body')) };
+        await onOneLine(cardOf('Long').locator('.price'), `${at} the long price on its card`);
+        check(long.title.width >= Math.min(150, long.body.width) - 1, `${at} the long price leaves the title of its card ${Math.round(long.title.width)} px of ${Math.round(long.body.width)}`);
+        check(long.price.left >= long.body.left - 1 && long.price.right <= long.body.right + 1, `${at} the long price runs out of its card`);
+        check(long.price.top >= long.title.bottom - 1 || long.price.left >= long.title.right, `${at} the long price lies on the title of its card`);
+        // A short price stays where prices are: beside the title, at the right edge.
+        const short = { title: await box(cardOf('Short').locator('h3')), price: await box(cardOf('Short').locator('.price')), body: await box(cardOf('Short').locator('.acard__body')) };
+        check(Math.abs(short.price.top - short.title.top) < 6 && short.price.left >= short.title.right && Math.abs(short.price.right - short.body.right) < 2, `${at} a price of $5 should stand beside its title at the right edge of the card, it stands at ${Math.round(short.price.left)}, ${Math.round(short.price.top)} and the title at ${Math.round(short.title.left)}, ${Math.round(short.title.top)}`);
+        await fitsScreen(page, `${at} the list with a long price`);
+        // The map comes to rest before this screen is left: no flight is cut off half-way.
+        await page.getByLabel('Search activities').fill('');
+        await globeAtRest(page);
+      }
+    } finally {
+      await page.setViewportSize(size.viewport);
+      await v.become('Demo');
+      // Loaded anew, the map has no search and is no globe: no other check gets this one's.
       await page.reload();
       await page.locator('.topbar__me').waitFor();
       await v.openMap();
