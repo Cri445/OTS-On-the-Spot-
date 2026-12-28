@@ -188,6 +188,10 @@ export function* readOfflineFileInSteps(bytes: Uint8Array): Generator<void, Offl
 
   const utf8 = new TextDecoder();
   const patches: OfflinePatch[] = [];
+  // Every coordinate takes at least one byte in the file, so this is always room enough. It is made once and used
+  // for one patch after the other: making it afresh for each would, in a file that lists thousands of patches, add
+  // up to many times the memory there is.
+  const room = new Int32Array(bytes.length - at);
   // A patch is at least its level, its units, its corner and size, and how many names and layers it has: eight bytes.
   for (let patchesLeft = many(8); patchesLeft > 0; patchesLeft--) {
     const level = byte();
@@ -205,8 +209,7 @@ export function* readOfflineFileInSteps(bytes: Uint8Array): Generator<void, Offl
       names.push(utf8.decode(bytes.subarray(at, at + length)));
       at += length;
     }
-    // Every coordinate takes at least one byte in the file, so this is always room enough.
-    const xy = new Int32Array(bytes.length - at);
+    const xy = room;
     let points = 0;
     const layers = new Map<number, OfflineLayer>();
 
@@ -230,8 +233,10 @@ export function* readOfflineFileInSteps(bytes: Uint8Array): Generator<void, Offl
         let east = -Infinity;
         let south = -Infinity;
         if (kind !== 'polygon') {
-          name[i] = number();
-          if (name[i] > names.length) damaged('it uses a name it does not have');
+          // Looked at before it is put away: the list keeps 32 bits, and a larger number would come back out of it as a small one.
+          const named = number();
+          if (named > names.length) damaged('it uses a name it does not have');
+          name[i] = named;
         }
         if (kind === 'point') {
           zoom[i] = byte();

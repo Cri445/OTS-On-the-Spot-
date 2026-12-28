@@ -367,6 +367,8 @@ if (isMainThread) {
       'a patch with no width': fileOf([patchOf({ width: 0 })]),
       'a patch that reaches past the edge of the world': fileOf([patchOf({ x0: 2 ** 20 - 100 })]),
       'a name that is not in the list of names': fileOf([patchOf({ layers: [{ id: LAYER.city, features: [{ name: 3, parts: [[[100, 100]]] }] }] })]),
+      // One more than a list of 32-bit numbers can keep, plus one: put away unchecked it would come back as name 1.
+      'a name numbered past what the list of names can keep': fileOf([patchOf({ layers: [{ id: LAYER.city, features: [{ name: 2 ** 32 + 1, parts: [[[100, 100]]] }] }] })]),
       'a point too far away to count to': fileOf([patchOf({ layers: [{ id: LAYER.main, features: [line([[100, 100], [2 ** 31 + 5, 100]])] }] })]),
       'a point far outside its patch': fileOf([patchOf({ layers: [{ id: LAYER.main, features: [line([[100, 100], [9_000_000, -5_000_000]])] }] })]),
       'bytes after the last patch': Uint8Array.from([...fileOf([patchOf()]), 1, 2, 3]),
@@ -401,6 +403,21 @@ if (isMainThread) {
     assert.equal(unsound([patch], bytes.length), null);
     assert.ok(water.cellItems.length <= 64 * water.count, `an index of ${water.cellItems.length} entries for ${water.count} shapes`);
     assert.ok(took < SLOW_MS, `reading took ${Math.round(took)} ms`);
+  });
+
+  test('offline map: a file that lists thousands of empty patches takes no longer to read than its size allows', () => {
+    // As long as the largest of the real files, and nothing in it but patches without names or layers.
+    const count = 45_000;
+    const made = Made.start(count);
+    for (let i = 0; i < count; i++) made.byte(1).number(20).number(0).number(0).number(100).number(100).number(0).number(0);
+    const bytes = made.bytes();
+    const started = performance.now();
+    const patches = readOfflineFile(bytes);
+    const took = performance.now() - started;
+    assert.equal(patches.length, count);
+    assert.equal(unsound(patches, bytes.length), null);
+    // Making room for the coordinates of every patch afresh took some 2.5 seconds here, in one go.
+    assert.ok(took < 500, `reading took ${Math.round(took)} ms`);
   });
 
   test('offline map: unpacking does not take the length a damaged file gives for its word', () => {
