@@ -131,13 +131,18 @@ function baseMap(el: HTMLElement, view: MapView, tileUrl: string, attribution: s
 }
 
 /**
- * Take a map down. Leaflet finishes an animated zoom a quarter of a second after it began, on a timer of its own that
- * it does not stop with the map: on a map that is gone, that last step looks for a pane that is no longer there and
- * throws. So a map on its way out is told it has no zoom left to finish.
+ * Take a map down. Leaflet keeps two timers of its own that it does not stop with the map: one finishes an animated
+ * zoom a quarter of a second after it began, the other tells whoever listens that the map has moved, a fifth of a
+ * second after the window changed its size. On a map that is gone both look for a pane that is no longer there and
+ * throw. So a map on its way out is told it has no zoom left to finish, loses the second timer, and after it is gone
+ * nobody listens to it any more.
  */
 function takeDown(map: L.Map): void {
-  (map as unknown as { _animatingZoom: boolean })._animatingZoom = false;
+  const inner = map as unknown as { _animatingZoom: boolean; _sizeTimer?: ReturnType<typeof setTimeout> };
+  inner._animatingZoom = false;
+  clearTimeout(inner._sizeTimer);
   map.remove();
+  map.off();
 }
 
 /** Keep Leaflet's idea of the map size in step with its container. */
