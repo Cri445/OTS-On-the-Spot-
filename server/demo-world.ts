@@ -48,12 +48,15 @@ export const WORLD_SIZE = { least: 150, most: 200 };
 export const PIN_REACH_KM = 1;
 /** The cities of the table keep this far from the demo cities, and from wherever the map has been set to open. */
 export const CLEAR_OF_DEMO_CITY_KM = 60;
-/** What every world activity has for an address until the visitor has joined, and what a guest then reads. */
+/** The address line of every world activity: what a guest reads after joining. It claims no more than is known. */
 export const worldAddress = (city: WorldCity): string => `Sample meeting point near the centre of ${city.name}`;
 
 /**
  * The price of a sample activity in the country it is in, from what it would
- * cost in US cents. This is the one place prices pass through.
+ * cost in US cents. Every price of the world passes through here and nowhere
+ * else. The platform charges in one currency so far, so the amount stays as
+ * it is; where activities are priced in the money of their country, this is
+ * the place that turns the one into the other.
  */
 export function priceFor(usdCents: number, _countryCode: string): number {
   return usdCents;
