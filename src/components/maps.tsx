@@ -28,8 +28,8 @@ export interface ExploreMapHandle {
   /** Show all of some places: on the flat map where one view of it holds them, on the globe where they are further apart than that. */
   fit(points: LatLng[]): void;
   center(): LatLng;
-  /** Leave the flat map for the globe, with the whole Earth in view. */
-  showWorld(): void;
+  /** Leave the flat map for the globe, with the whole Earth in view. With `focus` the keyboard goes to the globe: for a button that is gone once it has been pressed. */
+  showWorld(to?: { focus?: boolean }): void;
 }
 
 /** A part of the map something else lies over (a bar, a button): its edges in pixels from the map's top left corner. */
@@ -204,13 +204,15 @@ interface ExploreMapProps {
   initialGlobe?: GlobeView | null;
   /** The globe has come up or come to rest somewhere (its view), or has given way to the flat map again (null). */
   onGlobe?: (view: GlobeView | null) => void;
+  /** Counts the times `world` has become the answer to another question than the one before: the globe turns to what such an answer found, if none of it faces the visitor. */
+  worldNews?: number;
   /** The element that says in words what the globe shows. */
   listId?: string;
   ref?: Ref<ExploreMapHandle>;
 }
 
 /** The main map: one price pin per activity, coloured by vibe. Zoomed out beyond a continent it hands over to the globe. */
-export function ExploreMap({ activities, selectedId, hoverId, initialView, initialArea, covered, userPos, now, onSelect, onViewChange, world, initialGlobe, onGlobe, listId, ref }: ExploreMapProps) {
+export function ExploreMap({ activities, selectedId, hoverId, initialView, initialArea, covered, userPos, now, onSelect, onViewChange, world, worldNews = 0, initialGlobe, onGlobe, listId, ref }: ExploreMapProps) {
   const { config, money } = useApp();
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
@@ -220,7 +222,10 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
   handlers.current = { onSelect, onViewChange, covered, onGlobe };
 
   /** The globe while it is there: how it came up, whether it is fading away over the flat map again, and which one it is, counted from the first. */
-  const [globe, setGlobe] = useState<{ opening: GlobeOpening; leaving: boolean; nth: number } | null>(() => (initialGlobe ? { opening: { kind: 'back', view: initialGlobe }, leaving: false, nth: 0 } : null));
+  const [globe, setGlobe] = useState<{ opening: GlobeOpening; leaving: boolean; nth: number; news: number } | null>(() => (initialGlobe ? { opening: { kind: 'back', view: initialGlobe }, leaving: false, nth: 0, news: worldNews } : null));
+  /** The count of the world's news as it is now: a globe that comes up takes it from there. */
+  const newsNow = useRef(worldNews);
+  newsNow.current = worldNews;
   /** Whether the globe has the say: for what the map does by itself between two drawings of this component. */
   const globeUp = useRef(Boolean(initialGlobe));
   const globeHandle = useRef<GlobeHandle>(null);
@@ -242,7 +247,7 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
     globeUp.current = true;
     // What was picked on the flat map is not picked on the globe.
     handlers.current.onSelect(null);
-    setGlobe({ opening: { ...opening, focus: focusInMap() }, leaving: false, nth: ++globes.current });
+    setGlobe({ opening: { ...opening, focus: opening.focus ?? focusInMap() }, leaving: false, nth: ++globes.current, news: newsNow.current });
     handlers.current.onGlobe?.(opening.kind === 'back' ? opening.view : globeViewOf(opening.from));
     void loadGlobe().catch(() => globeIsLost.current());
   };
@@ -450,11 +455,11 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
         const c = (globeUp.current && globeHandle.current?.view()) || map.current!.getCenter();
         return { lat: c.lat, lng: c.lng };
       },
-      showWorld: () => {
+      showWorld: ({ focus = false } = {}) => {
         const m = map.current;
         if (!m) return;
-        if (globeUp.current) globeHandle.current?.showWhole();
-        else raiseGlobe.current({ kind: 'whole', from: { lat: m.getCenter().lat, lng: m.getCenter().lng, zoom: m.getZoom() } });
+        if (globeUp.current) globeHandle.current?.showWhole(undefined, focus);
+        else raiseGlobe.current({ kind: 'whole', from: { lat: m.getCenter().lat, lng: m.getCenter().lng, zoom: m.getZoom() }, focus: focus ? 'map' : undefined });
       },
     }),
     [],
@@ -531,6 +536,9 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
             opening={globe.opening}
             leaving={globe.leaving}
             listId={listId}
+            news={worldNews}
+            newsSeen={globe.news}
+            covered={() => handlers.current.covered?.() ?? []}
             onLeave={(leave) => lowerGlobe.current(leave)}
             onRest={(view) => globeUp.current && handlers.current.onGlobe?.(view)}
           />

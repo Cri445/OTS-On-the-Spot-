@@ -29,7 +29,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { pinsOnMap } = require('./map-pins.cjs');
-const { FACES_FROM, GLOBE_STEP, WHOLE_EARTH_SHARE, WHOLE_WORLD, flatAtRest, flatFromFor, flatNow, globeAtRest, globeNow, globeZoomFor, groundAgrees, kmBetween, middleOf, placeOnFlat, placeSeenAt, radiusAtZoom, seenAt, seenOnFlat } = require('./globe-check.cjs');
+const { FACES_FROM, GLOBE_STEP, WHOLE_EARTH_SHARE, WHOLE_WORLD, flatAtRest, flatFromFor, flatNow, globeAtRest, globeNow, globeZoomFor, groundAgrees, kmBetween, middleOf, placeOnFlat, placeSeenAt, radiusAtZoom, seenAt, seenOnFlat, skyNow } = require('./globe-check.cjs');
 
 /**
  * OTS's own table of what is asked in each money where a dollar is asked elsewhere, as the app has it (shared/money.ts):
@@ -967,9 +967,16 @@ async function globeSteps(browser, page, v, size) {
     await insideScreen(page, note, 'the note about a mark');
     await page.mouse.move(view.x, view.box.top + view.box.height - 4);
     await note.waitFor({ state: 'hidden' });
+    // Tab from the globe comes to its marks, which are one stop: at the one nearest the middle of the disc.
     await ball.focus();
     await page.keyboard.press('Tab');
-    check(await page.evaluate(() => document.activeElement?.classList.contains('globe__mark') && !document.activeElement.hidden), 'Tab from the globe should reach its first mark that shows');
+    check(await page.evaluate(() => document.activeElement?.classList.contains('globe__mark') && !document.activeElement.hidden), 'Tab from the globe should reach a mark that shows');
+    view = await globeAtRest(page);
+    const fromMiddle = (one) => Math.hypot(one.x - view.x, one.y - view.y);
+    const on = await page.evaluate(() => document.activeElement.dataset.ids);
+    const reached = view.marks.find((one) => one.ids.join(' ') === on);
+    const middlemost = Math.min(...showing(view).map(fromMiddle));
+    check(fromMiddle(reached) <= middlemost + 1, `Tab from the globe came to ${reached.name}, ${Math.round(fromMiddle(reached))} px from the middle of the disc; the nearest mark is ${Math.round(middlemost)} px from it`);
     await note.waitFor();
     await insideScreen(page, note, 'the note about a mark the keyboard is on');
   });
@@ -1057,10 +1064,22 @@ async function globeSteps(browser, page, v, size) {
       check(single().name === `${alone.title}, ${price}`, `the mark of "${alone.title}" is announced as "${single().name}", the list has its price as "${price}"`);
       check(/^· \S/.test(where), `in the list of the world a card should say where its activity is, this one says "${where}"`);
       // Pressed with the keyboard, it takes the map down to the activity and picks it there.
+      // Tab comes to the marks, and from the one it comes to the arrow keys lead to this one.
       const button = page.locator(`.globe__mark[data-ids="${alone.id}"]`);
       await ball.focus();
-      for (let tabs = 0; tabs < 30 && !(await hasFocus(button)); tabs++) await page.keyboard.press('Tab');
-      check(await hasFocus(button), `Tab from the globe never reached the mark of "${alone.title}"`);
+      await page.keyboard.press('Tab');
+      for (let presses = 0; presses < 30 && !(await hasFocus(button)); presses++) {
+        const from = await page.evaluate(() => {
+          const box = document.activeElement.getBoundingClientRect();
+          return document.activeElement.classList.contains('globe__mark') ? { x: box.left + box.width / 2, y: box.top + box.height / 2 } : null;
+        });
+        check(from, `on the way to the mark of "${alone.title}" the keyboard left the marks`);
+        const to = single();
+        const [right, down] = [to.x - from.x, to.y - from.y];
+        await page.keyboard.press(Math.abs(right) >= Math.abs(down) ? (right > 0 ? 'ArrowRight' : 'ArrowLeft') : down > 0 ? 'ArrowDown' : 'ArrowUp');
+        view = await globeAtRest(page);
+      }
+      check(await hasFocus(button), `Tab and the arrow keys never reached the mark of "${alone.title}"`);
       await page.locator('.globe__note').waitFor();
       check((await page.locator('.globe__note').innerText()).includes(price), `the note about "${alone.title}" reads "${(await page.locator('.globe__note').innerText()).replace(/\s+/g, ' ')}", without its price`);
       await page.keyboard.press('Enter');
@@ -1077,6 +1096,249 @@ async function globeSteps(browser, page, v, size) {
       await search.fill('');
       await page.keyboard.press('Escape');
     }
+  });
+
+  await step('globe: the keyboard passes the globe in a few stops, and on its marks the arrow keys step from mark to mark by where they stand', page, async () => {
+    await overHome();
+    let view = await wholeWorld();
+    check(showing(view).length >= 8, `only ${showing(view).length} marks show on the whole Earth over the home city: too few to tell an order from a jumble`);
+    /** What the keyboard is on: a mark by the activities it stands for, or one of the other things of the globe, or something outside it. */
+    const focusNow = () =>
+      page.evaluate(() => {
+        const on = document.activeElement;
+        if (!on?.closest('.explore__map .globe')) return { outside: true, what: on?.className || on?.tagName };
+        return on.classList.contains('globe__mark') ? { mark: on.dataset.ids, name: on.getAttribute('aria-label'), hidden: on.hidden } : { what: on.className };
+      });
+    const byKey = (seen) => new Map(showing(seen).map((mark) => [mark.ids.join(' '), mark]));
+    const ARROWS = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] };
+    /** How a mark lies from another for an arrow key: how far ahead, how far to the side, and how far in all with the side counting double. */
+    const lies = (from, to, [right, down]) => {
+      const [x, y] = [to.x - from.x, to.y - from.y];
+      const [ahead, beside] = [x * right + y * down, Math.abs(x * down - y * right)];
+      return { ahead, beside, far: Math.hypot(ahead, 2 * beside) };
+    };
+    /** The mark an arrow key should step to: the nearest of those that lie more that way than beside it. */
+    const nextTo = (seen, from, arrow) => {
+      let best = null;
+      for (const mark of showing(seen)) {
+        const way = lies(from, mark, ARROWS[arrow]);
+        if (mark === from || way.ahead <= 0.5 || way.beside > way.ahead) continue;
+        if (!best || way.far < best.far) best = { mark, far: way.far };
+      }
+      return best?.mark ?? null;
+    };
+
+    // Tab by Tab from the globe itself until the keyboard is past it: the marks are one stop, whatever their number.
+    await ball.focus();
+    const stops = [];
+    for (let presses = 0; presses < 60; presses++) {
+      await page.keyboard.press('Tab');
+      const on = await focusNow();
+      if (on.outside) break;
+      stops.push(on);
+    }
+    const said = stops.map((stop) => (stop.mark ? `the mark of ${stop.name}` : stop.what)).join(', ');
+    check(stops.filter((stop) => stop.mark).length === 1, `on the way past the globe Tab should stop at its marks once, it stopped at: ${said}`);
+    check(stops[0].mark && !stops[0].hidden, `the first Tab from the globe should come to a mark, it came to ${said}`);
+    check(stops.length <= 4, `it takes ${stops.length + 1} presses of Tab to get past a globe with ${showing(view).length} marks: ${said}`);
+    check((await page.locator('.explore__map .globe__mark:not([hidden])[tabindex="0"]').count()) === 1, 'more or less than one mark takes the Tab key');
+    // Every mark is still a button with a name of its own for a screen reader, and the globe says how its keys work.
+    const named = await page.locator('.explore__map .globe__mark:not([hidden])').evaluateAll((all) => all.filter((mark) => mark.tagName === 'BUTTON' && mark.getAttribute('aria-label')?.trim() && mark.getAttribute('aria-hidden') !== 'true').length);
+    check(named === showing(view).length, `${named} of the ${showing(view).length} marks that show are buttons with a name`);
+    const hint = await page.evaluate(() => document.getElementById(document.querySelector('.explore__map .globe').getAttribute('aria-describedby'))?.textContent ?? '');
+    check(/arrow keys/.test(hint) && /marks/.test(hint) && /Escape/.test(hint), `the globe describes its keys as "${hint.trim()}"`);
+
+    // Back on the marks: Shift+Tab from behind them comes to the same mark, and from there back to the globe itself.
+    await ball.focus();
+    await page.keyboard.press('Tab');
+    const first = await focusNow();
+    await page.keyboard.press('Tab');
+    check(!(await focusNow()).mark, 'Tab from a mark went to another mark');
+    await page.keyboard.press('Shift+Tab');
+    check((await focusNow()).mark === first.mark, 'Shift+Tab from behind the marks did not come back to the mark the keyboard had been on');
+    await page.keyboard.press('Shift+Tab');
+    check(await hasFocus(ball), 'Shift+Tab from a mark should go back to the globe itself');
+    await page.keyboard.press('Tab');
+
+    // From mark to mark with the arrow keys, to marks all over the disc: each press steps to the nearest mark that
+    // way and leaves the globe as it is turned. The way to each is planned from where the marks stand.
+    view = await globeAtRest(page);
+    const targets = [...showing(view)].sort((a, b) => Math.atan2(a.y - view.y, a.x - view.x) - Math.atan2(b.y - view.y, b.x - view.x)).filter((mark, i, all) => i % Math.ceil(all.length / 6) === 0);
+    let pressed = 0;
+    for (const target of targets) {
+      for (let presses = 0; presses < 40; presses++) {
+        const on = byKey(view).get((await focusNow()).mark);
+        check(on, `on the way to ${target.name} the keyboard is not on a mark that shows`);
+        if (on === target) break;
+        // The first arrow of the shortest way there.
+        const from = new Map([[on, null]]);
+        const queue = [on];
+        let key = null;
+        while (queue.length && !key) {
+          const at = queue.shift();
+          for (const arrow of Object.keys(ARROWS)) {
+            const to = nextTo(view, at, arrow);
+            if (!to || from.has(to)) continue;
+            from.set(to, from.get(at) ?? arrow);
+            if (to === target) key = from.get(to);
+            queue.push(to);
+          }
+        }
+        check(key, `no arrow keys lead from ${on.name} to ${target.name}`);
+        const wanted = nextTo(view, on, key);
+        await page.keyboard.press(key);
+        pressed++;
+        const now = await focusNow();
+        const got = byKey(view).get(now.mark);
+        check(got && got !== on, `${key} on ${on.name} should step to ${wanted.name}; the keyboard is on ${now.name ?? now.what}`);
+        // The mark it came to is that way, and no other mark that way is nearer by more than the width of a hair.
+        const way = lies(on, got, ARROWS[key]);
+        check(way.ahead > 0 && way.beside <= way.ahead + 3 && way.far <= lies(on, wanted, ARROWS[key]).far + 3, `${key} on ${on.name} stepped to ${got.name}, ${Math.round(way.ahead)} px that way and ${Math.round(way.beside)} beside it; ${wanted.name} is the nearest that way`);
+        const after = await globeNow(page);
+        check(after.lat === view.lat && after.lng === view.lng && after.zoom === view.zoom, `${key} on a mark with another mark that way turned the globe`);
+      }
+      check((await focusNow()).mark === target.ids.join(' '), `the arrow keys did not reach ${target.name}`);
+      // The mark the keyboard is on says what it is.
+      await page.locator('.globe__note').waitFor();
+    }
+    check(pressed >= 5, `only ${pressed} presses of an arrow key were tried between ${targets.length} marks`);
+
+    // Where no mark lies that way the globe turns on, as it does under the arrow keys on the globe itself, and the keyboard keeps its mark.
+    let on = byKey(view).get((await focusNow()).mark);
+    for (let presses = 0; presses < 30 && nextTo(view, on, 'ArrowRight'); presses++) {
+      await page.keyboard.press('ArrowRight');
+      on = byKey(view).get((await focusNow()).mark);
+    }
+    check(on && !nextTo(view, on, 'ArrowRight'), 'the right arrow never came to the last mark on the right');
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(250);
+    const turned = await globeAtRest(page);
+    check(wrapLng(turned.lng - view.lng) > 2, `the right arrow on the last mark on the right should turn the globe on to the east, it went from ${view.lng} to ${turned.lng}`);
+    const kept = await focusNow();
+    check(kept.mark === on.ids.join(' ') || (kept.what && !kept.outside), `after that turn the keyboard is on ${kept.name ?? kept.what}`);
+    // Shift with an arrow turns the globe from a mark as well, whatever lies that way.
+    if (kept.mark) {
+      await page.keyboard.press('Shift+ArrowLeft');
+      await page.waitForTimeout(250);
+      const back = await globeAtRest(page);
+      check(wrapLng(back.lng - turned.lng) < -2, 'Shift and the left arrow on a mark did not turn the globe');
+    }
+    // Escape leaves the marks for the globe itself.
+    await ball.focus();
+    await page.keyboard.press('Tab');
+    check((await focusNow()).mark, 'Tab from the globe did not come to a mark after it had been turned');
+    await page.keyboard.press('Escape');
+    check(await hasFocus(ball), 'Escape on a mark should bring the keyboard back to the globe itself');
+  });
+
+  await step('globe: the list of the world begins with what is featured and nearest to the middle of the globe, no title follows itself, and it follows the globe when it is turned', page, async () => {
+    await overHome();
+    let view = await wholeWorld();
+    const listed = await listedByServer();
+    const byId = new Map(listed.map((activity) => [activity.id, activity]));
+    const showList = async (wanted) => {
+      if (v.phone && ((await page.locator('.explore').getAttribute('data-view')) === 'list') !== wanted) await page.locator('.viewtoggle').click();
+    };
+    /** The cards of the list as they stand, held against the order the list of the world keeps, seen from the middle of the globe. */
+    const inOrder = async (seen, when) => {
+      await showList(true);
+      await page.locator('.explore__list .acard').first().waitFor();
+      const cards = (await page.locator('.explore__list .cards > li').evaluateAll((all) => all.map((card) => Number(card.id.replace('card-', ''))))).map((id) => byId.get(id));
+      check(cards.length === Math.min(40, listed.length) && cards.every(Boolean) && new Set(cards).size === cards.length, `${when} the list of the world shows ${cards.length} cards of ${listed.length} activities, some twice or unknown to the server`);
+      const far = (activity) => kmBetween(seen, activity);
+      // What is featured comes first, all of it before anything else.
+      const featured = listed.filter((activity) => activity.featured).length;
+      cards.forEach((card, i) => check(card.featured === i < featured, `${when} card ${i + 1} of the list of the world is "${card.title}", ${card.featured ? 'featured' : 'not featured'}; ${featured} activities are featured`));
+      for (const [i, card] of cards.entries()) {
+        const before = cards[i - 1];
+        if (!before) continue;
+        // No title follows itself: the same sample in four cities is not four lines in a row.
+        check(card.title !== before.title, `${when} "${card.title}" follows itself in the list of the world, as cards ${i} and ${i + 1}`);
+        // Nearest to the middle of the globe first. A card stands before a nearer one only to keep that one from following its own title.
+        if (card.featured === before.featured && far(before) > far(card) + 1) {
+          check(cards[i - 2]?.title === card.title, `${when} card ${i} of the list of the world, "${before.title}", is ${Math.round(far(before))} km from the middle of the globe and stands before "${card.title}", which is ${Math.round(far(card))} km from it`);
+        }
+      }
+      // And the very first is the nearest of its kind.
+      const nearest = Math.min(...listed.filter((activity) => activity.featured === cards[0].featured).map(far));
+      check(far(cards[0]) <= nearest + 1, `${when} the list of the world begins with "${cards[0].title}", ${Math.round(far(cards[0]))} km from the middle of the globe; the nearest of its kind is ${Math.round(nearest)} km from it`);
+      return cards;
+    };
+    const first = await inOrder(view, 'over the home city');
+    // The globe is turned a good way round: the list goes round with it.
+    await showList(false);
+    await ball.focus();
+    for (let presses = 0; presses < (v.phone ? 3 : 6); presses++) await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(300);
+    const turned = await globeAtRest(page);
+    check(Math.abs(wrapLng(turned.lng - view.lng)) > 60, `six presses of the right arrow turned the globe by ${Math.abs(wrapLng(turned.lng - view.lng)).toFixed(0)} degrees only`);
+    const then = await inOrder(turned, 'with the globe turned');
+    check(then[0].id !== first[0].id, `turned by ${Math.abs(wrapLng(turned.lng - view.lng)).toFixed(0)} degrees, the list of the world still begins with "${then[0].title}"`);
+    // However it is ordered, the list is as long as it was, and the button that leads to it says so.
+    check((await headingCount(WORLD_HEADING)) === listed.length, `the list says "${await page.locator('.listhead h1').textContent()}", the server lists ${listed.length}`);
+    await showList(false);
+    if (v.phone) check((await page.locator('.viewtoggle').innerText()).includes(String(listed.length)), `the button to the list reads "${await page.locator('.viewtoggle').innerText()}", the world has ${listed.length} activities`);
+  });
+
+  await step('globe: back from an activity that was opened far down the list of the world, the list is where it was left', page, async () => {
+    await overHome();
+    await wholeWorld();
+    if (v.phone) await page.locator('.viewtoggle').click();
+    const list = page.locator('.explore__list');
+    const cards = list.locator('.cards > li');
+    await cards.first().waitFor();
+    const total = await headingCount(WORLD_HEADING);
+    check(total > 45, `the world has only ${total} activities: this check needs a list that is longer than what it shows at first`);
+    check((await cards.count()) === 40, `the list of the world begins with ${await cards.count()} cards`);
+    await page.getByRole('button', { name: /^Show \d+ more$/ }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.explore__list .cards > li').length > 40);
+    const shown = await cards.count();
+    // An activity far down, in what was added: opened from there.
+    const card = cards.nth(shown - 4);
+    await card.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    const id = await card.getAttribute('id');
+    const left = await list.evaluate((el) => el.scrollTop);
+    check(left > 2000, `card ${shown - 3} of the list of the world is only ${Math.round(left)} px down the list`);
+    await card.locator('.acard').click();
+    await page.locator('.detail__head h1').waitFor();
+    await page.goBack();
+    await headingSays(WORLD_HEADING);
+    if (v.phone) check((await page.locator('.explore').getAttribute('data-view')) === 'list', 'back from an activity that was opened from the list, the phone shows the map and not the list');
+    await cards.first().waitFor();
+    await page.waitForTimeout(400);
+    check((await cards.count()) === shown, `back from an activity the list of the world shows ${await cards.count()} cards, it was left with ${shown}`);
+    const now = await list.evaluate((el) => el.scrollTop);
+    check(Math.abs(now - left) <= 2, `back from an activity the list of the world is ${Math.round(now)} px down, it was left ${Math.round(left)} px down`);
+    // The card the visitor came back from is before their eyes.
+    const [frame, back] = [await list.boundingBox(), await page.locator(`#${id}`).boundingBox()];
+    check(back && back.y + back.height > frame.y + 20 && back.y < frame.y + frame.height - 20, 'the card of the activity the visitor came back from is out of sight');
+    // The globe is as it was, too, and the list still follows it: scrolled further, it remembers that as well.
+    await globeAtRest(page);
+    await list.evaluate((el) => el.scrollBy(0, -300));
+    await page.waitForTimeout(150);
+    // A card that is in full view, so that pressing it does not scroll the list any further.
+    const inView = await list.evaluate((el) => {
+      const frame = el.getBoundingClientRect();
+      return [...el.querySelectorAll('.cards > li')].find((one) => one.getBoundingClientRect().top > frame.top + 80 && one.getBoundingClientRect().bottom < frame.bottom - 120)?.id;
+    });
+    check(inView, 'no card of the list of the world is in full view');
+    await page.locator(`#${inView} .acard`).click();
+    await page.locator('.detail__head h1').waitFor();
+    await page.goBack();
+    await headingSays(WORLD_HEADING);
+    await cards.first().waitFor();
+    await page.waitForTimeout(400);
+    const again = await list.evaluate((el) => el.scrollTop);
+    check(Math.abs(again - (left - 300)) <= 2, `back a second time the list of the world is ${Math.round(again)} px down, it was left ${Math.round(left - 300)} px down`);
+    // A city and the world again is a new look at the world: the list begins at its beginning.
+    await showMap();
+    await v.jumpTo((await picker.locator('option').evaluateAll((all) => all.map((option) => option.value).filter(Boolean)))[0]);
+    await wholeWorld();
+    if (v.phone) await page.locator('.viewtoggle').click();
+    await cards.first().waitFor();
+    check((await cards.count()) === 40, `picked anew, the list of the world begins with ${await cards.count()} cards`);
+    await showMap();
   });
 
   await step('globe: "The whole world" shows the whole Earth, a city leaves it again, and coming back from an activity finds the globe as it was', page, async () => {
@@ -1123,6 +1385,254 @@ async function globeSteps(browser, page, v, size) {
     await page.getByRole('button', { name: 'Go to my location' }).click();
     const there = await flatAtRest(page);
     check(kmBetween(there, { lat: NOWHERE.latitude, lng: NOWHERE.longitude }) < 5, `"Go to my location" from the globe ended over ${there.lat.toFixed(2)}, ${there.lng.toFixed(2)}`);
+  });
+
+  await step('globe: "See the whole world", asked for where nothing is on, shows the whole Earth in place of the list, with the keyboard on the globe', page, async () => {
+    await overHome();
+    // The visitor's "own location" is the middle of the ocean here.
+    await page.getByRole('button', { name: 'Go to my location' }).click();
+    const empty = page.locator('.explore__list .empty', { hasText: 'Nothing in this part of the map' });
+    await empty.waitFor({ state: 'attached' });
+    if (v.phone) await page.locator('.viewtoggle').click();
+    const button = empty.getByRole('button', { name: 'See the whole world' });
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await headingSays(WORLD_HEADING);
+    const view = await globeAtRest(page);
+    const whole = (WHOLE_EARTH_SHARE / 2) * Math.min(view.box.width, view.box.height);
+    check(Math.abs(view.radius - whole) < 1.5, `"See the whole world" shows a globe with a radius of ${view.radius} px, the whole Earth on this map is ${whole.toFixed(1)}`);
+    // The visitor is looking at it: on a phone the list that held the button has made way for the map.
+    check((await page.locator('.explore').getAttribute('data-view')) === 'map', 'after "See the whole world" the list is still up');
+    const top = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('.globe, .explore__list')?.className ?? 'something else', [view.x, view.y]);
+    check(/\bglobe\b/.test(top), `in the middle of the map, where the Earth should be seen, is ${top}`);
+    // And the keyboard is on the globe, not on nothing: the arrow keys turn it.
+    const on = await page.evaluate(() => document.activeElement?.className || document.activeElement?.tagName);
+    check(await hasFocus(ball), `after "See the whole world" the keyboard is on ${on}`);
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(300);
+    const after = await globeAtRest(page);
+    check(Math.abs(wrapLng(after.lng - view.lng)) > 5, 'the right arrow did not turn the globe after "See the whole world"');
+  });
+
+  await step('globe: a search that finds something on the far side only turns the globe to face it, but not under a hand that is turning it, and not when the same question is answered again', page, async () => {
+    const search = page.getByLabel('Search activities');
+    const countSays = (n) => page.waitForFunction((count) => new RegExp(`^${count} activit(?:y|ies) around the world$`).test(document.querySelector('.listhead h1')?.textContent ?? ''), n);
+    /** Turn the globe with the arrow keys towards a place until it shows what is asked of it. */
+    const turnUntil = async (place, done) => {
+      await ball.focus();
+      let view = await globeAtRest(page);
+      for (let turns = 0; turns < 60 && !done(view); turns++) {
+        const up = place.lat - view.lat;
+        await page.keyboard.press(Math.abs(up) > 20 ? (up > 0 ? 'ArrowUp' : 'ArrowDown') : wrapLng(place.lng - view.lng) > 0 ? 'ArrowRight' : 'ArrowLeft');
+        await page.waitForTimeout(80);
+        view = await globeAtRest(page);
+      }
+      return view;
+    };
+    const sameView = (a, b) => Math.abs(a.lat - b.lat) < 0.01 && Math.abs(wrapLng(a.lng - b.lng)) < 0.01 && Math.abs(a.zoom - b.zoom) < 0.01;
+    /** The globe has set off, or a mark is in sight already. A globe that does neither is found out by the check that follows. */
+    const onItsWay = () =>
+      page.waitForFunction(() => document.querySelector('.explore__map .globe')?.dataset.rest === 'false' || document.querySelectorAll('.explore__map .globe__mark:not([hidden])').length > 0, null, { timeout: 4000 }).catch(() => {});
+    try {
+      await overHome();
+      let view = await wholeWorld();
+      const listed = await listedByServer();
+      // Something that is found in one part of the world only, whatever world this demo has made up.
+      const counts = new Map();
+      for (const activity of listed) counts.set(activity.title, (counts.get(activity.title) ?? 0) + 1);
+      let found = null;
+      let title = null;
+      for (const candidate of [...counts.keys()].sort((a, b) => counts.get(a) - counts.get(b)).slice(0, 12)) {
+        const answer = await listedByServer(`?q=${encodeURIComponent(candidate)}`);
+        if (answer.length && answer.every((activity) => kmBetween(activity, answer[0]) < 2000)) [found, title] = [answer, candidate];
+        if (found) break;
+      }
+      check(found, 'no title of this world is found in one part of it only');
+      const middle = middleOf(found);
+      const farSide = { lat: -middle.lat, lng: wrapLng(middle.lng + 180) };
+      const allBehind = (seen) => found.every((activity) => seenAt(seen, activity).facing < -0.2);
+      /** The marks of what was found that are seen well: facing the visitor, clear of the edge of the disc, inside the globe's box. */
+      const inSight = (seen) =>
+        showing(seen).filter((mark) => mark.ids.some((id) => found.some((activity) => activity.id === id)) && seenAt(seen, mark).facing >= 0.3 && Math.abs(mark.x - seen.x) < seen.box.width / 2 - 20 && Math.abs(mark.y - seen.y) < seen.box.height / 2 - 20);
+      view = await turnUntil(farSide, allBehind);
+      check(allBehind(view), `the arrow keys did not bring "${title}" to the far side: the globe looks at ${view.lat}, ${view.lng}`);
+
+      // The search: all that is found is on the far side, so the globe turns to it, as far in as it was.
+      const turned = await watchGlobeViews(page);
+      await search.fill(title);
+      await countSays(found.length);
+      await onItsWay();
+      let after = await globeAtRest(page);
+      check(inSight(after).length > 0, `"${title}" was searched for with all ${found.length} of it on the far side: the globe looks at ${after.lat.toFixed(1)}, ${after.lng.toFixed(1)}, and ${middle.lat.toFixed(1)}, ${middle.lng.toFixed(1)} is where it is`);
+      check(Math.abs(after.zoom - view.zoom) < 0.01, `the turn to what was found changed the zoom from ${view.zoom} to ${after.zoom}`);
+      check((await turned()).length >= 3, 'the globe did not fly to what was found, it was simply there');
+
+      // The search is cleared: what is in view is part of the answer, and the globe stays.
+      await search.fill('');
+      await countSays(listed.length);
+      await page.waitForTimeout(600);
+      check(sameView(await globeAtRest(page), after), 'clearing the search turned the globe, with a part of the answer in view');
+
+      // The same question answered again turns nothing: the visitor has turned away from what was found, and a
+      // filter is switched on and off again before the list asks, so that it asks what it asked before.
+      await search.fill(title);
+      await countSays(found.length);
+      view = await turnUntil(farSide, allBehind);
+      check(allBehind(view), `the arrow keys did not bring "${title}" to the far side again: the globe looks at ${view.lat}, ${view.lng}`);
+      const pressed = await page.evaluate(async () => {
+        const chip = document.querySelector('.chiprow .chip');
+        chip.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const on = chip.getAttribute('aria-pressed');
+        chip.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        return [on, chip.getAttribute('aria-pressed')];
+      });
+      check(pressed[0] === 'true' && pressed[1] === 'false', `a filter pressed twice was ${pressed[0]} and then ${pressed[1]}`);
+      await page.waitForTimeout(900);
+      await countSays(found.length);
+      check(sameView(await globeAtRest(page), view), 'the same question answered again turned the globe away from where the visitor had put it');
+
+      // While the visitor is turning the globe it is theirs: the answer waits until they let go.
+      await search.fill('');
+      await countSays(listed.length);
+      await page.waitForTimeout(600);
+      view = await turnUntil(farSide, allBehind);
+      check(allBehind(view), `the arrow keys did not bring "${title}" to the far side a third time: the globe looks at ${view.lat}, ${view.lng}`);
+      const grip = { x: view.x + 30, y: view.y - 20 };
+      await page.mouse.move(grip.x, grip.y);
+      await page.mouse.down();
+      await page.mouse.move(grip.x + 12, grip.y, { steps: 3 });
+      await page.waitForTimeout(150);
+      const held = await globeNow(page);
+      await search.fill(title);
+      await countSays(found.length);
+      await page.waitForTimeout(700);
+      const still = await globeNow(page);
+      check(sameView(still, held), `the globe turned under the pointer that held it: from ${held.lat}, ${held.lng} to ${still.lat}, ${still.lng}`);
+      await page.mouse.up();
+      await onItsWay();
+      after = await globeAtRest(page);
+      check(inSight(after).length > 0, `let go of, the globe did not turn to "${title}": it looks at ${after.lat.toFixed(1)}, ${after.lng.toFixed(1)}`);
+
+      // On a phone the search field and the filters lie over the top of the map. What is found under them is not
+      // in sight either: closer in, with the only activity that is found there, the globe turns it out from under them.
+      if (v.phone) {
+        await search.fill('');
+        await countSays(listed.length);
+        await page.waitForTimeout(600);
+        await ball.focus();
+        for (let steps = 0; steps < 3; steps++) await page.keyboard.press('=');
+        await page.waitForTimeout(300);
+        view = await globeAtRest(page);
+        const bar = await page.locator('.explore__filters').boundingBox();
+        check(view.y - view.radius < bar.y, `three steps in, the Earth does not reach all the way under the filters: its top is at ${Math.round(view.y - view.radius)}, their upper edge at ${Math.round(bar.y)}`);
+        // Something that only one search finds, brought under the filters with the arrow keys: sideways first, then up the disc.
+        let hidden = null;
+        for (const candidate of listed.filter((activity) => counts.get(activity.title) === 1 && activity.lat > -45 && activity.lat < 55).slice(0, 8)) {
+          if ((await listedByServer(`?q=${encodeURIComponent(candidate.title)}`)).length === 1) hidden = candidate;
+          if (hidden) break;
+        }
+        check(hidden, 'no activity of this world is the only one a search for its title finds');
+        const under = (seen) => {
+          const at = seenAt(seen, hidden);
+          const [x, y] = [seen.x + at.x, seen.y + at.y];
+          return at.facing >= 0.34 && x > bar.x + 30 && x < bar.x + bar.width - 30 && y > bar.y + 12 && y < bar.y + bar.height - 12;
+        };
+        for (let presses = 0; presses < 60 && !under(view); presses++) {
+          const sideways = wrapLng(hidden.lng - view.lng);
+          const at = seenAt(view, hidden);
+          // The right and left arrows turn the globe until the place is near its middle line; the up arrow brings what is too high down the disc, the down arrow the rest up.
+          const tooHigh = view.y + at.y < bar.y + 12 || (at.facing < 0.34 && at.y < 0);
+          const key = Math.abs(sideways) > 14 / Math.max(0.3, Math.cos((view.lat * Math.PI) / 180)) ? (sideways > 0 ? 'ArrowRight' : 'ArrowLeft') : tooHigh ? 'ArrowUp' : 'ArrowDown';
+          await page.keyboard.press(key);
+          await page.waitForTimeout(80);
+          view = await globeAtRest(page);
+        }
+        check(under(view), `the arrow keys did not bring "${hidden.title}" under the filters: it is at ${Math.round(view.x + seenAt(view, hidden).x)}, ${Math.round(view.y + seenAt(view, hidden).y)}, and they end at ${Math.round(bar.y + bar.height)}`);
+        await search.fill(hidden.title);
+        await countSays(1);
+        await onItsWay();
+        after = await globeAtRest(page);
+        const mark = showing(after).find((one) => one.ids.includes(hidden.id));
+        check(mark && seenAt(after, mark).facing >= 0.3 && mark.y > bar.y + bar.height + 8, `"${hidden.title}" was found under the filters and the globe left it there: its mark is at ${mark ? `${Math.round(mark.x)}, ${Math.round(mark.y)}` : 'no place that shows'}, the filters end at ${Math.round(bar.y + bar.height)}`);
+      }
+    } finally {
+      await page.mouse.up();
+      await showMap();
+      await search.fill('');
+    }
+  });
+
+  await step('globe: a still field of stars lies around the Earth and never on it, is painted once, and is the same on every visit', page, async () => {
+    await overHome();
+    let view = await wholeWorld();
+    const first = await skyNow(page);
+    check(first, 'the globe has no field of stars');
+    check(first.under, 'the stars should lie under the Earth, which covers whatever of them is behind it');
+    // Around the whole Earth there is sky, and in it a few stars: enough to be seen, few enough to be felt more than seen.
+    check(first.stars >= 12, `the sky around the whole Earth has ${first.stars} stars`);
+    const share = first.beside / first.sky;
+    check(first.beside >= 30 && share < 0.004, `${first.beside} of the ${first.sky} pixels of sky beside the Earth are lit by a star (${(share * 100).toFixed(2)}%): the field should be there, and sparse`);
+    check(first.bright >= 1 && first.faint >= 10, `beside the Earth ${first.bright} pixels are bright and ${first.faint} faint: the stars should be of more than one brightness`);
+    check(first.uncovered === 0, `${first.uncovered} pixels of a star lie where the Earth is and show through it`);
+
+    // Nothing about the stars moves: turning the globe, zooming it and dragging it paints the Earth and leaves the sky alone.
+    await page.evaluate(() => {
+      window.skyPaints = 0;
+      if (window.skyPaintsCounted) return;
+      window.skyPaintsCounted = true;
+      const clear = CanvasRenderingContext2D.prototype.clearRect;
+      CanvasRenderingContext2D.prototype.clearRect = function (...box) {
+        if (this.canvas.classList.contains('globe__stars')) window.skyPaints++;
+        return clear.apply(this, box);
+      };
+    });
+    await ball.focus();
+    for (const key of ['ArrowRight', 'ArrowDown', '=', 'Shift+ArrowLeft', '-']) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(80);
+      view = await globeAtRest(page);
+      const now = await skyNow(page);
+      check(now.mark === first.mark, `after "${key}" the stars are not where they were`);
+      check(now.uncovered === 0, `after "${key}" ${now.uncovered} pixels of a star show through the Earth`);
+    }
+    const grab = await freePoint(page, view, [{ x: 0, y: view.radius * 0.4 }, { x: view.radius * 0.3, y: view.radius * 0.3 }, { x: -view.radius * 0.3, y: view.radius * 0.3 }], GLOBE_GROUND);
+    await page.mouse.move(view.x + grab.x, view.y + grab.y);
+    await page.mouse.down();
+    await page.mouse.move(view.x + grab.x - view.radius * 0.3, view.y + grab.y, { steps: 6 });
+    await page.mouse.up();
+    await globeAtRest(page);
+    check((await page.evaluate(() => window.skyPaints)) === 0, `turning, zooming and dragging the globe painted the stars ${await page.evaluate(() => window.skyPaints)} times: they are a still picture`);
+    await page.waitForTimeout(500);
+    check((await page.evaluate(() => window.skyPaints)) === 0, 'the stars were painted while nothing changed');
+
+    // A map of another size has more or less sky around the same stars, and the size it had gets the sky it had.
+    try {
+      await page.setViewportSize({ width: size.viewport.width - 40, height: size.viewport.height - 90 });
+      await page.waitForFunction((before) => document.querySelector('.explore__map .globe__stars')?.height !== before, first.height);
+      await globeAtRest(page);
+      const other = await skyNow(page);
+      check(other.mark !== first.mark && other.stars > 0 && other.uncovered === 0, `on a smaller map the sky has ${other.stars} stars, ${other.uncovered} of their pixels showing through the Earth`);
+      check((await page.evaluate(() => window.skyPaints)) >= 1, 'the map changed its size and the stars were not painted for it');
+    } finally {
+      await page.setViewportSize(size.viewport);
+    }
+    await page.waitForFunction((before) => document.querySelector('.explore__map .globe__stars')?.height === before, first.height);
+    await globeAtRest(page);
+    check((await skyNow(page)).mark === first.mark, 'back at the size it had, the map does not have the sky it had');
+
+    // The same sky on every visit: after the page is loaded anew, and after the globe has gone and come back.
+    await page.reload();
+    await pins(page).first().waitFor({ state: 'attached', timeout: 30_000 });
+    await overHome();
+    await wholeWorld();
+    check((await skyNow(page)).mark === first.mark, 'after the page was loaded anew the stars are not the same stars');
+    const city = (await picker.locator('option').evaluateAll((all) => all.map((option) => option.value))).find((value) => value && value !== WHOLE_WORLD);
+    await v.jumpTo(city);
+    check((await skyNow(page)) === null, 'the stars are still there over the flat map');
+    await wholeWorld();
+    check((await skyNow(page)).mark === first.mark, 'the globe came back with other stars');
   });
 
   await step('globe: on every size of screen nothing is wider than the screen, and nothing lies on the Earth or on anything else', page, async () => {
@@ -1179,6 +1689,76 @@ async function globeSteps(browser, page, v, size) {
     }
   });
 
+  await step('globe: when the window changes its size or the phone is turned, the whole Earth fits its new box, turned as it was, and half-way in it stays half-way in', page, async () => {
+    const turned = { width: size.viewport.height, height: size.viewport.width };
+    const others = v.phone ? [turned, { width: 360, height: 740 }, { width: 740, height: 360 }] : [{ width: 900, height: 600 }, { width: 1920, height: 1080 }, { width: 700, height: 800 }];
+    /** The globe once its box has the size that goes with a size of window, and it has come to rest there. */
+    const resized = async (screen) => {
+      const before = (await globeNow(page)).box;
+      await page.setViewportSize(screen);
+      await page.waitForFunction(
+        ([width, height]) => {
+          const box = document.querySelector('.explore__map .globe')?.getBoundingClientRect();
+          return box && (box.width !== width || box.height !== height);
+        },
+        [before.width, before.height],
+      );
+      return globeAtRest(page);
+    };
+    const inBox = (view) => view.x - view.radius >= view.box.left - 0.5 && view.x + view.radius <= view.box.left + view.box.width + 0.5 && view.y - view.radius >= view.box.top - 0.5 && view.y + view.radius <= view.box.top + view.box.height + 0.5;
+    try {
+      await overHome();
+      let view = await wholeWorld();
+      const first = view;
+      for (const screen of [...others, size.viewport]) {
+        view = await resized(screen);
+        const on = `after the window became ${screen.width}x${screen.height}`;
+        const whole = (WHOLE_EARTH_SHARE / 2) * Math.min(view.box.width, view.box.height);
+        check(Math.abs(view.radius - whole) < 1.5, `${on} the Earth has a radius of ${view.radius} px in a box of ${Math.round(view.box.width)}x${Math.round(view.box.height)}: the whole Earth there is ${whole.toFixed(1)}`);
+        check(inBox(view), `${on} the Earth is cropped by its box`);
+        check(Math.abs(view.lat - first.lat) < 0.01 && Math.abs(wrapLng(view.lng - first.lng)) < 0.01, `${on} the globe looks at ${view.lat}, ${view.lng}; before it looked at ${first.lat}, ${first.lng}`);
+        check(view.flatFrom === flatFromFor(view.box.width, view.box.height), `${on} the flat map would take over at zoom ${view.flatFrom}, a map of that size hands over at ${flatFromFor(view.box.width, view.box.height)}`);
+        if (screen.width > 860) check((await page.locator('.globe__zoomout').getAttribute('aria-disabled')) === 'true', `${on} the zoom-out button does not say it has run out, with the whole Earth in view`);
+        await fitsScreen(page, `the globe ${on}`);
+      }
+      check(Math.abs(view.zoom - first.zoom) < 0.01, `back at the first size the globe is at zoom ${view.zoom}, it was at ${first.zoom}`);
+
+      // Half-way in: as far in as it was, between the whole Earth and the flat map's scale, and never handed to the flat map by a resize.
+      await ball.focus();
+      await page.keyboard.press('=');
+      await page.keyboard.press('=');
+      await page.waitForTimeout(300);
+      view = await globeAtRest(page);
+      const depthOf = (seen) => {
+        const whole = Math.log2((2 * Math.PI * (WHOLE_EARTH_SHARE / 2) * Math.min(seen.box.width, seen.box.height)) / 256);
+        return (seen.zoom - whole) / (globeZoomFor(seen.flatFrom, seen.lat) - whole);
+      };
+      const depth = depthOf(view);
+      check(depth > 0.2 && depth < 0.9, `two steps in from the whole Earth the globe is ${depth.toFixed(2)} of the way to the flat map: this check needs it in between`);
+      for (const screen of [...others, size.viewport]) {
+        const next = await resized(screen);
+        const on = `half-way in, after the window became ${screen.width}x${screen.height}`;
+        check(Math.abs(depthOf(next) - depth) < 0.02, `${on} the globe is ${depthOf(next).toFixed(2)} of the way in, it was ${depth.toFixed(2)}`);
+        check(Math.abs(next.lat - view.lat) < 0.01 && Math.abs(wrapLng(next.lng - view.lng)) < 0.01, `${on} the globe looks at ${next.lat}, ${next.lng}; before it looked at ${view.lat}, ${view.lng}`);
+        const flat = await flatNow(page);
+        check(flat.hidden && flat.inert, `${on} the flat map is up`);
+      }
+
+      // Left with the whole Earth in view for an activity, and back in a window of another size: the whole Earth again.
+      await wholeWorld();
+      if (v.phone) await page.locator('.viewtoggle').click();
+      await page.locator('.explore__list .acard').first().click();
+      await page.locator('.detail__head h1').waitFor();
+      await page.setViewportSize(others[0]);
+      await page.goBack();
+      const again = await globeAtRest(page);
+      check(Math.abs(again.radius - (WHOLE_EARTH_SHARE / 2) * Math.min(again.box.width, again.box.height)) < 1.5 && inBox(again), `back from an activity in a window of ${others[0].width}x${others[0].height} the Earth has a radius of ${again.radius} px in a box of ${Math.round(again.box.width)}x${Math.round(again.box.height)}`);
+    } finally {
+      await page.setViewportSize(size.viewport);
+      await showMap();
+    }
+  });
+
   {
     // A visitor who has asked their system for less motion, in a window of their own; and beside it the same moves with motion, to show the check can tell.
     const calm = await openWindow(browser, size, `${size.name}, reduced motion`, { reducedMotion: 'reduce' });
@@ -1217,6 +1797,27 @@ async function globeSteps(browser, page, v, size) {
         seen.gliding = (await views()).length;
         // What the style sheets animate around the globe: how long the longest of it takes, in milliseconds.
         seen.styled = await p.evaluate(() => Math.max(0, ...document.getAnimations().filter((animation) => animation.effect?.target?.closest?.('.explore__map')).map((animation) => Number(animation.effect.getComputedTiming().duration) || 0)));
+        // A search for something that is on the far side only: the globe turns to it.
+        const now = await globeAtRest(p);
+        const ask = (query) => p.evaluate((q) => window.otsDemo.ask(`/activities${q}`), query);
+        let behind = null;
+        for (const activity of (await ask('')).activities.filter((one) => seenAt(now, one).facing < -0.3).slice(0, 12)) {
+          const found = (await ask(`?q=${encodeURIComponent(activity.title)}`)).activities;
+          if (found.every((one) => seenAt(now, one).facing < -0.2)) behind = { title: activity.title, found };
+          if (behind) break;
+        }
+        check(behind, 'nothing of this world is found on the far side only');
+        // The marks are made anew for the answer, which the watch notes with the view the globe still has: that one is no move.
+        await views();
+        const before = await p.evaluate(() => ['lat', 'lng', 'zoom'].map((name) => document.querySelector('.explore__map .globe').dataset[name]).join(' '));
+        await p.getByLabel('Search activities').fill(behind.title);
+        await p.waitForFunction((count) => new RegExp(`^${count} activit(?:y|ies) around the world$`).test(document.querySelector('.listhead h1')?.textContent ?? ''), behind.found.length);
+        await p.waitForTimeout(1200);
+        seen.finding = (await views()).filter((view) => view !== before).length;
+        const turned = await globeAtRest(p);
+        seen.found = behind.found.some((one) => seenAt(turned, one).facing >= 0.3);
+        await p.getByLabel('Search activities').fill('');
+        await p.waitForFunction((count) => !new RegExp(`^${count} activit`).test(document.querySelector('.listhead h1')?.textContent ?? ''), behind.found.length);
         return seen;
       };
       await calm.page.goto(`${baseUrl}?nointro`);
@@ -1227,8 +1828,9 @@ async function globeSteps(browser, page, v, size) {
       check(still.zooming <= 1, `with less motion asked for, one press of the plus key took the globe through ${still.zooming} views`);
       check(still.gliding === 0, `with less motion asked for, the globe turned on by itself after a drag (${still.gliding} views)`);
       check(still.styled <= 1, `with less motion asked for, something around the globe is animated for ${still.styled} ms`);
+      check(still.found && still.finding === 1, `with less motion asked for, the globe should be turned to what a search found at once: it passed through ${still.finding} views and what was found ${still.found ? 'faces' : 'does not face'} the visitor`);
       const lively = await moves(page, v);
-      check(lively.arriving >= 4 && lively.turning >= 3 && lively.zooming >= 3 && lively.gliding >= 3, `without that wish the same moves should animate; the globe passed through ${JSON.stringify(lively)} views`);
+      check(lively.arriving >= 4 && lively.turning >= 3 && lively.zooming >= 3 && lively.gliding >= 3 && lively.finding >= 3 && lively.found, `without that wish the same moves should animate; the globe passed through ${JSON.stringify(lively)} views`);
     });
     await calm.context.close();
   }
@@ -1281,8 +1883,13 @@ async function globeSteps(browser, page, v, size) {
       const turned = await globeAtRest(p);
       check(wrapLng(turned.lng - up.lng) < -2, `a finger moved to the right should turn the globe to show what lies west, it turned ${wrapLng(turned.lng - up.lng).toFixed(1)} degrees`);
 
-      // Two taps zoom in, as on the flat map.
-      const tapAt = await freePoint(p, turned, [{ x: 30, y: 100 }, { x: -60, y: 110 }, { x: 50, y: -90 }], GLOBE_GROUND);
+      // Two taps zoom in, as on the flat map. The browser aims a finger that comes down just beside something that
+      // takes a press at that thing, so a tap that is meant for the ground keeps well clear of every mark.
+      const clear = [{ x: 30, y: 100 }, { x: -60, y: 110 }, { x: 50, y: -90 }]
+        .concat([110, 70, 140, 40].flatMap((far) => [0, 1, 2, 3, 4, 5, 6, 7].map((eighth) => ({ x: Math.round(far * Math.cos((eighth * Math.PI) / 4)), y: Math.round(far * Math.sin((eighth * Math.PI) / 4)) }))))
+        .filter((off) => Math.hypot(off.x, off.y) < turned.radius - 20 && showing(turned).every((mark) => Math.hypot(mark.x - (turned.x + off.x), mark.y - (turned.y + off.y)) > 48));
+      check(clear.length, `no point of the globe is 48 px clear of all ${showing(turned).length} marks that show`);
+      const tapAt = await freePoint(p, turned, clear, GLOBE_GROUND);
       await p.touchscreen.tap(turned.x + tapAt.x, turned.y + tapAt.y);
       await p.waitForTimeout(90);
       await p.touchscreen.tap(turned.x + tapAt.x, turned.y + tapAt.y);

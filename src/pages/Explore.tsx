@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CloudOff, Globe, List, LocateFixed, Map as MapIcon, MapPin, Minus, Plus, Search, SearchX, SlidersHorizontal, X } from 'lucide-react';
-import { Link, useNavigate } from 'react-router';
+import { Link, useNavigate, useNavigationType } from 'react-router';
 import { CATEGORIES, TAGS, VIBES, type CategoryId, type TagId, type VibeId } from '../../shared/catalog';
 import { currencyName, fromUsd } from '../../shared/money';
 import type { ActivitySummary } from '../../shared/types';
@@ -12,7 +12,7 @@ import { CategoryGlyph, VibeGlyph } from '../components/glyphs';
 import { Empty, Modal, Spinner, cx } from '../components/ui';
 import { elsewhereLine, nearestPlace } from '../lib/elsewhere';
 import { distanceKm, plural, type LatLng } from '../lib/format';
-import type { GlobeView } from '../lib/globe-math';
+import { worldOrder, type GlobeView } from '../lib/globe-math';
 import { sandboxed } from '../lib/app-url';
 import { onFlyTo, takeFlyTo, type Place } from '../lib/map-jump';
 import { useNow } from '../lib/use-load';
@@ -40,7 +40,14 @@ interface Filters {
 const NO_FILTERS: Filters = { q: '', vibes: [], categories: [], tags: [], when: 'any', price: 'any', maxPrice: 20, verifiedOnly: false, groupSize: 1 };
 
 // Remembered while the app is open, so coming back from an activity restores the same map, or the globe if that was up.
-const memory: { filters: Filters; view: MapView | null; globe: GlobeView | null } = { filters: NO_FILTERS, view: null, globe: null };
+const memory: { filters: Filters; view: MapView | null; globe: GlobeView | null; world: WorldList | null } = { filters: NO_FILTERS, view: null, globe: null, world: null };
+
+/** How the list of the world stands beside a globe that is up: how many cards it shows, how far down it is scrolled, and whether it is up on a phone. */
+interface WorldList {
+  cards: number;
+  scroll: number;
+  listUp: boolean;
+}
 
 /** The list of the whole world is long: it is shown this many cards at a time. */
 const WORLD_CARDS = 40;
@@ -147,7 +154,27 @@ export function Explore() {
   // While the map is the globe: everything that is on in the world, as far as the server lists it at once.
   const [onGlobe, setOnGlobe] = useState(Boolean(startOnGlobe));
   const [everywhere, setEverywhere] = useState<ActivitySummary[] | null>(null);
-  const [worldCards, setWorldCards] = useState(WORLD_CARDS);
+  // Back from an activity that was opened from the list of the world, the list is where it was left: as long, as
+  // far down, and up on a phone. Any other way to this screen begins it at the top, as a new visit does.
+  const cameBack = useNavigationType() === 'POP';
+  const [leftAt] = useState(() => (startOnGlobe && cameBack ? memory.world : null));
+  const [worldCards, setWorldCards] = useState(leftAt?.cards ?? WORLD_CARDS);
+  const listEl = useRef<HTMLDivElement>(null);
+  /** How far down the list is to be scrolled once its cards are there again. */
+  const scrollBack = useRef(leftAt?.scroll ?? 0);
+  /** The place in the middle of the globe where it last came to rest: the list of the world begins with what is nearest to it. */
+  const [globeMiddle, setGlobeMiddle] = useState<LatLng | null>(startOnGlobe ? { lat: startOnGlobe.lat, lng: startOnGlobe.lng } : null);
+  const worldList = useMemo(() => (everywhere && globeMiddle ? worldOrder(everywhere, globeMiddle) : everywhere), [everywhere, globeMiddle]);
+  /**
+   * The question the globe last showed the answer to, since it came up: `undefined` before the first answer of
+   * a globe that came up under a zoom or is back as it was left, `null` before the first of one the visitor
+   * asked for. An answer to another question is news, and the globe turns to what was found if none of it
+   * faces the visitor. The same question answered again, as it is to keep the list fresh, turns nothing.
+   */
+  const answered = useRef<string | null | undefined>(undefined);
+  const globeIsUp = useRef(Boolean(startOnGlobe));
+  const askingForWorld = useRef(false);
+  const [worldNews, setWorldNews] = useState(0);
   /** What a place is called: it comes with the globe's map of the world, which is fetched when the globe is. */
   const [placeOf, setPlaceOf] = useState<typeof import('../lib/globe-world').placeName | null>(null);
   useEffect(() => {
@@ -169,11 +196,21 @@ export function Explore() {
   const [shownFor, setShownFor] = useState<Bounds | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [hoverId, setHoverId] = useState<number | null>(null);
-  const [view, setView] = useState<'map' | 'list'>('map');
+  const [view, setView] = useState<'map' | 'list'>(leftAt?.listUp ? 'list' : 'map');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [userPos, setUserPos] = useState<LatLng | null>(null);
   const [locating, setLocating] = useState(false);
   const [seeding, setSeeding] = useState(false);
+
+  // What is remembered of the list of the world, while the globe is up. How far down it is, the list says itself as it is scrolled.
+  useEffect(() => {
+    memory.world = onGlobe ? { cards: worldCards, scroll: scrollBack.current || (listEl.current?.scrollTop ?? 0), listUp: view === 'list' } : null;
+  }, [onGlobe, worldCards, view]);
+  useLayoutEffect(() => {
+    if (!scrollBack.current || !worldList || !listEl.current) return;
+    listEl.current.scrollTop = scrollBack.current;
+    scrollBack.current = 0;
+  }, [worldList]);
 
   const setFilters = useCallback((patch: Partial<Filters>) => {
     setFilterState((f) => (memory.filters = { ...f, ...patch }));
@@ -185,6 +222,8 @@ export function Explore() {
   const placeCurrency = useViewCurrency(!onGlobe && (filters.price === 'max' || sheetOpen) ? bounds : null, config.currency);
   const viewCurrency = onGlobe ? config.currency : placeCurrency;
   const query = toQuery(filters, viewCurrency);
+  // What the visitor asks for, whatever money the place in view has: the same filters over another country are the same question.
+  const question = toQuery(filters, config.currency);
   const request = useRef(0);
   const load = useCallback(async () => {
     // The map says what it shows as soon as it is drawn; there is nothing to ask for before that.
@@ -200,6 +239,8 @@ export function Explore() {
         const all = await ask();
         if (mine !== request.current) return;
         setEverywhere(all);
+        if (answered.current !== undefined && answered.current !== question) setWorldNews((n) => n + 1);
+        answered.current = question;
         setError(null);
         return;
       }
@@ -215,7 +256,7 @@ export function Explore() {
     } catch (err) {
       if (mine === request.current) setError(errorMessage(err));
     }
-  }, [query, bounds, onGlobe]);
+  }, [query, question, bounds, onGlobe]);
 
   // Reload shortly after the filters or the map settle, and keep spots and times fresh while the map is open.
   useEffect(() => {
@@ -284,6 +325,22 @@ export function Explore() {
     }
   }
 
+  /**
+   * "See the whole world" is gone once it has been pressed, and on a phone it stands in the list that lies over
+   * the map: whoever asks for the world is shown it, with the keyboard on the globe.
+   */
+  function seeWorld() {
+    setView('map');
+    showWorld(true);
+  }
+
+  /** The whole world, because the visitor asked for it: whatever is in it is news to them (see `answered`). */
+  function showWorld(focus = false) {
+    askingForWorld.current = true;
+    map.current?.showWorld({ focus });
+    askingForWorld.current = false;
+  }
+
   const sampleButton = config.demoMode && !filtered && (
     <button className="btn btn--ghost" onClick={dropSamples} disabled={seeding}>
       {seeding && <Spinner />} Drop sample activities here
@@ -301,7 +358,7 @@ export function Explore() {
           </button>
         </Empty>
       );
-    } else if (!everywhere) {
+    } else if (!everywhere || !worldList) {
       listBody = (
         <div className="skeletons" aria-hidden>
           {[0, 1, 2, 3].map((i) => (
@@ -329,7 +386,7 @@ export function Explore() {
       listBody = (
         <>
           <ul className="cards">
-            {everywhere.slice(0, worldCards).map((a) => (
+            {worldList.slice(0, worldCards).map((a) => (
               <li key={a.id} id={`card-${a.id}`}>
                 <ActivityCard a={a} now={now} active={a.id === hoverId} onHover={setHoverId} place={placeOf?.(a, config.demoCities)} distanceKm={userPos ? distanceKm(userPos, a) : undefined} />
               </li>
@@ -384,7 +441,7 @@ export function Explore() {
         <button className="btn btn--primary" onClick={() => nearest && map.current?.fit(nearest.activities)}>
           Take me there
         </button>
-        <button className="btn btn--ghost" onClick={() => map.current?.showWorld()}>
+        <button className="btn btn--ghost" onClick={seeWorld}>
           <Globe size={16} aria-hidden="true" /> See the whole world
         </button>
         {sampleButton}
@@ -430,7 +487,14 @@ export function Explore() {
           </div>
         </div>
 
-        <div className="explore__list" id="explore-list">
+        <div
+          className="explore__list"
+          id="explore-list"
+          ref={listEl}
+          onScroll={(e) => {
+            if (memory.world && !scrollBack.current) memory.world.scroll = e.currentTarget.scrollTop;
+          }}
+        >
           {!user && (
             <div className="intro">
               <h2>Plans, on the spot.</h2>
@@ -494,8 +558,12 @@ export function Explore() {
             fromGlobe.current = false;
           }}
           world={everywhere ?? activities ?? []}
+          worldNews={worldNews}
           initialGlobe={startOnGlobe}
           onGlobe={(globe) => {
+            if (globe && !globeIsUp.current) answered.current = askingForWorld.current ? null : undefined;
+            globeIsUp.current = Boolean(globe);
+            if (globe) setGlobeMiddle((was) => (was && was.lat === globe.lat && was.lng === globe.lng ? was : { lat: globe.lat, lng: globe.lng }));
             memory.globe = globe;
             fromGlobe.current = !globe;
             setOnGlobe(Boolean(globe));
@@ -510,7 +578,7 @@ export function Explore() {
               aria-label="Jump to a demo city"
               value=""
               onChange={(e) => {
-                if (e.target.value === WHOLE_WORLD) return map.current?.showWorld();
+                if (e.target.value === WHOLE_WORLD) return showWorld();
                 const city = config.demoCities.find((c) => c.id === e.target.value);
                 if (city) goTo(city);
               }}

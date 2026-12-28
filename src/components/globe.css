@@ -1,5 +1,5 @@
 /* The globe the map turns into when it is zoomed out beyond a continent (Globe.tsx). It floats on the galaxy
-   behind the page: nothing here paints a background behind it. */
+   behind the page: nothing here paints a background behind it, only a few stars of its own. */
 
 .globe {
   position: absolute;
@@ -34,11 +34,17 @@
   transition: opacity 0.2s ease-out;
 }
 
-.globe__canvas {
+/* The Earth, and under it the stars around it: a still picture that the Earth covers wherever it is. */
+.globe__canvas,
+.globe__stars {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+}
+
+.globe__stars {
+  pointer-events: none;
 }
 
 /* Reached with the keyboard, the globe shows a ring just inside the edge of the map, as nothing else here has an edge to put one around. */
@@ -247,15 +253,16 @@
 
 .globe__zoom,
 .globe__credit {
-  --text: var(--ink);
-  --text-soft: var(--ink-soft);
-  --text-muted: var(--muted);
   position: absolute;
   z-index: 5;
   cursor: auto;
 }
 
+/* The buttons are the flat map's own, so that nothing about them changes in the hand-over: a light surface. */
 .globe__zoom {
+  --text: var(--ink);
+  --text-soft: var(--ink-soft);
+  --text-muted: var(--muted);
   right: 14px;
   bottom: 36px;
   display: grid;
@@ -301,20 +308,23 @@
   z-index: 1;
 }
 
+/* The credit lies on the galaxy most of the time, and on the Earth from close up: dark glass with the page's light
+   text, like the bars of the app, reads on both. */
 .globe__credit {
   right: 14px;
   bottom: 8px;
   padding: 1px 8px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.8);
-  color: #333;
+  background: rgba(7, 12, 46, 0.78);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  color: var(--text-soft);
   font: 10.5px/1.4 var(--font-body);
   user-select: text;
   -webkit-user-select: text;
 }
 
 .globe__credit a {
-  color: #0078a8;
+  color: var(--spot);
   text-decoration: none;
 }
 

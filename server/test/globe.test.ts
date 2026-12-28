@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { angleBetween, boxAround, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomOfRadius } from '../../src/lib/globe-math';
+import { WELL_SEEN, angleBetween, boxAround, depthOf, facingMost, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, stepTowards, turnedTo, viewBetween, wholeEarthZoom, worldOrder, wrapLng, zoomAtDepth, zoomOfRadius } from '../../src/lib/globe-math';
 import { countryAt, placeName, theWorld } from '../../src/lib/globe-world';
 
 /*
@@ -336,4 +336,180 @@ test('globe: at the hand-over the place under the pointer is the same on both ma
   const middle = flatWith(BERLIN, 0, 0, 4);
   close(middle.lat, BERLIN.lat, 1e-9, 'the latitude of a hand-over about the middle');
   close(middle.lng, BERLIN.lng, 1e-9, 'the longitude of a hand-over about the middle');
+});
+
+// ---- The list of the world ----
+
+test('globe: the list of the world begins with what is featured and nearest to the middle of the globe, and no title follows itself', () => {
+  let ids = 0;
+  const on = (title: string, at: { lat: number; lng: number }, featured = false, startsAt = '2030-01-01T18:00:00.000Z') => ({ id: ++ids, title, ...at, featured, startsAt });
+  const cities = [NEW_YORK, ZURICH, BERLIN, LONDON];
+  const all = [
+    // The server lists what is featured first and then the soonest: the same party in four cities comes four times in a row.
+    ...cities.map((city) => on('Rooftop house party', city, true)),
+    ...cities.map((city) => on('Board games', city, true)),
+    on('Swim in Sydney', SYDNEY),
+    ...[NEW_YORK, LONDON].map((city) => on('Morning run', city)),
+    on('Walk in Paris', { lat: 48.86, lng: 2.35 }),
+  ];
+  const titles = (middle: { lat: number; lng: number }) => worldOrder(all, middle).map((one) => `${one.title} ${cities.indexOf(cities.find((city) => city.lat === one.lat)!)}`);
+
+  const fromLondon = worldOrder(all, LONDON);
+  assert.equal(fromLondon.length, all.length, 'the order leaves something out or names something twice');
+  assert.deepEqual([...fromLondon].sort((a, b) => a.id - b.id), all, 'the order does not hold what the list held');
+  assert.ok(fromLondon.slice(0, 8).every((one) => one.featured) && fromLondon.slice(8).every((one) => !one.featured), 'what is featured does not come first');
+  for (const [i, one] of fromLondon.entries()) assert.ok(i === 0 || one.title !== fromLondon[i - 1].title, `"${one.title}" follows itself in the list of the world`);
+  // Round the Earth from the middle of the globe: London's two, then those of the next city, and New York's last of what is featured.
+  assert.deepEqual(titles(LONDON).slice(0, 4).map((line) => line.slice(-1)), ['3', '3', '1', '1'], 'seen from London, London and then Zürich, which is nearer than Berlin');
+  assert.deepEqual(titles(LONDON).slice(6, 8).map((line) => line.slice(-1)), ['0', '0'], 'seen from London, New York is the last of what is featured');
+  assert.deepEqual(titles(NEW_YORK).slice(0, 2).map((line) => line.slice(-1)), ['0', '0'], 'seen from New York, New York first');
+  // After what is featured: the nearest first. From London that is London's run, then Paris; Sydney is the last.
+  assert.deepEqual(fromLondon.slice(8, 10).map((one) => one.title), ['Morning run', 'Walk in Paris']);
+  assert.equal(fromLondon[fromLondon.length - 1].title, 'Swim in Sydney');
+  assert.equal(worldOrder(all, SYDNEY).find((one) => !one.featured)!.title, 'Swim in Sydney', 'seen from Sydney, the swim is the first that is not featured');
+
+  // The same sample in one place only, twice: it cannot but follow itself, and nothing is lost.
+  const twice = [on('Twin', BERLIN), on('Twin', BERLIN), on('Twin', BERLIN, true)];
+  assert.deepEqual(worldOrder(twice, BERLIN).map((one) => one.featured), [true, false, false]);
+  // Equally near: the sooner first.
+  const sooner = [on('Late', BERLIN, false, '2030-01-02T18:00:00.000Z'), on('Early', BERLIN, false, '2030-01-01T08:00:00.000Z')];
+  assert.deepEqual(worldOrder(sooner, ZURICH).map((one) => one.title), ['Early', 'Late']);
+  assert.deepEqual(worldOrder([], BERLIN), []);
+});
+
+// ---- The keyboard on the marks ----
+
+test('globe: an arrow key steps to the nearest mark that way, straight ahead before off to the side, and every mark is reached from every other', () => {
+  //   0 . . 1 . . . 2
+  //   . . . . . 3 . .
+  //   4 . . . . . . .
+  const marks: ([number, number] | null)[] = [[0, 0], [90, 0], [210, 0], [150, 30], [0, 60], null];
+  assert.equal(stepTowards(marks, 0, 1, 0), 1, 'right of the first mark');
+  assert.equal(stepTowards(marks, 1, 1, 0), 3, 'right of the second mark the one that is nearer, a little below');
+  assert.equal(stepTowards(marks, 3, 1, 0), 2, 'right of the fourth mark');
+  assert.equal(stepTowards(marks, 2, 1, 0), -1, 'right of the last mark in the row there is nothing');
+  assert.equal(stepTowards(marks, 0, 0, 1), 4, 'below the first mark');
+  assert.equal(stepTowards(marks, 4, 0, -1), 0, 'above the fifth mark');
+  assert.equal(stepTowards(marks, 0, 0, -1), -1, 'above the first mark there is nothing');
+  assert.equal(stepTowards(marks, 2, -1, 0), 3, 'left of the third mark');
+  // A mark that lies more beside the way than along it is not that way: it is up or down from there.
+  assert.equal(stepTowards([[0, 0], [20, 80]], 0, 1, 0), -1, 'a mark far below and a little to the right is not to the right');
+  assert.equal(stepTowards([[0, 0], [20, 80]], 0, 0, 1), 1, 'a mark far below and a little to the right is below');
+  // Straight ahead counts for more than near: of one 100 pixels ahead and one 60 ahead and 50 to the side, the first.
+  assert.equal(stepTowards([[0, 0], [100, 0], [60, 50]], 0, 1, 0), 1, 'a mark straight ahead before a nearer one off to the side');
+  // One that does not show is never stepped to, and nothing is stepped to from it.
+  assert.equal(stepTowards([[0, 0], null, [50, 0]], 0, 1, 0), 2, 'a mark that does not show lies in between');
+  assert.equal(stepTowards(marks, 5, 1, 0), -1, 'from a mark that does not show');
+
+  // However the marks lie on the disc, the arrow keys lead from each of them to all the others.
+  let seed = 11;
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  for (let round = 0; round < 150; round++) {
+    const points: [number, number][] = [];
+    for (const wanted = 2 + Math.floor(random() * 45); points.length < wanted; ) {
+      const [x, y] = [random() * 600 - 300, random() * 600 - 300];
+      if (Math.hypot(x, y) < 300 && points.every((other) => Math.hypot(other[0] - x, other[1] - y) > 20)) points.push([x, y]);
+    }
+    for (let start = 0; start < points.length; start++) {
+      const reached = new Set([start]);
+      for (const queue = [start]; queue.length; ) {
+        const from = queue.shift()!;
+        for (const [right, down] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const to = stepTowards(points, from, right, down);
+          if (to >= 0 && !reached.has(to)) queue.push(to), reached.add(to);
+        }
+      }
+      assert.equal(reached.size, points.length, `of ${points.length} marks the arrow keys reach ${reached.size} from the one at ${points[start]}`);
+    }
+  }
+});
+
+// ---- Turning to what was found ----
+
+test('globe: to see what was found it turns to where most of it is, and of two such places to the nearer one', () => {
+  assert.equal(facingMost(BERLIN, []), null, 'with nothing found there is nowhere to turn to');
+  // One place on the far side: that place, in the middle of the disc.
+  const one = facingMost(NEW_YORK, [SYDNEY])!;
+  close(angleBetween(one, SYDNEY), 0, 1e-9, 'the turn to the only place that was found');
+  // Three places in Europe and one in Australia: the middle of the three, which leaves the fourth on the far side.
+  const europe = facingMost(SYDNEY, [SYDNEY, BERLIN, ZURICH, LONDON])!;
+  for (const place of [BERLIN, ZURICH, LONDON]) assert.ok(onGlobe(europe, place).facing > 0.98, `a place in Europe faces the view on most of what was found by ${onGlobe(europe, place).facing}`);
+  assert.ok(onGlobe(europe, SYDNEY).facing < 0, 'Sydney is seen from the middle of Europe');
+  // As much here as there: the one the globe turns least for.
+  close(angleBetween(facingMost({ lat: -20, lng: 130 }, [BERLIN, SYDNEY])!, SYDNEY), 0, 1e-9, 'the turn from Australia to one place in Berlin and one in Sydney');
+  close(angleBetween(facingMost({ lat: 45, lng: 5 }, [BERLIN, SYDNEY])!, BERLIN), 0, 1e-9, 'the turn from France to one place in Berlin and one in Sydney');
+  // Whatever was found and wherever the globe looks, the place it turns to shows something of it well, and never less than any one place has around it.
+  let seed = 7;
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  for (let round = 0; round < 40; round++) {
+    const places = Array.from({ length: 1 + Math.floor(random() * 30) }, () => ({ lat: Math.asin(random() * 2 - 1) / RAD, lng: random() * 360 - 180 }));
+    const to = facingMost({ lat: random() * 160 - 80, lng: random() * 360 - 180 }, places)!;
+    const seen = places.filter((place) => onGlobe(to, place).facing >= WELL_SEEN).length;
+    assert.ok(seen >= 1, `of ${places.length} places none is seen well from ${to.lat}, ${to.lng}`);
+    assert.ok(Number.isFinite(to.lat) && Math.abs(to.lat) <= 90 && Math.abs(to.lng) <= 180, `a turn to ${to.lat}, ${to.lng}`);
+  }
+});
+
+// ---- A map that changes its size ----
+
+test('globe: on a map of another size it is as far in as it was, so the whole Earth fits again and the hand-over stays the hand-over', () => {
+  const ends = (width: number, height: number, lat: number) => ({ whole: wholeEarthZoom(width, height), ceiling: globeViewOf({ lat, lng: 0, zoom: flatFrom(width, height) }).zoom });
+  // A phone that is turned, a window that is made narrow, and one that is made as large as a monitor.
+  for (const [from, to] of [[[390, 730], [844, 276]], [[838, 716], [458, 516]], [[838, 716], [1478, 996]], [[360, 626], [360, 626]]]) {
+    for (const lat of [0, 40.7, -33.9, 64]) {
+      const [before, after] = [ends(from[0], from[1], lat), ends(to[0], to[1], lat)];
+      const refit = (zoom: number) => zoomAtDepth(depthOf(zoom, before.whole, before.ceiling), after.whole, after.ceiling);
+      close(refit(before.whole), after.whole, 1e-9, `the whole Earth on a map of ${from} seen on one of ${to}`);
+      close(radiusAt(refit(before.whole)), 0.42 * Math.min(to[0], to[1]), 1e-6, `the radius of a whole Earth on a map of ${to}`);
+      close(refit(before.ceiling), after.ceiling, 1e-9, `the hand-over on a map of ${from} seen on one of ${to}`);
+      // In between it stays in between, and what was closer stays closer.
+      let last = -Infinity;
+      for (let share = 0; share <= 1; share += 0.125) {
+        const zoom = refit(before.whole + share * (before.ceiling - before.whole));
+        assert.ok(zoom >= after.whole - 1e-9 && zoom <= after.ceiling + 1e-9 && zoom > last, `a globe ${share} of the way in is at zoom ${zoom} on a map of ${to}, between ${after.whole} and ${after.ceiling}`);
+        last = zoom;
+      }
+    }
+  }
+  // On a map of the same size nothing changes.
+  const same = ends(838, 716, 52.5);
+  close(zoomAtDepth(depthOf(2.9, same.whole, same.ceiling), same.whole, same.ceiling), 2.9, 1e-12, 'a globe on a map that kept its size');
+});
+
+// ---- The stars around the Earth ----
+
+test('globe: the stars are the same on every visit, sparse, of a few sizes, and stay where they are when the map grows', () => {
+  const phone = starsFor(390, 730);
+  assert.deepEqual(starsFor(390, 730), phone, 'asked for twice, the sky of one size of map is not the same sky');
+  // Sparse: about one star to a patch of 70 by 70 pixels, on a phone and on a large screen alike.
+  for (const [width, height] of [[360, 626], [390, 730], [838, 716], [1478, 996]]) {
+    const stars = starsFor(width, height);
+    const each = (width * height) / stars.length;
+    assert.ok(each > 55 * 55 && each < 110 * 110, `a map of ${width}x${height} has ${stars.length} stars, one to every ${Math.round(Math.sqrt(each))} pixels squared`);
+    for (const star of stars) {
+      assert.ok(Math.abs(star.x) <= width / 2 && Math.abs(star.y) <= height / 2, `a star lies beside the map at ${star.x}, ${star.y}`);
+      assert.ok(star.radius >= 0.5 && star.radius <= 1.7 && star.light > 0.2 && star.light <= 1, `a star of radius ${star.radius} and light ${star.light}`);
+    }
+    // A few sizes and brightnesses: most are faint, a few are bright and have a halo, and no size is the only one.
+    const bright = stars.filter((star) => star.halo > 0);
+    const faint = stars.filter((star) => star.light < 0.53);
+    assert.ok(faint.length > stars.length * 0.4, `only ${faint.length} of ${stars.length} stars are faint`);
+    if (stars.length > 60) assert.ok(bright.length >= 2 && bright.length < stars.length * 0.2, `${bright.length} of ${stars.length} stars are bright`);
+    // No two stars touch.
+    for (const [i, one] of stars.entries()) {
+      for (const other of stars.slice(i + 1)) assert.ok(Math.hypot(one.x - other.x, one.y - other.y) > 6, 'two stars lie on each other');
+    }
+  }
+  // Counted from the middle of the map: a larger map shows the same stars with more sky around them.
+  const large = starsFor(1478, 996);
+  for (const star of phone) assert.ok(large.some((other) => other.x === star.x && other.y === star.y && other.light === star.light), 'a star of the small map is not on the large one');
+});
+
+test('globe: no star is made for what the Earth always covers', () => {
+  const all = starsFor(838, 716);
+  const around = starsFor(838, 716, 230);
+  assert.ok(around.length < all.length && around.length > 0, `${around.length} of ${all.length} stars are left around an Earth of 230 pixels`);
+  for (const star of around) assert.ok(Math.hypot(star.x, star.y) >= 230, `a star is made ${Math.hypot(star.x, star.y).toFixed(0)} pixels from the middle, behind the Earth`);
+  // And those that are left are the same stars as without the Earth.
+  for (const star of around) assert.ok(all.some((other) => other.x === star.x && other.y === star.y), 'leaving out what is covered moved a star');
 });
