@@ -1820,8 +1820,13 @@ async function globeSteps(browser, page, v, size) {
       const turned = await globeAtRest(p);
       check(wrapLng(turned.lng - up.lng) < -2, `a finger moved to the right should turn the globe to show what lies west, it turned ${wrapLng(turned.lng - up.lng).toFixed(1)} degrees`);
 
-      // Two taps zoom in, as on the flat map.
-      const tapAt = await freePoint(p, turned, [{ x: 30, y: 100 }, { x: -60, y: 110 }, { x: 50, y: -90 }], GLOBE_GROUND);
+      // Two taps zoom in, as on the flat map. The browser aims a finger that comes down just beside something that
+      // takes a press at that thing, so a tap that is meant for the ground keeps well clear of every mark.
+      const clear = [{ x: 30, y: 100 }, { x: -60, y: 110 }, { x: 50, y: -90 }]
+        .concat([110, 70, 140, 40].flatMap((far) => [0, 1, 2, 3, 4, 5, 6, 7].map((eighth) => ({ x: Math.round(far * Math.cos((eighth * Math.PI) / 4)), y: Math.round(far * Math.sin((eighth * Math.PI) / 4)) }))))
+        .filter((off) => Math.hypot(off.x, off.y) < turned.radius - 20 && showing(turned).every((mark) => Math.hypot(mark.x - (turned.x + off.x), mark.y - (turned.y + off.y)) > 48));
+      check(clear.length, `no point of the globe is 48 px clear of all ${showing(turned).length} marks that show`);
+      const tapAt = await freePoint(p, turned, clear, GLOBE_GROUND);
       await p.touchscreen.tap(turned.x + tapAt.x, turned.y + tapAt.y);
       await p.waitForTimeout(90);
       await p.touchscreen.tap(turned.x + tapAt.x, turned.y + tapAt.y);
