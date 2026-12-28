@@ -130,6 +130,16 @@ function baseMap(el: HTMLElement, view: MapView, tileUrl: string, attribution: s
   return map;
 }
 
+/**
+ * Take a map down. Leaflet finishes an animated zoom a quarter of a second after it began, on a timer of its own that
+ * it does not stop with the map: on a map that is gone, that last step looks for a pane that is no longer there and
+ * throws. So a map on its way out is told it has no zoom left to finish.
+ */
+function takeDown(map: L.Map): void {
+  (map as unknown as { _animatingZoom: boolean })._animatingZoom = false;
+  map.remove();
+}
+
 /** Keep Leaflet's idea of the map size in step with its container. */
 function watchSize(el: HTMLElement, map: L.Map): () => void {
   const observer = new ResizeObserver(() => map.invalidateSize());
@@ -404,7 +414,7 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
       clearTimeout(ahead);
       unwatch();
       document.fonts?.removeEventListener('loadingdone', again);
-      m.remove();
+      takeDown(m);
       map.current = null;
       pins.current.clear();
       me.current = null;
@@ -591,7 +601,7 @@ export function PinMap({ pos, approximate, onPick, className }: PinMapProps) {
     return () => {
       unwatch();
       box.removeEventListener('keydown', onKey);
-      m.remove();
+      takeDown(m);
       map.current = null;
       layer.current = null;
     };
