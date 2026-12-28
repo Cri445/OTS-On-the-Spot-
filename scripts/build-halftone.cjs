@@ -132,6 +132,8 @@ const PAGE = [
 // Things inside a page are narrower: banners and cards; buttons as wide as their card, which are wide but low, and
 // buttons only as wide as their words; and pills, pins and tiles. Each gets the strip that leaves its triangles
 // some 9 to 30 pixels wide: smaller ones are dust, larger ones no longer read as a field on so small a thing.
+// A wide page stretches a few of them further (a group's clock and the button under it are 734 pixels on a laptop):
+// those go up to 60, a little coarser than the page around them, and are too few for a strip of their own.
 const MEDIUM = 12;
 const WIDE_BUTTON = 14;
 const BUTTON = 8;
