@@ -2564,8 +2564,9 @@ const words = (text) => (text ?? '').replace(/[\u202f\u00a0\s]+/g, ' ').trim();
 /*
  * What a screen ought to say about a time is worked out here by hand, from the moment and from how far a clock is
  * ahead of UTC, and not with the app's own code (src/lib/format.ts, shared/clock.ts): a check that used it would
- * agree with any mistake in it. Only the clock of a time zone is asked of somebody else, of the machine the check
- * runs on.
+ * agree with any mistake in it. Only the clock of a time zone is asked of somebody else: that of the reader's of the
+ * machine the check runs on, and the clocks a country keeps of the browser the visitor has, which may know the
+ * time zones of the world from another year than this machine does.
  */
 
 /** How far the clock of a time zone is ahead of UTC at a moment, in minutes. */
@@ -2581,14 +2582,28 @@ function momentInZone(timeZone, wall) {
   return wall - clockOfZone(timeZone, guess) * MINUTE_MS;
 }
 
-/** The time zones the machine lists for a country: one for most, six for the United States. */
-function zonesOfCountry(country) {
-  try {
-    const locale = new Intl.Locale(`und-${country}`);
-    return (typeof locale.getTimeZones === 'function' ? locale.getTimeZones() : locale.timeZones) ?? [];
-  } catch {
-    return [];
-  }
+/**
+ * Runs in the page: the clocks kept in the country of each activity at its start, in minutes ahead of UTC. One for
+ * most countries, six for the United States, none where the browser has no list of the country's time zones or
+ * the activity is out at sea.
+ */
+function clocksOfCountriesInPage(list) {
+  return list.map(({ country, startsAt }) => {
+    let zones = [];
+    try {
+      const locale = new Intl.Locale(`und-${country}`);
+      zones = (typeof locale.getTimeZones === 'function' ? locale.getTimeZones() : locale.timeZones) ?? [];
+    } catch {
+      /* no country, or none the browser knows */
+    }
+    const at = Date.parse(startsAt);
+    const clocks = zones.map((timeZone) => {
+      const read = {};
+      for (const part of new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }).formatToParts(at)) read[part.type] = Number(part.value);
+      return Math.round((Date.UTC(read.year, read.month - 1, read.day, read.hour % 24, read.minute) - Math.floor(at / 60_000) * 60_000) / 60_000);
+    });
+    return [...new Set(clocks)].sort((a, b) => a - b);
+  });
 }
 
 /** What a clock that is `ahead` minutes ahead of UTC shows at a moment: the count of its day, "Tue, Dec 29" and "7:00 PM". */
@@ -2664,11 +2679,8 @@ async function timesVisit(browser, size, zone) {
   /** Something a visitor can simply pay for, far enough ahead that its card says the hour and not "in 40 min". */
   const canBeBought = (a, now) => a.status === 'active' && a.priceCents > 0 && a.security === 'open' && a.minAge === null && a.spotsLeft >= 2 && Date.parse(a.startsAt) > now + 4 * 3_600_000;
   const stillAhead = (a, now) => a.status === 'active' && Date.parse(a.startsAt) > now + 4 * 3_600_000;
-  /** The one clock of the country an activity is in at its start, as the machine knows it. Null for a country with several, or none it knows. */
-  const oneClockOf = (a) => {
-    const zones = a.country ? zonesOfCountry(a.country) : [];
-    return zones.length === 1 ? clockOfZone(zones[0], Date.parse(a.startsAt)) : null;
-  };
+  /** The one clock of the country an activity is in at its start, as the browser knows it (see the first step). Null for a country with several, or none it knows. */
+  const oneClockOf = (a) => (a.clocks.length === 1 ? a.clocks[0] : null);
 
   const emptySearch = async () => {
     await v.go('/');
@@ -2739,15 +2751,16 @@ async function timesVisit(browser, size, zone) {
     check(keeps === zone, `the browser should keep the clock of ${zone}, it keeps that of ${keeps}`);
     cities = (await ask('/config')).demoCities;
     all = (await ask('/activities')).activities;
+    const kept = await page.evaluate(clocksOfCountriesInPage, all.map(({ country, startsAt }) => ({ country, startsAt })));
+    all.forEach((a, i) => (a.clocks = kept[i]));
     check(cities.length >= 1 && ofTheWorld().length >= 100 && ofTheCities().length >= SAMPLES_PER_CITY, `the demo has ${cities.length} cities, ${ofTheCities().length} activities in them and ${ofTheWorld().length} in the rest of the world`);
     // The clock an activity of the world carries is the clock on the wall there. Asked of the machine for every country that keeps one clock.
     const oneClock = ofTheWorld().filter((a) => oneClockOf(a) !== null);
     check(oneClock.length >= 50, `only ${oneClock.length} activities of the world are in a country with one clock`);
-    for (const a of oneClock) check(a.utcOffsetMinutes === oneClockOf(a), `"${a.title}" (${a.country}) starts ${a.startsAt} and carries a clock ${a.utcOffsetMinutes} minutes from UTC; the clock of ${zonesOfCountry(a.country)[0]} is ${oneClockOf(a)} minutes from it then`);
+    for (const a of oneClock) check(a.utcOffsetMinutes === oneClockOf(a), `"${a.title}" (${a.country}) starts ${a.startsAt} and carries a clock ${a.utcOffsetMinutes} minutes from UTC; the one clock of its country is ${oneClockOf(a)} minutes from it then`);
     // In a country with several the clock carried is one of them.
-    for (const a of ofTheWorld().filter((other) => other.country && zonesOfCountry(other.country).length > 1)) {
-      const kept = zonesOfCountry(a.country).map((name) => clockOfZone(name, Date.parse(a.startsAt)));
-      check(kept.includes(a.utcOffsetMinutes), `"${a.title}" (${a.country}) carries a clock ${a.utcOffsetMinutes} minutes from UTC, the country keeps ${[...new Set(kept)].join(', ')}`);
+    for (const a of ofTheWorld().filter((other) => other.clocks.length > 1)) {
+      check(a.clocks.includes(a.utcOffsetMinutes), `"${a.title}" (${a.country}) carries a clock ${a.utcOffsetMinutes} minutes from UTC, the country keeps ${a.clocks.join(', ')}`);
     }
   });
 
