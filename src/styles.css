@@ -495,8 +495,10 @@ small {
   box-shadow: 0 6px 16px rgba(28, 71, 179, 0.28);
 }
 
+/* No brighter than this: the label is white, and at the bright left end of the fade more light behind it would
+   leave less than 4.5:1 on a long button, whose label begins there. */
 .btn--primary:hover:not(:disabled) {
-  filter: brightness(1.12);
+  filter: brightness(1.06);
 }
 
 .btn--spot {
