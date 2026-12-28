@@ -3,7 +3,7 @@ import type { Feature, MultiLineString, MultiPolygon, Polygon } from 'geojson';
 import { feature, mesh } from 'topojson-client';
 import type { GeometryCollection, Topology } from 'topojson-specification';
 import atlas from 'world-atlas/countries-110m.json';
-import type { LatLng } from './format';
+import { distanceKm, type LatLng } from './format';
 
 /*
  * What the globe knows of the world: the outline of the land, the borders
@@ -105,23 +105,57 @@ export function theWorld(): World {
 
 const asked = new Map<string, string | null>();
 
-/** The country a place lies in, by Natural Earth's borders. Nothing for the open sea, and for islands too small for a map of this scale. */
+function countryHolding(lat: number, lng: number): string | null {
+  const point: [number, number] = [lng, lat];
+  for (const country of theWorld().countries) {
+    const [west, south, east, north] = country.box;
+    if (lat < south || lat > north) continue;
+    if (west <= east ? lng < west || lng > east : lng < west && lng > east) continue;
+    if (geoContains(country.shape, point)) return country.name;
+  }
+  return null;
+}
+
+/** Places too small to be on a map of this scale that a visitor would still expect by name: the middle of each and how far it reaches, in kilometres. */
+const TOO_SMALL_TO_DRAW: ReadonlyArray<LatLng & { name: string; km: number }> = [
+  { name: 'Singapore', lat: 1.35, lng: 103.82, km: 28 },
+  { name: 'Hong Kong', lat: 22.35, lng: 114.15, km: 32 },
+  { name: 'Bahrain', lat: 26.05, lng: 50.55, km: 35 },
+  { name: 'Malta', lat: 35.92, lng: 14.4, km: 28 },
+  { name: 'Mauritius', lat: -20.25, lng: 57.57, km: 40 },
+];
+
+/** How far around a place the land is looked for when the place itself is in the water of this map: in degrees, the nearer ring first. */
+const SHORE_RINGS = [0.35, 0.8];
+
+/**
+ * The country a place lies in, by Natural Earth's borders. A map of this scale rounds every coast off, so a
+ * harbour town may well stand in its water: such a place belongs to the land right beside it. Nothing for the
+ * open sea, and for islands too small for a map of this scale.
+ */
 export function countryAt(place: LatLng): string | null {
   // Places a street apart share an answer.
   const key = `${place.lat.toFixed(2)},${place.lng.toFixed(2)}`;
   const known = asked.get(key);
   if (known !== undefined) return known;
-  const point: [number, number] = [place.lng, place.lat];
-  let found: string | null = null;
-  for (const country of theWorld().countries) {
-    const [west, south, east, north] = country.box;
-    if (place.lat < south || place.lat > north) continue;
-    if (west <= east ? place.lng < west || place.lng > east : place.lng < west && place.lng > east) continue;
-    if (geoContains(country.shape, point)) {
-      found = country.name;
-      break;
+  let found = TOO_SMALL_TO_DRAW.find((small) => distanceKm(small, place) <= small.km)?.name ?? countryHolding(place.lat, place.lng);
+  for (const ring of SHORE_RINGS) {
+    if (found) break;
+    // A degree of longitude is shorter the further from the equator.
+    const wider = ring / Math.max(0.2, Math.cos((place.lat * Math.PI) / 180));
+    for (let step = 0; step < 8 && !found; step++) {
+      const angle = (step * Math.PI) / 4;
+      found = countryHolding(Math.max(-89.9, Math.min(89.9, place.lat + ring * Math.sin(angle))), place.lng + wider * Math.cos(angle));
     }
   }
   asked.set(key, found);
   return found;
+}
+
+/** Within this many kilometres of the middle of a city the app knows by name, a place is called by the name of that city. */
+const CITY_KM = 45;
+
+/** What a place is called on the globe and in the list beside it: the city it is in, where the app knows one there, or else its country. */
+export function placeName(place: LatLng, cities: ReadonlyArray<LatLng & { name: string }>): string | null {
+  return cities.find((city) => distanceKm(city, place) <= CITY_KM)?.name ?? countryAt(place);
 }

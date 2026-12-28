@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { angleBetween, flatFrom, flatViewOf, globeViewOf, joinSpots, onGlobe, placeAt, radiusAt, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomOfRadius } from '../../src/lib/globe-math';
+import { angleBetween, boxAround, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomOfRadius } from '../../src/lib/globe-math';
+import { countryAt, placeName, theWorld } from '../../src/lib/globe-world';
 
 /*
  * The arithmetic of the globe the map turns into when it is zoomed far out:
@@ -244,4 +245,95 @@ test('globe: a mark stands in the middle of what it stands for, and turning the 
   close(alone[0].lng, SYDNEY.lng, 1e-9, 'the longitude of a single spot');
   // The grouping takes no view: it cannot depend on how the globe is turned.
   assert.equal(joinSpots.length, 2);
+});
+
+test('globe: the box around some places is the smallest that holds them, across the date line too', () => {
+  assert.equal(boxAround([]), null);
+  const europe = boxAround([BERLIN, ZURICH, LONDON])!;
+  close(europe.south, ZURICH.lat, 1e-9, 'the south of the box');
+  close(europe.west, LONDON.lng, 1e-9, 'the west of the box');
+  close(europe.north, BERLIN.lat, 1e-9, 'the north of the box');
+  close(europe.east, BERLIN.lng, 1e-9, 'the east of the box');
+  // Fiji and Samoa are neighbours across the date line: the box around them is 9° wide, not 351°.
+  const box = boxAround([{ lat: -18, lng: 178 }, { lat: -14, lng: -173 }])!;
+  assert.ok(box.east - box.west < 10 && box.east > box.west, `the box runs from ${box.west}° to ${box.east}°`);
+});
+
+test('globe: a place is called by its country, and a harbour town by the land it stands beside', () => {
+  const places: [string, number, number, string | null][] = [
+    ['Berlin', 52.52, 13.405, 'Germany'],
+    ['Denver', 39.74, -104.99, 'United States'],
+    ['Nairobi', -1.29, 36.82, 'Kenya'],
+    // These stand on the coast, where a map of the world at this scale has rounded the land off.
+    ['New York', 40.7128, -74.006, 'United States'],
+    ['Sydney', -33.8688, 151.2093, 'Australia'],
+    ['Rio de Janeiro', -22.9068, -43.1729, 'Brazil'],
+    ['Lagos', 6.4541, 3.3947, 'Nigeria'],
+    ['Mumbai', 19.076, 72.8777, 'India'],
+    ['Cape Town', -33.9249, 18.4241, 'South Africa'],
+    ['Tokyo', 35.6762, 139.6503, 'Japan'],
+    ['Lisbon', 38.7223, -9.1393, 'Portugal'],
+    ['Reykjavik', 64.1466, -21.9426, 'Iceland'],
+    ['Auckland', -36.8509, 174.7645, 'New Zealand'],
+    // Too small for the map, known by name all the same.
+    ['Singapore', 1.3521, 103.8198, 'Singapore'],
+    // The open sea belongs to nobody.
+    ['the middle of the Pacific', -30, -130, null],
+    ['the middle of the Atlantic', 30, -40, null],
+  ];
+  for (const [name, lat, lng, country] of places) assert.equal(countryAt({ lat, lng }), country, `the country of ${name}`);
+  // The same place asked for again gets the same answer.
+  assert.equal(countryAt({ lat: 52.52, lng: 13.405 }), 'Germany');
+});
+
+test('globe: a place in a city the app knows is called by that city, any other by its country', () => {
+  const cities = [{ name: 'Berlin', ...BERLIN }, { name: 'London', ...LONDON }];
+  assert.equal(placeName({ lat: BERLIN.lat + 0.05, lng: BERLIN.lng - 0.08 }, cities), 'Berlin');
+  assert.equal(placeName({ lat: 53.55, lng: 9.99 }, cities), 'Germany', 'Hamburg is not Berlin');
+  assert.equal(placeName(SYDNEY, cities), 'Australia');
+  assert.equal(placeName({ lat: -30, lng: -130 }, cities), null);
+});
+
+test('globe: the map of the world it draws is whole, and no name is an abbreviation', () => {
+  const world = theWorld();
+  assert.ok(world.countries.length > 170, `${world.countries.length} countries`);
+  assert.equal(world.countryNames.length, world.countries.length);
+  for (const name of world.countryNames) {
+    assert.ok(!/\./.test(name.text), `"${name.text}" is written out`);
+    assert.ok(Number.isFinite(name.lat) && Number.isFinite(name.lng) && name.room > 0, `${name.text} has a place on the globe`);
+  }
+  // The largest come first, so they are the first to get their names written.
+  assert.ok(world.countryNames[0].room >= world.countryNames[20].room);
+  for (const large of ['Russia', 'Canada', 'China', 'Brazil', 'Australia', 'United States']) {
+    assert.ok(world.countryNames.slice(0, 12).some((name) => name.text === large), `${large} is among the largest`);
+  }
+  // A name stands on its own country, also where the country has far-off islands or lies across the date line.
+  for (const name of world.countryNames.slice(0, 40)) assert.equal(countryAt(name), name.text, `the name of ${name.text} stands in ${name.text}`);
+  assert.ok(world.seaNames.length >= 5);
+});
+
+test('globe: at the hand-over the place under the pointer is the same on both maps, wherever the pointer is', () => {
+  // Where a place is on a flat map, worked out from the definition of its projection: pixels right and down of the middle.
+  const onFlat = (flat: { lat: number; lng: number; zoom: number }, place: { lat: number; lng: number }) => {
+    const world = 256 * 2 ** flat.zoom;
+    const north = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (lat * RAD) / 2));
+    return { x: (wrapLng(place.lng - flat.lng) / 360) * world, y: (-(north(place.lat) - north(flat.lat)) / (2 * Math.PI)) * world };
+  };
+  for (const flat of [{ ...BERLIN, zoom: 4 }, { ...SYDNEY, zoom: 5 }, { lat: 0, lng: 179.5, zoom: 3 }, { lat: 68, lng: -150, zoom: 4 }]) {
+    for (const [x, y] of [[0, 0], [150, -90], [-320, 240], [400, 380], [-10, -400]]) {
+      const place = placeOnFlat(flat, x, y);
+      const back = onFlat(flat, place);
+      close(back.x, x, 1e-6, `x of the place under the pointer at ${x}, ${y} over ${flat.lat}, ${flat.lng}`);
+      close(back.y, y, 1e-6, `y of the place under the pointer at ${x}, ${y} over ${flat.lat}, ${flat.lng}`);
+      // And the flat map that takes over from the globe is the one that has the place under the pointer again.
+      const taken = flatWith(place, x, y, flat.zoom);
+      close(taken.lat, flat.lat, 1e-9, 'the latitude of the flat map that takes over');
+      close(wrapLng(taken.lng - flat.lng), 0, 1e-9, 'the longitude of the flat map that takes over');
+      assert.equal(taken.zoom, flat.zoom);
+    }
+  }
+  // In the middle the two maps agree, so a hand-over about the middle is the plain one.
+  const middle = flatWith(BERLIN, 0, 0, 4);
+  close(middle.lat, BERLIN.lat, 1e-9, 'the latitude of a hand-over about the middle');
+  close(middle.lng, BERLIN.lng, 1e-9, 'the longitude of a hand-over about the middle');
 });

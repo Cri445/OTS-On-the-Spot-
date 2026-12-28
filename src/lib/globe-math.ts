@@ -63,6 +63,21 @@ export function flatViewOf(globe: GlobeView): FlatView {
   return { lat: globe.lat, lng: globe.lng, zoom: globe.zoom - stretchAt(globe.lat) };
 }
 
+/** How far north a place is on the flat map, which is drawn in the Mercator projection: 0 at the equator, and without end towards the poles. */
+const northOnFlat = (lat: number): number => Math.asinh(Math.tan(clamp(lat, -89.5, 89.5) * RAD));
+
+/** The place the flat map shows at a point, given in pixels right and down of its middle. */
+export function placeOnFlat(flat: FlatView, x: number, y: number): LatLng {
+  const world = TILE * 2 ** flat.zoom;
+  return { lat: Math.atan(Math.sinh(northOnFlat(flat.lat) - (y / world) * 2 * Math.PI)) / RAD, lng: wrapLng(flat.lng + (x / world) * 360) };
+}
+
+/** The view of the flat map at a zoom that shows a place at a point, given in pixels right and down of its middle. */
+export function flatWith(place: LatLng, x: number, y: number, zoom: number): FlatView {
+  const world = TILE * 2 ** zoom;
+  return { lat: Math.atan(Math.sinh(northOnFlat(place.lat) + (y / world) * 2 * Math.PI)) / RAD, lng: wrapLng(place.lng - (x / world) * 360), zoom };
+}
+
 /**
  * The flat map shows this zoom and every closer one; zoomed out beyond it, the globe takes over. It is the
  * furthest zoom at which a globe of the same scale still fills a map of this size to its corners, wherever on
@@ -201,11 +216,15 @@ export function joinSpots(spots: ReadonlyArray<Spot>, reach: number): Mark[] {
   });
 }
 
-/** The smallest stretch of flat map that holds some places, or nothing where there are none. Places on both sides of the date line count as far apart. */
+/**
+ * The smallest stretch of flat map that holds some places, or nothing where there are none. Longitudes are
+ * counted on from the first place the short way round, so neighbours across the date line stay neighbours:
+ * the box may then reach beyond 180° east or west, which a flat map that repeats sideways takes as it is.
+ */
 export function boxAround(places: ReadonlyArray<LatLng>): { south: number; west: number; north: number; east: number } | null {
   if (!places.length) return null;
   const lats = places.map((p) => p.lat);
-  const lngs = places.map((p) => p.lng);
+  const lngs = places.map((p) => places[0].lng + wrapLng(p.lng - places[0].lng));
   return { south: Math.min(...lats), west: Math.min(...lngs), north: Math.max(...lats), east: Math.max(...lngs) };
 }
 

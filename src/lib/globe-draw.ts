@@ -118,6 +118,12 @@ export function paintGlobe({ ctx, width, height, ratio, view, depth, marks }: Gl
   path(world.borders);
   ctx.stroke();
 
+  // The names are written on the ground, so the shade falls on them as it does on the land around them.
+  // The countries first: where one of their names is written, the sea goes without.
+  const written: Box[] = [];
+  writeNames(ctx, world.countryNames, COUNTRY_NAME, view, radius, cx, cy, width, height, marks, written);
+  writeNames(ctx, world.seaNames, SEA_NAME, view, radius, cx, cy, width, height, marks, written);
+
   if (depth > 0.02) {
     // Light from the upper left, and shade falling away from it towards the lower right.
     const [lx, ly] = [cx - radius * 0.42, cy - radius * 0.46];
@@ -130,20 +136,17 @@ export function paintGlobe({ ctx, width, height, ratio, view, depth, marks }: Gl
     ctx.fillStyle = lit;
     disc();
     ctx.fill();
-    // A ball darkens towards its edge all the way round.
-    const round = ctx.createRadialGradient(cx, cy, radius * 0.62, cx, cy, radius);
+    // A ball darkens towards its edge all the way round. This comes up sooner than the light and the shade:
+    // it is what bends the horizon the moment it comes into sight.
+    const ball = Math.min(1, depth * 2.2);
+    const round = ctx.createRadialGradient(cx, cy, radius * 0.6, cx, cy, radius);
     round.addColorStop(0, faded(ROYAL, 0));
-    round.addColorStop(0.8, faded(ROYAL, 0.14 * depth));
-    round.addColorStop(1, faded(NAVY, 0.42 * depth));
+    round.addColorStop(0.78, faded(ROYAL, 0.15 * ball));
+    round.addColorStop(1, faded(NAVY, 0.44 * ball));
     ctx.fillStyle = round;
     disc();
     ctx.fill();
   }
-
-  // The countries first: where one of their names is written, the sea goes without.
-  const written: Box[] = [];
-  writeNames(ctx, world.countryNames, COUNTRY_NAME, view, radius, cx, cy, width, height, marks, written);
-  writeNames(ctx, world.seaNames, SEA_NAME, view, radius, cx, cy, width, height, marks, written);
 
   if (depth > 0.02) {
     // The rim of the ball catches the light.

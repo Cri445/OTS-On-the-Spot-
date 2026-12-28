@@ -6,7 +6,7 @@ import type { ActivitySummary, MapArea } from '../../shared/types';
 import { useApp } from '../app-context';
 import { addBaseLayer } from '../lib/base-layer';
 import { phaseOf, type LatLng } from '../lib/format';
-import { boxAround, flatFrom, globeViewOf, type FlatView, type GlobeView } from '../lib/globe-math';
+import { boxAround, flatFrom, globeViewOf, joinSpots, type FlatView, type GlobeView } from '../lib/globe-math';
 
 export interface MapView {
   lat: number;
@@ -435,7 +435,8 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
         const size = m.getSize();
         // Further apart than the flat map shows at its furthest: that is a view for the globe, turned to the middle of them.
         if (!globeLost && m.getBoundsZoom(bounds, false, padding) < flatFrom(size.x, size.y)) {
-          const middle = bounds.getCenter();
+          // The middle of places all over a ball is the point that faces most of them.
+          const middle = joinSpots(points.map((p, id) => ({ ...p, id })), Math.PI)[0];
           if (globeUp.current) globeHandle.current?.showWhole(middle);
           else raiseGlobe.current({ kind: 'whole', from: { lat: m.getCenter().lat, lng: m.getCenter().lng, zoom: m.getZoom() }, centre: middle });
           return;

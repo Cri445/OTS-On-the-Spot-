@@ -134,6 +134,19 @@ export function Explore() {
   const [onGlobe, setOnGlobe] = useState(Boolean(startOnGlobe));
   const [everywhere, setEverywhere] = useState<ActivitySummary[] | null>(null);
   const [worldCards, setWorldCards] = useState(WORLD_CARDS);
+  /** What a place is called: it comes with the globe's map of the world, which is fetched when the globe is. */
+  const [placeOf, setPlaceOf] = useState<typeof import('../lib/globe-world').placeName | null>(null);
+  useEffect(() => {
+    if (!onGlobe || placeOf) return;
+    let stopped = false;
+    void import('../lib/globe-world').then(
+      (world) => !stopped && setPlaceOf(() => world.placeName),
+      () => {},
+    );
+    return () => {
+      stopped = true;
+    };
+  }, [onGlobe, placeOf]);
   /** The map has just come down from the globe: until the answer for where it landed is in, what the globe knew stands in for it. */
   const fromGlobe = useRef(false);
   const [error, setError] = useState<string | null>(null);
@@ -294,7 +307,7 @@ export function Explore() {
           <ul className="cards">
             {everywhere.slice(0, worldCards).map((a) => (
               <li key={a.id} id={`card-${a.id}`}>
-                <ActivityCard a={a} now={now} active={a.id === hoverId} onHover={setHoverId} distanceKm={userPos ? distanceKm(userPos, a) : undefined} />
+                <ActivityCard a={a} now={now} active={a.id === hoverId} onHover={setHoverId} place={placeOf?.(a, config.demoCities)} distanceKm={userPos ? distanceKm(userPos, a) : undefined} />
               </li>
             ))}
           </ul>

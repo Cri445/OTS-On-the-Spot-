@@ -3,10 +3,10 @@ import { Minus, Plus } from 'lucide-react';
 import { VIBES, type VibeId } from '../../shared/catalog';
 import type { ActivitySummary, DemoCity } from '../../shared/types';
 import { useApp } from '../app-context';
-import { distanceKm, plural, type LatLng } from '../lib/format';
+import { plural, type LatLng } from '../lib/format';
 import { paintGlobe } from '../lib/globe-draw';
-import { BEHIND, easeOut, flatFrom, flatViewOf, globeViewOf, joinSpots, onGlobe, placeAt, radiusAt, turnedTo, viewBetween, wholeEarthZoom, wrapLng, type FlatView, type GlobeView } from '../lib/globe-math';
-import { countryAt } from '../lib/globe-world';
+import { BEHIND, easeOut, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, turnedTo, viewBetween, wholeEarthZoom, wrapLng, type FlatView, type GlobeView } from '../lib/globe-math';
+import { placeName } from '../lib/globe-world';
 import { cx } from './ui';
 import './globe.css';
 
@@ -87,7 +87,7 @@ interface GlobeProps {
 /** One press of a zoom button or key changes the zoom by this much: half of what a step of the flat map is, as the globe has few steps to give. */
 const STEP = 0.5;
 /** Marks whose middles would be closer together than this in the middle of the disc, in pixels, become one. */
-const JOIN_PX = 30;
+const JOIN_PX = 42;
 /** How far one press of an arrow key turns the globe, in pixels at the middle of the disc. */
 const TURN_PX = 90;
 /** The hand-over takes as long as the flat map takes for a zoom step of its own. */
@@ -97,8 +97,6 @@ const STEP_MS = 220;
 const DRAG_FROM = { mouse: 3, touch: 8 };
 /** Two taps this close together in time and place are a double tap. */
 const DOUBLE_TAP = { ms: 320, px: 36 };
-/** Within this many kilometres of the middle of a demo city, a place is called by the name of that city. */
-const CITY_KM = 45;
 
 const calm = (): boolean => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 const clamp = (n: number, low: number, high: number) => Math.min(high, Math.max(low, n));
@@ -127,11 +125,6 @@ function placesNamed(names: string[]): string {
   return `${names.slice(0, 2).join(', ')} and ${names.length - 2} more places`;
 }
 
-/** What a place is called on the globe: the demo city it is in, or else its country. */
-function nameOfPlace(place: LatLng, cities: ReadonlyArray<DemoCity>): string | null {
-  return cities.find((city) => distanceKm(city, place) <= CITY_KM)?.name ?? countryAt(place);
-}
-
 function marksOf(activities: ReadonlyArray<ActivitySummary>, zoom: number, cities: ReadonlyArray<DemoCity>, money: (cents: number) => string): GlobeMark[] {
   // Featured activities get their marks first; after them the older an activity, the earlier. So the marks do not depend on the order of the list.
   const sorted = [...activities].sort((a, b) => Number(b.featured) - Number(a.featured) || a.id - b.id);
@@ -146,7 +139,7 @@ function marksOf(activities: ReadonlyArray<ActivitySummary>, zoom: number, citie
     // The places a mark stands for, the one with the most activities first.
     const counts = new Map<string, number>();
     for (const member of members) {
-      const name = nameOfPlace(member, cities);
+      const name = placeName(member, cities);
       if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
     }
     const where = placesNamed([...counts.entries()].sort((a, b) => b[1] - a[1]).map(([name]) => name));
@@ -238,8 +231,13 @@ class Engine {
     this.measure();
     this.open(opening);
     this.observer = new ResizeObserver(() => {
+      if (this.gone) return;
       this.measure();
-      if (!this.flight) this.view.zoom = Math.max(this.view.zoom, this.whole);
+      if (!this.flight) {
+        this.view.zoom = Math.max(this.view.zoom, this.whole);
+        // On a smaller map the flat map takes over further out: the globe may be closer than it goes now.
+        if (this.view.zoom > this.ceiling() + 0.02) return this.leave({ flat: flatViewOf(this.view), focus: null });
+      }
       this.dirty();
     });
     this.observer.observe(root);
@@ -299,9 +297,18 @@ class Engine {
     if (opening.kind === 'whole') {
       const centre = opening.centre ?? this.view;
       this.fly({ lat: centre.lat, lng: wrapLng(centre.lng), zoom: this.whole }, 700);
-    } else if (opening.settle === 'step') {
-      const zoom = Math.max(this.whole, Math.min(this.view.zoom, this.ceiling()) - STEP);
-      this.fly({ ...this.view, zoom }, HANDOVER_MS, { about: opening.about });
+      return;
+    }
+    const about = opening.about;
+    if (about) {
+      // The place the flat map had under the pointer is under the pointer here as well. The two maps agree in
+      // their middle and drift apart towards the edges, so the globe begins a few pixels off the flat map's middle.
+      const held = placeOnFlat(opening.from, about.x, about.y);
+      const radius = radiusAt(this.view.zoom);
+      if (Math.hypot(about.x, about.y) < radius * 0.9) Object.assign(this.view, turnedTo(this.view, held, about.x / radius, about.y / radius));
+    }
+    if (opening.settle === 'step') {
+      this.fly({ ...this.view, zoom: Math.max(this.whole, Math.min(this.view.zoom, this.ceiling()) - STEP) }, HANDOVER_MS, { about });
     }
   }
 
@@ -397,10 +404,11 @@ class Engine {
         return;
       }
       if (dot.hidden) dot.hidden = false;
-      // Towards the edge of the disc a mark is seen at a slant: it shrinks and pales a little, as the ground under it does.
-      const upright = Math.min(1, seen.facing / 0.5);
-      dot.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${(0.62 + 0.38 * upright).toFixed(3)})`;
-      dot.style.opacity = (0.55 + 0.45 * upright).toFixed(2);
+      // Towards the edge of the disc a mark is seen at a slant: it shrinks and pales, as the ground under it does,
+      // and comes round the edge out of nothing rather than all at once.
+      const upright = Math.min(1, (seen.facing - BEHIND) / 0.45);
+      dot.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${(0.5 + 0.5 * upright).toFixed(3)})`;
+      dot.style.opacity = Math.min(1, 0.15 + 1.1 * upright).toFixed(2);
       taken.push([x, y, 16]);
       if (i === this.noted) noteAt = [x, y];
     });
@@ -451,21 +459,43 @@ class Engine {
     this.dirty();
   }
 
+  /**
+   * The zoom at which the flat map takes over when the globe is zoomed in about a point: the hand-over's zoom at
+   * the latitude its middle will have by then, as zooming about a point moves the middle towards that point.
+   */
+  private ceilingAbout(about: { x: number; y: number } | null): number {
+    let zoom = this.ceiling();
+    const radius = radiusAt(this.view.zoom);
+    const held = about && placeAt(this.view, about.x / radius, about.y / radius);
+    if (!about || !held) return zoom;
+    for (let round = 0; round < 4; round++) {
+      const then = radiusAt(zoom);
+      zoom = this.ceiling(turnedTo(this.view, held, about.x / then, about.y / then).lat);
+    }
+    return zoom;
+  }
+
   /** Zoom by so many steps, about a point of the disc or its middle. Zooming in as far as the flat map's scale hands over to the flat map. */
   zoomBy(steps: number, about: { x: number; y: number } | null = null, focus: GlobeFocus | null = null, duration = STEP_MS): void {
     if (this.gone) return;
     const from = this.flight && !this.flight.then ? this.flight.to.zoom : this.view.zoom;
-    const wanted = from + steps;
-    const ceiling = this.ceiling();
+    let wanted = from + steps;
+    const ceiling = this.ceilingAbout(about);
     if (steps > 0 && wanted >= ceiling - 0.02) {
-      // As far in as the flat map's own scale, and from there the flat map carries on: one of its steps further if that much more was asked for.
-      const further = Math.max(0, Math.round(wanted - ceiling));
+      // As far in as the flat map's own scale: there the flat map takes over, and whatever zooms next zooms that.
       this.fly({ ...this.view, zoom: ceiling }, duration, {
         about,
-        then: () => this.leave({ flat: { ...flatViewOf(this.view), zoom: this.floor + further }, focus }),
+        then: () => {
+          // The place under the pointer stays under it through the hand-over, as it did all the way in.
+          const radius = radiusAt(this.view.zoom);
+          const held = about && placeAt(this.view, about.x / radius, about.y / radius);
+          this.leave({ flat: about && held ? flatWith(held, about.x, about.y, this.floor) : { ...flatViewOf(this.view), zoom: this.floor }, focus });
+        },
       });
       return;
     }
+    // A last step that would stop just short of the whole Earth goes all the way: no press is left that does next to nothing.
+    if (steps < 0 && wanted - this.whole < 0.2) wanted = this.whole;
     this.fly({ ...this.view, zoom: Math.max(this.whole, wanted) }, duration, { about });
   }
 
@@ -501,7 +531,7 @@ class Engine {
     const high = ((y(Math.max(...places.map((p) => p.lat))) - y(Math.min(...places.map((p) => p.lat)))) / (2 * Math.PI)) * world;
     if (wide <= this.width - 140 && high <= this.height - 220) {
       const to = { lat: mark.lat, lng: mark.lng };
-      this.dive(to, () => this.leave({ flat: { ...to, zoom: this.floor }, then: { places: places.map((p, i) => ({ lat: p.lat, lng: lngs[i] })) }, focus }));
+      this.dive(to, () => this.leave({ flat: { ...to, zoom: this.floor }, then: { places }, focus }));
       return;
     }
     // Too far apart for one flat map: the globe comes closer, and the mark falls apart into the marks of its places.
@@ -630,6 +660,8 @@ class Engine {
     this.root.classList.remove('is-turning');
     if (!drag) return;
     if (drag.moved) {
+      // The click that ends this drag comes right after; a press of the keyboard later is a press again.
+      setTimeout(() => (this.dragged = false), 250);
       // Let go while moving, the globe turns on for a moment and slows down.
       const [first, last] = [drag.trail[0], drag.trail[drag.trail.length - 1]];
       const lasted = last && first ? last.at - first.at : 0;
@@ -770,9 +802,9 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, o
             data-ids={mark.activities.map((a) => a.id).join(' ')}
             data-lat={mark.lat.toFixed(4)}
             data-lng={mark.lng.toFixed(4)}
-            onClick={() => {
+            onClick={(e) => {
               // The click at the end of a drag that began on this mark turned the globe; it does not press the mark as well.
-              if (engine.current?.dragged) return;
+              if (engine.current?.dragged && e.detail > 0) return;
               engine.current?.press(mark, focusNow() ? 'map' : null);
             }}
             onPointerEnter={(e) => e.pointerType === 'mouse' && setNotedKey(mark.key)}
