@@ -1097,7 +1097,7 @@ interface Job {
   done: L.DoneCallback | null;
   /** Whether the tile is in the queue to be drawn. */
   queued: boolean;
-  /** The files the tile was last drawn without, because they had not arrived. It is drawn again when one of them does. */
+  /** The files its recipe was made without, because they had not arrived. When one of them does, the tile is made again from the start. */
   owed: DataFile[];
 }
 
@@ -1126,10 +1126,13 @@ function unqueue(job: Job): void {
 /** A file has arrived, or has turned out not to be there for now. */
 function arrived(file: DataFile): void {
   if (file.state === 'ready') {
-    // Every tile that was drawn without this file is drawn again, now from all there is.
+    // Every tile that was made without this file is made again, now from all there is. That goes for a tile whose turn
+    // is still on as well: working out its names can take several turns, and a recipe from before the file arrived
+    // would leave it without the file's streets for good.
     for (const job of tiles.values()) {
-      if (job.queued || !job.owed.includes(file)) continue;
+      if (!job.owed.includes(file)) continue;
       job.recipe = null;
+      if (job.queued) continue;
       job.queued = true;
       waiting.push(job);
     }
@@ -1161,7 +1164,11 @@ function pump(): void {
   if (next < 0) return;
   const job = waiting[next];
   try {
-    job.recipe ??= recipeFor(job.z, job.x, job.y);
+    if (!job.recipe) {
+      // What the recipe lacks is noted at the moment it is made, not when the tile is drawn: a file can arrive in between.
+      job.owed = job.files.filter((file) => file.state !== 'ready');
+      job.recipe = recipeFor(job.z, job.x, job.y);
+    }
     // The names of this zoom are worked out once, the first time a tile needs them, a few at a time.
     for (const plan of job.recipe.names) {
       while (plan.work) {
@@ -1170,7 +1177,6 @@ function pump(): void {
       }
     }
     unqueue(job);
-    job.owed = job.files.filter((file) => file.state !== 'ready');
     // A tile with nothing at all to show yet is left as it is, with the level before it or the plain background showing, until a file arrives.
     if (job.recipe.shapes.length || !job.owed.length) {
       drawTile(job.canvas, job.z, job.x, job.y, job.ratio, job.recipe);

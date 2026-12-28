@@ -7,6 +7,9 @@
  * The rule has to be right in both directions:
  *
  * - One tile that fails is a hiccup. The real map stays.
+ * - A tile that is asked for and never answered is a tile that failed, and
+ *   one of those alone is a hiccup too. Swapping a whole map of real tiles
+ *   for the offline one because a single request went astray would be a loss.
  * - Several that fail in a row, with none arriving in between, are a tile
  *   server that cannot be reached: two before any tile has arrived, when there
  *   is no map on screen to lose yet, and three after that.
@@ -42,6 +45,17 @@ export class TileHealth {
     this.failed++;
     this.failedInARow++;
     return this.failedInARow >= (this.everLoaded ? IN_A_ROW : IN_A_ROW_AT_THE_START);
+  }
+
+  /**
+   * So many tiles were asked for and nothing has been heard of them for too
+   * long. Each counts as one that failed. Answers whether that is too many in
+   * a row.
+   */
+  tilesSilent(count: number): boolean {
+    let tooMany = false;
+    for (let i = 0; i < count; i++) tooMany = this.tileFailed() || tooMany;
+    return tooMany;
   }
 
   /**
