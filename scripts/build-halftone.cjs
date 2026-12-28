@@ -13,8 +13,8 @@
  *   src/halftone.css         the strips as pictures for CSS backgrounds
  *   src/lib/brand-art.ts     one strip as shapes, and the dial, for the logo drawn in the app
  *
- * THE DIAL is the O of the logo read as a gauge: its colours run round the ring from the lightest blue at the lower
- * left, over the top, to a deep blue at the lower right, each fading into the next. A picture file cannot say "fade
+ * THE DIAL is the O of the logo read as a gauge: its colours run round the ring from white at the lower left, over
+ * the top, to a strong blue at the lower right, each fading into the next. A picture file cannot say "fade
  * round a circle", so the dial is a fan of slices, each a step further along the colours, and the ring is painted
  * with that fan. This script is the one place that knows the dial: it hands it to the app, and draws it and the
  * field into the two pictures that are files of their own, between the marked lines in each:
@@ -149,9 +149,9 @@ const CUTS = [RING.from, 172, 238, 297, 365, RING.to];
 
 // The colours round the dial, from its start at the lower left to its end at the lower right: white, through baby
 // blue, into a strong blue. The end is as deep as it can be and still stand out from the top bar, which is at its
-// brightest just where the logo sits (measured there, the last stretch of the dial is 3.2 times as bright as the bar;
-// under 3 it starts to sink into it). The same dial is worn everywhere: on the bar, the tiles, the icons, the opening
-// and the banner.
+// brightest just where the logo sits (measured there, the last stretch of the dial stands 3.3 to 1 against the bar;
+// under 3 to 1 it starts to sink into it). The same dial is worn everywhere: on the bar, the tiles, the icons, the
+// opening and the banner.
 const DIAL = ['#ffffff', '#bdeaff', '#7fcdff', '#5aabff', '#5098ff'];
 // The field on the dial: a strip as wide as the ring, in a deeper blue than the dial ends in.
 const ON_DIAL = { columns: 8, fill: '#1c4fc0', opacity: 0.3 };

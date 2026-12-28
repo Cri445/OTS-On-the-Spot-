@@ -29,12 +29,12 @@ const S_PATH = `M${point(232.5, 30.5, 19.5, -61)}A19.5 19.5 0 1 0 232.5 50A19.5 
 const S_BIT = ringPiece(232.5, 30.5, 30.5, 8.5, -61, -35);
 
 /*
- * The O is a dial, like the gauge of a cruise control: its colours run round the ring from the lightest blue at the
- * lower left, over the top, to a deep blue at the lower right, each fading into the next. SVG cannot fade round a
- * circle, so the dial is a fan of slices, each a step further along the colours and each running on under the ones
- * that follow it, and the ring is painted with that fan. scripts/build-halftone.cjs is the one place that knows the
- * ring, its five pieces and the fan (it draws the same dial into the icon and the README's banner); here they are
- * only put on the page.
+ * The O is a dial, like the gauge of a cruise control: its colours run round the ring from white at the lower left,
+ * over the top, to a strong blue at the lower right, each fading into the next. SVG cannot fade round a circle, so
+ * the dial is a fan of slices, each a step further along the colours and each running on under the ones that follow
+ * it, and the ring is painted with that fan. scripts/build-halftone.cjs is the one place that knows the ring, its
+ * five pieces and the fan (it draws the same dial into the icon and the README's banner); here they are only put on
+ * the page.
  *
  * The ring is one shape with one outline. Drawn as wedges side by side it let the background through wherever two
  * of them met, which on a small logo was every pixel of it.
