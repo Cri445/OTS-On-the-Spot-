@@ -4400,6 +4400,12 @@ a.hostline:hover strong {
     flex: 1;
   }
 
+  /* Stretched like that, "Pay out" is as wide as its card and takes the strip the wide buttons wear. ("Check in"
+     shares its row with the field for the code and stays half as wide.) */
+  .payout .btn--primary {
+    background: var(--tri-btn-wide), var(--grad-action) border-box;
+  }
+
   .checkin,
   .listtools {
     flex-wrap: wrap;
