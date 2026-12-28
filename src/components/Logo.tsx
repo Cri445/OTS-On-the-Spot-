@@ -20,19 +20,6 @@ function ringPiece(cx: number, cy: number, outer: number, inner: number, from: n
   return `M${point(cx, cy, outer, from)}A${outer} ${outer} 0 ${large} 1 ${point(cx, cy, outer, to)}L${point(cx, cy, inner, to)}A${inner} ${inner} 0 ${large} 0 ${point(cx, cy, inner, from)}Z`;
 }
 
-const OUTER = 50;
-const INNER = 28;
-// The slice missing from the bottom spans 40°, centred on 6 o'clock (90°).
-const RING_FROM = 110;
-const RING_TO = 430;
-
-const O_PATH = ringPiece(50, 50, OUTER, INNER, RING_FROM, RING_TO);
-
-// For the opening animation the same ring is cut into five uneven pieces.
-// Each overlaps the next by half a degree so no hairline shows once they meet.
-const CUTS = [RING_FROM, 172, 238, 297, 365, RING_TO];
-const O_PIECES = CUTS.slice(0, -1).map((from, i) => ringPiece(50, 50, OUTER, INNER, from, CUTS[i + 1] + (i < 4 ? 0.5 : 0)));
-
 // T: bar 112–192, stem 141–163, with the stem's foot cut on a diagonal.
 const T_PATH = 'M112 0H192V22H163V100L141 72V22H112Z';
 const T_BIT = 'M134 79L156 107H134Z';
@@ -42,99 +29,83 @@ const S_PATH = `M${point(232.5, 30.5, 19.5, -61)}A19.5 19.5 0 1 0 232.5 50A19.5 
 const S_BIT = ringPiece(232.5, 30.5, 30.5, 8.5, -61, -35);
 
 /*
- * The O is a dial, like the gauge of a cruise control: its colours run round the ring from the lightest blue at the
- * lower left, over the top, to a deep blue at the lower right, each fading into the next. SVG cannot fade round a
- * circle, so the ring is drawn as thin wedges, each a step further along the colours (scripts/build-halftone.cjs
- * keeps them and draws the same dial into the icon and the README's banner).
+ * The O is a dial, like the gauge of a cruise control: its colours run round the ring from white at the lower left,
+ * over the top, to a strong blue at the lower right, each fading into the next. SVG cannot fade round a circle, so
+ * the dial is a fan of slices, each a step further along the colours and each running on under the ones that follow
+ * it, and the ring is painted with that fan. scripts/build-halftone.cjs is the one place that knows the ring, its
+ * five pieces and the fan (it draws the same dial into the icon and the README's banner); here they are only put on
+ * the page.
+ *
+ * The ring is one shape with one outline. Drawn as wedges side by side it let the background through wherever two
+ * of them met, which on a small logo was every pixel of it.
  */
-const channels = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-
-/** The colour a share of the way round the dial (0 to 1). */
-function colourAt(stops: readonly string[], share: number): string {
-  const place = Math.min(Math.max(share, 0), 1) * (stops.length - 1);
-  const i = Math.min(Math.floor(place), stops.length - 2);
-  const [from, to] = [channels(stops[i]), channels(stops[i + 1])];
-  return `#${from.map((v, k) => Math.round(v + (to[k] - v) * (place - i)).toString(16).padStart(2, '0')).join('')}`;
-}
-
-type Wedge = { d: string; fill: string };
-const WEDGE = 5; // degrees
-
-/** The dial between two angles. Each wedge runs a little under the next, so that no hairline shows between them. */
-function wedges(stops: readonly string[], from = RING_FROM, to = RING_TO): Wedge[] {
-  const all: Wedge[] = [];
-  for (let a = from; a < to - 0.01; a += WEDGE) {
-    const b = Math.min(a + WEDGE, to);
-    all.push({ d: ringPiece(50, 50, OUTER, INNER, a, Math.min(b + 0.6, to)), fill: colourAt(stops, ((a + b) / 2 - RING_FROM) / (RING_TO - RING_FROM)) });
-  }
-  return all;
-}
-
-const DIALS = {
-  /** On the dark bar and tiles. */
-  sky: wedges(DIAL.sky),
-  /** On the opening's own blue: light all the way round, so the pieces stand out against it. */
-  ice: wedges(DIAL.ice),
-} as const;
-
-// The five pieces of the opening, each with its own stretch of the dial.
-const ICE_PIECES = CUTS.slice(0, -1).map((from, i) => wedges(DIAL.ice, from, CUTS[i + 1] + (i < 4 ? 0.5 : 0)));
-
-function Dial({ paint }: { paint: readonly Wedge[] }) {
+function Fan({ id }: { id: string }) {
+  const middle = 50 + DIAL.edge;
   return (
-    <>
-      {paint.map((wedge, i) => (
-        <path key={i} d={wedge.d} fill={wedge.fill} />
+    <pattern id={id} patternUnits="userSpaceOnUse" x={-DIAL.edge} y={-DIAL.edge} width={2 * middle} height={2 * middle}>
+      {DIAL.colours.map((fill, i) => (
+        <path key={i} d={DIAL.slice} fill={fill} transform={`rotate(${DIAL.start + i * DIAL.step} ${middle} ${middle})`} />
       ))}
-    </>
+    </pattern>
   );
 }
 
 /*
  * The field of triangles that carries every fade of the brand (see scripts/build-halftone.cjs) lies over the dial
- * too, cut to its shape: specks on its light side, all but whole on its dark side. It is measured in the mark's own
- * box, so pieces of the ring drawn apart still share one field.
+ * too, cut to its shape: specks on its light side, all but whole on its dark side.
  */
-function Triangles({ id, fill = HALFTONE.fill }: { id: string; fill?: string }) {
+function Triangles({ id }: { id: string }) {
   return (
     <pattern id={id} patternUnits="userSpaceOnUse" width={HALFTONE.width} height={HALFTONE.height} patternTransform={`scale(${HALFTONE.scale})`}>
-      <path d={HALFTONE.d} fill={fill} fillOpacity={HALFTONE.opacity} />
+      <path d={HALFTONE.d} fill={HALFTONE.fill} fillOpacity={HALFTONE.opacity} />
     </pattern>
   );
 }
 
-/** A name for a field of triangles that no other logo on the page shares, and the paint that uses it (it simply stays away should it ever not resolve). */
-function useField(): { fieldId: string; field: CSSProperties } {
-  const fieldId = `ots-field-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
-  return { fieldId, field: { fill: `url(#${fieldId}) none` } };
+/**
+ * The two paints of a dial, under names no other logo on the page shares, and how a shape wears them. Both are
+ * measured in the mark's own box, so pieces of the ring drawn apart still share one dial and one field. Should a
+ * paint ever not be found, the ring is the colour halfway round the dial, and the field simply stays away.
+ */
+function usePaints() {
+  const name = `ots-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
+  const dial: CSSProperties = { fill: `url(#${name}-dial) ${DIAL.plain}` };
+  const field: CSSProperties = { fill: `url(#${name}-field) none` };
+  return {
+    paints: (
+      <defs>
+        <Fan id={`${name}-dial`} />
+        <Triangles id={`${name}-field`} />
+      </defs>
+    ),
+    /** A piece of the ring, or all of it, wearing both. */
+    wear: (d: string) => (
+      <>
+        <path d={d} style={dial} />
+        <path d={d} style={field} />
+      </>
+    ),
+  };
 }
 
 /** The round mark on its own. */
 export function LogoMark({ size = 28, className = '' }: { size?: number; className?: string }) {
-  const { fieldId, field } = useField();
+  const { paints, wear } = usePaints();
   return (
     <svg className={`logo-mark ${className}`} viewBox="0 0 100 100" width={size} height={size} aria-hidden focusable="false">
-      <defs>
-        <Triangles id={fieldId} />
-      </defs>
-      <Dial paint={DIALS.sky} />
-      <path d={O_PATH} style={field} />
+      {paints}
+      {wear(DIAL.ring)}
     </svg>
   );
 }
 
 /** The full "OTS" wordmark. Height is the cap height; the nudged pieces overhang slightly. */
 export function Logo({ height = 26 }: { height?: number }) {
-  const { fieldId, field } = useField();
+  const { paints, wear } = usePaints();
   return (
     <svg className="logo" viewBox="-2 -8 280 118" height={(height * 118) / 100} width={(height * 280) / 100} role="img" aria-label="OTS" focusable="false">
-      <defs>
-        <Triangles id={fieldId} />
-      </defs>
-      <g className="logo__o">
-        <Dial paint={DIALS.sky} />
-      </g>
-      <path d={O_PATH} style={field} />
+      {paints}
+      {wear(DIAL.ring)}
       <path className="logo__letter" d={T_PATH} />
       <path className="logo__bit" d={T_BIT} />
       <path className="logo__stroke" d={S_PATH} />
@@ -160,13 +131,13 @@ export function shouldPlayIntro(): boolean {
  */
 export function Intro({ onDone }: { onDone: () => void }) {
   const [phase, setPhase] = useState<'fly' | 'set' | 'leave'>('fly');
-  const { fieldId, field } = useField();
+  const { paints, wear } = usePaints();
 
   // Where each piece starts: one per direction so they spread over the whole screen,
   // then shuffled so it is never the same piece in the same corner.
   const pieces = useMemo(() => {
     const spin = Math.random() * 360;
-    const starts = O_PIECES.map((_, i) => {
+    const starts = DIAL.pieces.map((_, i) => {
       const angle = rad(spin + i * 72 + (Math.random() - 0.5) * 40);
       const turn = (90 + Math.random() * 200) * (Math.random() < 0.5 ? -1 : 1);
       return {
@@ -176,7 +147,7 @@ export function Intro({ onDone }: { onDone: () => void }) {
         '--s': (0.8 + Math.random() * 0.7).toFixed(2),
       };
     }).sort(() => Math.random() - 0.5);
-    return O_PIECES.map((d, i) => ({ d, paint: ICE_PIECES[i], style: { ...starts[i], '--d': `${i * 70}ms` } as CSSProperties }));
+    return DIAL.pieces.map((d, i) => ({ d, style: { ...starts[i], '--d': `${i * 70}ms` } as CSSProperties }));
   }, []);
 
   useEffect(() => {
@@ -185,34 +156,44 @@ export function Intro({ onDone }: { onDone: () => void }) {
     } catch {
       /* private mode: it will simply play again next time */
     }
+  }, []);
+
+  /*
+   * From one phase to the next. The pieces fly by the clock of the browser's animations, and on a busy page that
+   * clock starts some frames after a timer set here would. The ring in one piece takes the pieces' place, so it must
+   * not come before the last of them has landed: that piece says so itself (see `landed`). The wait in 'fly' is only
+   * for when no landing is heard of, long after the 1.8 seconds a flight takes: without movement, or in a tab nobody
+   * is looking at.
+   */
+  useEffect(() => {
     const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const timers = [
-      setTimeout(() => setPhase('set'), calm ? 0 : 1800),
-      setTimeout(() => setPhase('leave'), calm ? 700 : 2350),
-      setTimeout(onDone, calm ? 1000 : 2700),
-    ];
-    return () => timers.forEach(clearTimeout);
-  }, [onDone]);
+    const timer =
+      phase === 'fly'
+        ? setTimeout(() => setPhase('set'), calm ? 0 : 2600)
+        : phase === 'set'
+          ? setTimeout(() => setPhase('leave'), calm ? 700 : 550)
+          : setTimeout(onDone, calm ? 300 : 350);
+    return () => clearTimeout(timer);
+  }, [phase, onDone]);
+
+  // Said by the last piece, which sets off last and so lands last.
+  const landed = () => setPhase((now) => (now === 'fly' ? 'set' : now));
 
   return (
     <div className={`opening is-${phase}`} onClick={onDone} aria-hidden>
       <div className="opening__stage">
-        {/* One field of triangles for all five pieces, so that it runs unbroken through the ring once they have met. */}
+        {/* One dial and one field of triangles for all five pieces, so that both run unbroken through the ring once they have met. */}
         <svg className="opening__paint" width="0" height="0" focusable="false">
-          <defs>
-            <Triangles id={fieldId} fill="#3f8bf5" />
-          </defs>
+          {paints}
         </svg>
         {pieces.map((p, i) => (
-          <svg key={i} className="opening__piece" viewBox="0 0 100 100" style={p.style} focusable="false">
-            <Dial paint={p.paint} />
-            <path d={p.d} style={field} />
+          <svg key={i} className="opening__piece" viewBox="0 0 100 100" style={p.style} focusable="false" onAnimationEnd={i === pieces.length - 1 ? landed : undefined}>
+            {wear(p.d)}
           </svg>
         ))}
-        {/* Once the pieces have met, the one-piece mark takes over so no seams show. */}
+        {/* Once the pieces have met, the one-piece mark takes their place so no seams show. */}
         <svg className="opening__whole" viewBox="0 0 100 100" focusable="false">
-          <Dial paint={DIALS.ice} />
-          <path d={O_PATH} style={field} />
+          {wear(DIAL.ring)}
         </svg>
       </div>
     </div>

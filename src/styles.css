@@ -650,12 +650,7 @@ small {
   color: #fff;
 }
 
-/* The O is a dial that paints its own colours (see Logo.tsx); this is what it falls back on. The two cut-off bits are the blue the dial runs through. */
-.logo__o,
-.logo-mark {
-  fill: var(--spot);
-}
-
+/* The O is a dial that brings its own colours (see Logo.tsx). The two cut-off bits are the blue the dial runs through. */
 .logo__bit {
   fill: #62adfa;
 }
@@ -727,7 +722,11 @@ small {
   position: relative;
   width: min(44vw, 200px);
   aspect-ratio: 1;
-  filter: drop-shadow(0 0 26px rgba(184, 227, 255, 0.45));
+  /* A dark shadow first: a piece that starts over the bright left of the screen is light on light without it. Then
+     the glow. They lie on the stage and not on each piece, so that pieces that have met cast nothing on one
+     another. The browser works each of them out anew in every frame of the flight, for as much of the screen as the
+     pieces span, so the dark one is a single shadow and not an edge and a shadow apiece. */
+  filter: drop-shadow(0 1px 4px rgb(5, 10, 40)) drop-shadow(0 0 26px rgba(184, 227, 255, 0.45));
 }
 
 .opening__paint {
@@ -745,7 +744,6 @@ small {
   width: 100%;
   height: 100%;
   overflow: visible;
-  fill: #e3f3ff;
   animation: opening-piece 1.5s both;
   animation-delay: var(--d);
 }
@@ -755,13 +753,18 @@ small {
   inset: 0;
   width: 100%;
   height: 100%;
-  fill: #e3f3ff;
   opacity: 0;
 }
 
 .opening.is-set .opening__whole,
 .opening.is-leave .opening__whole {
   opacity: 1;
+}
+
+/* The ring in one piece takes the five pieces' place: left underneath, their outlines would thicken its own. */
+.opening.is-set .opening__piece,
+.opening.is-leave .opening__piece {
+  visibility: hidden;
 }
 
 @keyframes opening-piece {
