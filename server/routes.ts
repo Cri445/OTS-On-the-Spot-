@@ -9,6 +9,7 @@ import { addDemoFriends, addSampleGuests, afterPasswordLogin, DEMO_PERSONA_IDS, 
 import { createGroup, getGroup, joinGroup, leaveGroup, listMyGroups, lockGroup, payShare, releaseGroupHold, removeMember } from './groups';
 import { cancelActivity, checkInByCode, getActivityDetail, getAdminStats, getPublicProfile, getWallet, listAttendees, listHosting, requestPayout, setCheckedIn } from './hosting';
 import { IMAGE_TYPES, imageUrl, loadImage, saveImage, setAvatar } from './images';
+import { describePlace } from './money';
 import { beginSetup, completeChallenge, disable, finishSetup, recoveryCodesLeft, startChallenge } from './twofactor';
 import { HttpError, intParam, nowIso, parse, type Ctx } from './util';
 
@@ -25,8 +26,11 @@ const verifySchema = z.object({
 });
 
 /** What the page showed when the guest pressed Pay. Sent along so nobody pays a price or accepts guest rules they never saw. */
+const currencyCode = z.string().regex(/^[A-Z]{3}$/, 'That is not a currency.');
+
 const expectedTerms = z.object({
   priceCents: z.number().int().min(0),
+  currency: currencyCode.optional(),
   security: z.enum(['open', 'verified']).optional(),
   minAge: z.number().int().nullable().optional(),
 });
@@ -50,6 +54,8 @@ function filtersFrom(req: Request): ActivityFilters {
     tags: csv(q.tags, TAG_IDS),
     free: q.free === '1',
     maxPriceCents: num(q.maxPrice),
+    // What the amount is an amount of. An activity priced in other money is compared through OTS's table of prices.
+    priceCurrency: typeof q.currency === 'string' && /^[A-Z]{3}$/.test(q.currency) ? q.currency : undefined,
     verifiedOnly: q.security === 'verified',
     from: date(q.from),
     to: date(q.to),
@@ -81,6 +87,19 @@ export function buildRouter(ctx: Ctx): Router {
 
   r.get('/config', (_req, res) => {
     res.json(publicConfig(ctx.config, ctx.payments.methods(), simulatedParts(ctx.payments, ctx.identity), listDemoPersonas(ctx)));
+  });
+
+  // Which country a point on the map lies in, and what is charged there: the currency, the listing fees and the
+  // price limits. The host form asks while the pin is being set. The outlines of the countries are kept here, on
+  // the server, so the pages stay small. `country` is what the address search said; it is believed only near that country.
+  r.get('/place', (req, res) => {
+    const lat = Number(req.query.lat);
+    const lng = Number(req.query.lng);
+    if (req.query.lat === undefined || req.query.lng === undefined || !(Math.abs(lat) <= 90) || !(Math.abs(lng) <= 180)) {
+      throw new HttpError(400, 'Say where: a latitude and a longitude.', 'validation');
+    }
+    const said = typeof req.query.country === 'string' && /^[A-Za-z]{2}$/.test(req.query.country) ? req.query.country : undefined;
+    res.json({ place: describePlace(ctx, lat, lng, said) });
   });
 
   // ---- Accounts ----------------------------------------------------------
@@ -340,10 +359,12 @@ export function buildRouter(ctx: Ctx): Router {
     res.json({ wallet: getWallet(ctx, requireUser(req)) });
   });
 
+  // A payout is one amount of one currency. Which one has to be said only when there is money in several.
   r.post('/wallet/payout', (req, res) => {
     const user = requireUser(req);
-    const amountCents = requestPayout(ctx, user);
-    res.json({ amountCents, wallet: getWallet(ctx, user) });
+    const body = parse(z.object({ currency: currencyCode.optional() }), req.body ?? {});
+    const paid = requestPayout(ctx, user, body.currency);
+    res.json({ ...paid, wallet: getWallet(ctx, user) });
   });
 
   r.get('/admin/stats', (req, res) => {

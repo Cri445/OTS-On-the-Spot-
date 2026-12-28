@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CloudOff, Globe, List, LocateFixed, Map as MapIcon, MapPin, Minus, Plus, Search, SearchX, SlidersHorizontal, X } from 'lucide-react';
 import { Link, useNavigate } from 'react-router';
 import { CATEGORIES, TAGS, VIBES, type CategoryId, type TagId, type VibeId } from '../../shared/catalog';
+import { fromUsd } from '../../shared/money';
 import type { ActivitySummary } from '../../shared/types';
 import { api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
@@ -13,6 +14,7 @@ import { distanceKm, plural, type LatLng } from '../lib/format';
 import { sandboxed } from '../lib/app-url';
 import { onFlyTo, takeFlyTo, type Place } from '../lib/map-jump';
 import { useNow } from '../lib/use-load';
+import { useViewCurrency } from '../lib/view-currency';
 
 type When = 'any' | 'today' | 'tomorrow' | 'week';
 type Price = 'any' | 'free' | 'max';
@@ -24,6 +26,10 @@ interface Filters {
   tags: TagId[];
   when: When;
   price: Price;
+  /**
+   * How far the "Up to" slider is pulled, from 1 to 100. Over New York that many dollars; anywhere else the
+   * friendly amount it comes to in the money of the place the map is looking at (see priceLimit).
+   */
   maxPrice: number;
   verifiedOnly: boolean;
   groupSize: number;
@@ -36,7 +42,10 @@ const memory: { filters: Filters; view: MapView | null } = { filters: NO_FILTERS
 
 const toggle = <T,>(list: T[], item: T): T[] => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
 
-function toQuery(f: Filters): string {
+/** The highest price the "Up to" filter lets through, in the smallest unit of the currency the map is looking at. */
+const priceLimit = (f: Filters, currency: string): number => fromUsd(f.maxPrice * 100, currency);
+
+function toQuery(f: Filters, currency: string): string {
   const p = new URLSearchParams();
   const today = new Date();
   const midnight = (daysAhead: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + daysAhead).toISOString();
@@ -51,7 +60,11 @@ function toQuery(f: Filters): string {
   }
   if (f.when === 'week') p.set('to', midnight(7));
   if (f.price === 'free') p.set('free', '1');
-  if (f.price === 'max') p.set('maxPrice', String(f.maxPrice * 100));
+  if (f.price === 'max') {
+    // The amount and what it is an amount of. Activities priced in other money are compared by the server.
+    p.set('maxPrice', String(priceLimit(f, currency)));
+    p.set('currency', currency);
+  }
   if (f.verifiedOnly) p.set('security', 'verified');
   if (f.groupSize > 1) p.set('minSpots', String(f.groupSize));
   return p.toString();
@@ -138,7 +151,9 @@ export function Explore() {
     setFilterState((f) => (memory.filters = { ...f, ...patch }));
   }, []);
 
-  const query = toQuery(filters);
+  // The price filter is in the money of the place the map is looking at. Asked only while a limit is set or being chosen.
+  const viewCurrency = useViewCurrency(filters.price === 'max' || sheetOpen ? bounds : null, config.currency);
+  const query = toQuery(filters, viewCurrency);
   const request = useRef(0);
   const load = useCallback(async () => {
     // The map says what it shows as soon as it is drawn; there is nothing to ask for before that.
@@ -414,7 +429,7 @@ export function Explore() {
         )}
       </button>
 
-      {sheetOpen && <FilterSheet filters={filters} setFilters={setFilters} count={inView.length} maxGroup={config.maxGroupSize} onClose={() => setSheetOpen(false)} />}
+      {sheetOpen && <FilterSheet filters={filters} setFilters={setFilters} currency={viewCurrency} count={inView.length} maxGroup={config.maxGroupSize} onClose={() => setSheetOpen(false)} />}
     </div>
   );
 }
@@ -432,7 +447,22 @@ const PRICE_OPTIONS: { id: Price; label: string }[] = [
   { id: 'max', label: 'Up to…' },
 ];
 
-function FilterSheet({ filters, setFilters, count, maxGroup, onClose }: { filters: Filters; setFilters: (patch: Partial<Filters>) => void; count: number; maxGroup: number; onClose: () => void }) {
+function FilterSheet({
+  filters,
+  setFilters,
+  currency,
+  count,
+  maxGroup,
+  onClose,
+}: {
+  filters: Filters;
+  setFilters: (patch: Partial<Filters>) => void;
+  /** The money of the place the map is looking at: what "Up to" is an amount of. */
+  currency: string;
+  count: number;
+  maxGroup: number;
+  onClose: () => void;
+}) {
   const { money } = useApp();
   return (
     <Modal
@@ -465,7 +495,7 @@ function FilterSheet({ filters, setFilters, count, maxGroup, onClose }: { filter
         <div className="segmented" role="group" aria-label="Price">
           {PRICE_OPTIONS.map((o) => (
             <button key={o.id} className={cx(filters.price === o.id && 'is-on')} aria-pressed={filters.price === o.id} onClick={() => setFilters({ price: o.id })}>
-              {o.id === 'max' && filters.price === 'max' ? `Up to ${money(filters.maxPrice * 100)}` : o.label}
+              {o.id === 'max' && filters.price === 'max' ? `Up to ${money(priceLimit(filters, currency), currency)}` : o.label}
             </button>
           ))}
         </div>

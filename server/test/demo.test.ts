@@ -5,7 +5,7 @@ import { loadConfig, type Config } from '../config';
 import { ensureDemoData, type DemoDataOptions } from '../demo';
 import { DEMO_PLACES, PLACES_REACH_KM, SAMPLE_IDS, type SamplePlace } from '../demo-places';
 import type { PaymentProvider } from '../payments';
-import { HOUR, startTestApp, type Client, type TestApp } from './helpers';
+import { HOUR, inOneCurrency, revenueIn, startTestApp, type Client, type TestApp } from './helpers';
 
 const PAY = { paymentMethod: 'demo_card_ok' };
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(300, 7)]);
@@ -224,14 +224,14 @@ scenario('host persona: Maya runs three activities with sold tickets, guests at 
   // The tickets are real sales: her earnings are pending until the activities are over...
   const net = sum(hosting.map((a: any) => a.netCents));
   const gross = sum(hosting.map((a: any) => a.grossCents));
-  const wallet = (await maya.get('/wallet')).body.wallet;
+  const wallet = inOneCurrency((await maya.get('/wallet')).body.wallet);
   assert.ok(net > 0);
   assert.deepEqual({ pending: wallet.pendingCents, available: wallet.availableCents, earned: wallet.earnedCents }, { pending: net, available: 0, earned: net });
   assert.ok(wallet.entries.some((e: any) => e.kind === 'earning') && wallet.entries.some((e: any) => e.kind === 'listing_fee'));
 
   // ...and the platform has its cut and its listing fees.
   const admin = await as(t, 'you');
-  const stats = (await admin.get('/admin/stats')).body.stats;
+  const stats = revenueIn((await admin.get('/admin/stats')).body.stats);
   assert.equal(stats.commissionCents, gross - net);
   assert.equal(stats.commissionCents, Math.round(gross * 0.05));
   assert.equal(stats.listingFeesCents, sum(hosting.map((a: any) => (a.featured ? 200 : 100))));
@@ -239,8 +239,8 @@ scenario('host persona: Maya runs three activities with sold tickets, guests at 
 
   // Calling the party off refunds every guest, which takes the earnings and the commission back out.
   assert.equal((await maya.post(`/activities/${party.id}/cancel`)).status, 200);
-  assert.equal((await maya.get('/wallet')).body.wallet.pendingCents, net - party.netCents);
-  assert.equal((await admin.get('/admin/stats')).body.stats.commissionCents, gross - net - (party.grossCents - party.netCents));
+  assert.equal(inOneCurrency((await maya.get('/wallet')).body.wallet).pendingCents, net - party.netCents);
+  assert.equal(revenueIn((await admin.get('/admin/stats')).body.stats).commissionCents, gross - net - (party.grossCents - party.netCents));
 });
 
 scenario('host persona: where the demo card is not accepted, her door lists are filled all the same', async (t) => {
@@ -258,7 +258,7 @@ scenario('host persona: where the demo card is not accepted, her door lists are 
   const maya = await as(t, 'host');
   const hosting = (await maya.get('/hosting')).body.activities;
   assert.ok(hosting.length === 3 && hosting.every((a: any) => a.sold > 0));
-  assert.equal((await maya.get('/wallet')).body.wallet.pendingCents, sum(hosting.map((a: any) => a.netCents)));
+  assert.equal(inOneCurrency((await maya.get('/wallet')).body.wallet).pendingCents, sum(hosting.map((a: any) => a.netCents)));
   assert.equal(count(t, 'payments'), 0);
 }, {}, false);
 
@@ -456,7 +456,7 @@ scenario('populate: in a demo city the question is about the whole city, whereve
 
 scenario("refill: what has run out is back at the next start — the host persona's activities first, then everything", async (t) => {
   const maya = await as(t, 'host');
-  const earned = (await maya.get('/wallet')).body.wallet.pendingCents;
+  const earned = inOneCurrency((await maya.get('/wallet')).body.wallet).pendingCents;
   const pictures = count(t, 'images');
   const size = (await activities(maya)).length;
 
@@ -471,7 +471,7 @@ scenario("refill: what has run out is back at the next start — the host person
   assert.equal(new Set(topped.map((a) => a.title)).size, topped.length, 'nothing is on the map twice');
   const hers = topped.filter((a) => a.host.displayName === 'Maya');
   assert.ok(Math.min(...hers.flatMap((a) => left.map((b) => km(a, b)))) > 0.2, 'her new pins keep clear of the ones still on the map');
-  const wallet = (await maya.get('/wallet')).body.wallet;
+  const wallet = inOneCurrency((await maya.get('/wallet')).body.wallet);
   assert.deepEqual({ available: wallet.availableCents, pending: wallet.pendingCents }, { available: earned, pending: earned }, 'the old earnings can be paid out, new ones are on the way');
   assert.equal((await maya.post('/wallet/payout')).body.amountCents, earned);
 

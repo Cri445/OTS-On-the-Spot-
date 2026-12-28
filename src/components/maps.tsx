@@ -285,7 +285,7 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
     const seen = new Set<number>();
     for (const a of activities) {
       seen.add(a.id);
-      const price = a.priceCents === 0 ? 'Free' : money(a.priceCents);
+      const price = a.priceCents === 0 ? 'Free' : money(a.priceCents, a.currency);
       const html = pinHtml(a, price, now);
       let pin = pins.current.get(a.id);
       if (pin) {

@@ -50,7 +50,7 @@ export function ActivityCard({ a, now, distanceKm, active, onHover }: Props) {
       <div className="acard__body">
         <div className="acard__top">
           <h3>{a.title}</h3>
-          <span className={cx('price', a.priceCents === 0 && 'price--free')}>{a.priceCents === 0 ? 'Free' : money(a.priceCents)}</span>
+          <span className={cx('price', a.priceCents === 0 && 'price--free')}>{a.priceCents === 0 ? 'Free' : money(a.priceCents, a.currency)}</span>
         </div>
         <div className="acard__when">
           {when.live && <span className="live-dot" aria-hidden />}

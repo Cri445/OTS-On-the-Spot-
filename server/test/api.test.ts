@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { HOUR, MINUTE, hostActivity, startTestApp, type TestApp } from './helpers';
+import { HOUR, MINUTE, hostActivity, inOneCurrency, revenueIn, startTestApp, type TestApp } from './helpers';
 
 const PAY = { paymentMethod: 'demo_card_ok' };
 const DECLINE = { paymentMethod: 'demo_card_declined' };
@@ -68,7 +68,7 @@ scenario('hosting: putting an activity on the map costs $1, or $2 featured', asy
   assert.deepEqual(list.map((a: any) => a.title), ['Featured one', 'Test party'], 'featured listings come first');
   assert.equal(list.find((a: any) => a.id === id).featured, false);
 
-  const fees = (await host.get('/wallet')).body.wallet.entries.filter((e: any) => e.kind === 'listing_fee');
+  const fees = inOneCurrency((await host.get('/wallet')).body.wallet).entries.filter((e: any) => e.kind === 'listing_fee');
   assert.deepEqual(fees.map((e: any) => e.amountCents).sort(), [-100, -200].sort());
 });
 
@@ -138,7 +138,7 @@ scenario('joining: the guest pays the price, the host keeps 95%, OTS keeps 5%', 
   assert.equal(res.body.activity.spotsLeft, 2);
 
   assert.equal(t.platform('commission'), 50);
-  const wallet = (await host.get('/wallet')).body.wallet;
+  const wallet = inOneCurrency((await host.get('/wallet')).body.wallet);
   assert.equal(wallet.pendingCents, 950);
   assert.equal(wallet.availableCents, 0);
 
@@ -153,7 +153,7 @@ scenario('joining: odd prices round the 5% cut to the nearest cent', async (t) =
   const { host, id } = await hostActivity(t, { priceCents: 1250 });
   await (await t.person('Gus')).post(`/activities/${id}/join`, PAY);
   assert.equal(t.platform('commission'), 63);
-  assert.equal((await host.get('/wallet')).body.wallet.pendingCents, 1187);
+  assert.equal(inOneCurrency((await host.get('/wallet')).body.wallet).pendingCents, 1187);
 });
 
 scenario('joining: a declined card leaves the spot free', async (t) => {
@@ -170,7 +170,7 @@ scenario('joining: free activities need no payment and earn no commission', asyn
   const guest = await t.person('Gus');
   assert.equal((await guest.post(`/activities/${id}/join`)).status, 201);
   assert.equal(t.platform('commission'), 0);
-  assert.equal((await host.get('/wallet')).body.wallet.pendingCents, 0);
+  assert.equal(inOneCurrency((await host.get('/wallet')).body.wallet).pendingCents, 0);
 });
 
 scenario('joining: a full activity turns people away', async (t) => {
@@ -257,8 +257,8 @@ scenario('refunds: a guest can hand a ticket back until 2 hours before the start
   assert.equal((await early.post(`/tickets/${ticket.id}/cancel`)).status, 200);
   assert.equal(await spotsLeft(t, id), 1);
   assert.equal(t.platform('commission') + t.platform('commission_reversal'), 50, 'OTS keeps the cut of the one remaining ticket');
-  assert.equal((await host.get('/wallet')).body.wallet.pendingCents, 950);
-  const refund = (await early.get('/wallet')).body.wallet.entries.find((e: any) => e.kind === 'refund');
+  assert.equal(inOneCurrency((await host.get('/wallet')).body.wallet).pendingCents, 950);
+  const refund = inOneCurrency((await early.get('/wallet')).body.wallet).entries.find((e: any) => e.kind === 'refund');
   assert.equal(refund.amountCents, 1000);
   assert.equal((await early.post(`/tickets/${ticket.id}/cancel`)).status, 409, 'cannot refund twice');
 
@@ -281,7 +281,7 @@ scenario('refunds: when the host cancels, every guest gets their money back', as
 
   assert.equal(t.platform('commission') + t.platform('commission_reversal'), 0);
   assert.equal(t.platform('listing_fee'), 100, 'the listing fee is not returned');
-  const wallet = (await host.get('/wallet')).body.wallet;
+  const wallet = inOneCurrency((await host.get('/wallet')).body.wallet);
   assert.equal(wallet.pendingCents + wallet.availableCents, 0);
   const refunded = [...t.payments.charges.values()].reduce((sum, c) => sum + c.refundedCents, 0);
   assert.equal(refunded, 2000);
@@ -319,7 +319,7 @@ scenario('groups: the leader pays for everyone and the whole group gets in', asy
   const groupCharge = [...t.payments.charges.values()].find((c) => c.amountCents === 3000);
   assert.equal(groupCharge?.status, 'captured', 'one charge for the whole group');
   assert.equal(t.platform('commission'), 150);
-  assert.equal((await host.get('/wallet')).body.wallet.pendingCents, 2850);
+  assert.equal(inOneCurrency((await host.get('/wallet')).body.wallet).pendingCents, 2850);
 });
 
 scenario('groups: if there is not room for everyone, nobody gets in', async (t) => {
@@ -382,7 +382,7 @@ scenario('groups: splitting the bill holds the spots until everyone has paid', a
   assert.equal(last.body.group.status, 'confirmed');
   for (const m of members) assert.equal((await m.get('/tickets')).body.tickets.length, 1);
   assert.equal(t.platform('commission'), 150);
-  assert.equal((await host.get('/wallet')).body.wallet.pendingCents, 2850);
+  assert.equal(inOneCurrency((await host.get('/wallet')).body.wallet).pendingCents, 2850);
   const shares = [...t.payments.charges.values()].filter((c) => c.amountCents === 1000);
   assert.deepEqual(shares.map((c) => c.status), ['captured', 'captured', 'captured']);
 });
@@ -459,17 +459,18 @@ scenario('wallet: earnings are pending until the activity ends, then can be paid
   await (await t.person('Ana')).post(`/activities/${id}/join`, PAY);
   await (await t.person('Ben')).post(`/activities/${id}/join`, PAY);
 
-  let wallet = (await host.get('/wallet')).body.wallet;
+  let wallet = inOneCurrency((await host.get('/wallet')).body.wallet);
   assert.deepEqual([wallet.pendingCents, wallet.availableCents], [3800, 0]);
   assert.equal((await host.post('/wallet/payout')).status, 409);
 
   t.advance(10 * HOUR);
-  wallet = (await host.get('/wallet')).body.wallet;
+  wallet = inOneCurrency((await host.get('/wallet')).body.wallet);
   assert.deepEqual([wallet.pendingCents, wallet.availableCents], [0, 3800]);
 
   const payout = await host.post('/wallet/payout');
-  assert.equal(payout.body.amountCents, 3800);
-  assert.deepEqual([payout.body.wallet.availableCents, payout.body.wallet.paidOutCents, payout.body.wallet.earnedCents], [0, 3800, 3800]);
+  assert.deepEqual([payout.body.amountCents, payout.body.currency], [3800, 'USD']);
+  const paid = inOneCurrency(payout.body.wallet);
+  assert.deepEqual([paid.availableCents, paid.paidOutCents, paid.earnedCents], [0, 3800, 3800]);
   assert.equal((await host.post('/wallet/payout')).status, 409);
 });
 
@@ -534,7 +535,7 @@ scenario('admin: only configured admins see platform revenue', async (t) => {
   const signedUp = await boss.post('/auth/register', { email: 'boss@example.com', password: 'correct horse', displayName: 'Boss', ageConfirmed: true, adminSetupCode: 'first-run' });
   assert.equal(signedUp.status, 201, JSON.stringify(signedUp.body));
   assert.equal((await boss.get('/me')).body.user.isAdmin, true);
-  const stats = (await boss.get('/admin/stats')).body.stats;
+  const stats = revenueIn((await boss.get('/admin/stats')).body.stats);
   assert.equal(stats.listingFeesCents, 200);
   assert.equal(stats.commissionCents, 50);
   assert.equal(stats.ticketVolumeCents, 1000);

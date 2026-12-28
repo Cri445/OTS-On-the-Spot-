@@ -4,7 +4,9 @@ import type { PaymentMethodOption } from '../shared/types';
 export type ChargeResult = { ok: true; ref: string } | { ok: false; message: string };
 
 export interface AuthorizeRequest {
+  /** In the smallest unit of `currency`: cents, pence, or whole yen. */
   amountCents: number;
+  /** ISO 4217 code: the currency of the activity that is being paid for. */
   currency: string;
   /** Identifier of the payment method the payer picked. */
   method: string;
@@ -38,7 +40,7 @@ export interface PaymentProvider {
  */
 export class DemoPaymentProvider implements PaymentProvider {
   readonly name = 'demo';
-  readonly charges = new Map<string, { amountCents: number; status: 'authorized' | 'captured' | 'voided'; refundedCents: number }>();
+  readonly charges = new Map<string, { amountCents: number; currency: string; status: 'authorized' | 'captured' | 'voided'; refundedCents: number }>();
 
   methods(): PaymentMethodOption[] {
     return [
@@ -55,7 +57,7 @@ export class DemoPaymentProvider implements PaymentProvider {
       return { ok: false, message: 'Choose a payment method.' };
     }
     const ref = `demo_${randomUUID()}`;
-    this.charges.set(ref, { amountCents: req.amountCents, status: 'authorized', refundedCents: 0 });
+    this.charges.set(ref, { amountCents: req.amountCents, currency: req.currency, status: 'authorized', refundedCents: 0 });
     return { ok: true, ref };
   }
 
@@ -86,7 +88,7 @@ export class DemoPaymentProvider implements PaymentProvider {
     // After a restart the in-memory record is gone; treat it as a captured charge
     // so refunds of earlier demo purchases still go through.
     if (!c) {
-      const fresh = { amountCents: Number.MAX_SAFE_INTEGER, status: 'captured' as const, refundedCents: 0 };
+      const fresh = { amountCents: Number.MAX_SAFE_INTEGER, currency: '', status: 'captured' as const, refundedCents: 0 };
       this.charges.set(ref, fresh);
       return fresh;
     }

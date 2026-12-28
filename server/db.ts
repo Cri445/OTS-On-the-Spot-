@@ -191,6 +191,16 @@ export const MIGRATIONS: string[] = [
   -- for its first code has to be started again, which now takes the password.
   UPDATE users SET totp_pending = NULL;
   `,
+  // 5: every amount knows its currency
+  `
+  -- An activity is priced in the currency of the country its pin is in, and its tickets, payments and ledger rows
+  -- are in that currency too. A row from before, when the whole app had one currency, has none written down and
+  -- counts as being in the currency the server is set to (see currencyOf in money.ts).
+  ALTER TABLE activities ADD COLUMN currency TEXT;
+  ALTER TABLE tickets ADD COLUMN currency TEXT;
+  ALTER TABLE payments ADD COLUMN currency TEXT;
+  ALTER TABLE ledger ADD COLUMN currency TEXT;
+  `,
 ];
 
 export interface RunResult {

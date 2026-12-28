@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowLeft, Check, DoorOpen, Download, ScanLine, Search, UserPlus } from 'lucide-react';
 import { Link, useParams } from 'react-router';
+import { plainAmount } from '../../shared/money';
 import type { ActivityDetail, Attendee } from '../../shared/types';
 import { api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
@@ -97,13 +98,15 @@ export function DoorList() {
   }
 
   function exportCsv() {
-    const header = ['Name', ...(showLegal ? ['Legal name'] : []), 'ID verified', 'Ticket', 'Paid', 'Group', 'Checked in'];
+    const header = ['Name', ...(showLegal ? ['Legal name'] : []), 'ID verified', 'Ticket', 'Paid', 'Currency', 'Group', 'Checked in'];
     const rows = attendees.map((x) => [
       x.displayName,
       ...(showLegal ? [x.legalName ?? ''] : []),
       x.verified ? 'yes' : 'no',
       prettyCode(x.code),
-      (x.priceCents / 100).toFixed(2),
+      // A plain number in the decimals of the currency, for a spreadsheet to add up: 12.00, 1800, 3.500.
+      plainAmount(x.priceCents, x.currency),
+      x.currency,
       x.groupCode ?? '',
       x.checkedInAt ? new Date(x.checkedInAt).toLocaleString() : '',
     ]);
@@ -129,7 +132,7 @@ export function DoorList() {
       <div className="stats">
         <Stat label="Arrived" value={`${arrived} / ${attendees.length}`} tone="spot" />
         <Stat label="Spots left" value={a.spotsLeft} hint={`of ${a.capacity}`} />
-        <Stat label="Ticket sales" value={money(attendees.reduce((sum, x) => sum + x.priceCents, 0))} hint={`before OTS's ${config.commissionBps / 100}%`} />
+        <Stat label="Ticket sales" value={money(attendees.reduce((sum, x) => sum + x.priceCents, 0), a.currency)} hint={`before OTS's ${config.commissionBps / 100}%`} />
       </div>
 
       <Form className="checkin" onSubmit={checkInCode}>

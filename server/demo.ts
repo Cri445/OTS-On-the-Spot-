@@ -1,4 +1,5 @@
 import type { CategoryId, TagId, VibeId } from '../shared/catalog';
+import { fromUsd } from '../shared/money';
 import type { DemoPersona, DemoPersonaId, Security } from '../shared/types';
 import { avatarSvg, scene, type SceneId } from './art';
 import { hashPassword, loadUser, pickAvatarColor, verifyPassword, type UserRow } from './auth';
@@ -9,6 +10,7 @@ import { DEMO_PLACES, HIDDEN_SAMPLES, PLACES_REACH_KM, type SampleId, type Sampl
 import { cancelActivity, setCheckedIn } from './hosting';
 import { ageOn } from './identity';
 import { DRAWING_TYPE, imageUrl, saveSeedImage } from './images';
+import { moneyAt } from './money';
 import { HttpError, iso, nowIso, type Ctx } from './util';
 
 /*
@@ -344,6 +346,7 @@ interface Sample {
   category: CategoryId;
   vibe: VibeId;
   tags: TagId[];
+  /** In US cents. Where the sample is put it costs the friendly amount this comes to in the money of the place. */
   price: number;
   capacity: number;
   security?: Security;
@@ -708,6 +711,8 @@ function plantSamples(ctx: Ctx, lat: number, lng: number, tzOffsetMinutes: numbe
       const { lat: spotLat, lng: spotLng, address } = places ? places[s.id] : { ...scattered[i], address: ADDRESS_ANYWHERE };
       const hostId = persona?.id ?? hosts[s.host];
       const start = resolveStart(ctx, s.when, tzOffsetMinutes);
+      // Priced in the money of the place: twelve dollars in New York are twelve francs in Zürich and 1,800 yen in Tokyo.
+      const { currency } = moneyAt(ctx, spotLat, spotLng);
       const id = insertActivity(
         ctx,
         hostId,
@@ -724,7 +729,7 @@ function plantSamples(ctx: Ctx, lat: number, lng: number, tzOffsetMinutes: numbe
           startsAt: iso(start),
           endsAt: iso(new Date(start.getTime() + s.hours * 3_600_000)),
           capacity: s.capacity,
-          priceCents: s.price,
+          priceCents: fromUsd(s.price, currency),
           security: s.security ?? 'open',
           minAge: s.minAge ?? null,
           utcOffsetMinutes: -tzOffsetMinutes,
@@ -732,6 +737,7 @@ function plantSamples(ctx: Ctx, lat: number, lng: number, tzOffsetMinutes: numbe
           photos: [...new Set(s.scenes.map((sceneId) => saveSeedImage(ctx, hostId, 'venue', ctx.photos?.(sceneId) ?? scene(sceneId))))],
         },
         s.featured ?? false,
+        currency,
       );
       const pool = guests.filter((g) => s.security !== 'verified' || g.verified);
       const going = Math.max(0, Math.min(Math.round(s.capacity * s.fill), s.capacity - 1, pool.length - SPARE_GUESTS));

@@ -37,8 +37,14 @@ export interface Config {
   port: number;
   dbPath: string;
   demoMode: boolean;
+  /**
+   * The currency the amounts below are written in, and the one an activity is priced in where its pin
+   * lies in no country. Everywhere else an activity takes the currency of the country its pin is in, and
+   * the fees and limits become the friendly amount they come to there (see fromUsd in shared/money.ts).
+   * It is also the currency of every row a database held before currencies were kept.
+   */
   currency: string;
-  /** Platform cut of each ticket in basis points (500 = 5%). */
+  /** Platform cut of each ticket in basis points (500 = 5%), rounded in the smallest unit of the ticket's currency. */
   commissionBps: number;
   listingFeeStandardCents: number;
   listingFeeFeaturedCents: number;

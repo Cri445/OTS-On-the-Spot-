@@ -9,7 +9,7 @@ import { issueTicket, refundTicket, type TicketRow } from '../booking';
 import { BASE_SCHEMA, Db } from '../db';
 import { retryOwedRefunds } from '../hosting';
 import { DemoPaymentProvider, type PaymentProvider } from '../payments';
-import { HOUR, MINUTE, hostActivity, startTestApp, type Client, type TestApp } from './helpers';
+import { HOUR, MINUTE, hostActivity, inOneCurrency, startTestApp, type Client, type TestApp } from './helpers';
 
 const PAY = { paymentMethod: 'demo_card_ok' };
 
@@ -99,7 +99,7 @@ function failRefunds(t: TestApp, times: number): void {
   });
 }
 
-const walletOf = async (c: Client) => (await c.get('/wallet')).body.wallet;
+const walletOf = async (c: Client) => inOneCurrency((await c.get('/wallet')).body.wallet);
 const refundedCents = (t: TestApp) => [...t.payments.charges.values()].reduce((sum, c) => sum + c.refundedCents, 0);
 
 // ------------------------------------------------------------ demo payments
