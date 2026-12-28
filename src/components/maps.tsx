@@ -463,6 +463,8 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
   // The keyboard follows the hand-over back: once the flat map can take it again, it goes to what it was on in the globe.
   const underGlobe = Boolean(globe && !globe.leaving);
   useLayoutEffect(() => {
+    // Leaflet keeps its own classes on this element, so the one for the globe is added beside them and never written over them.
+    el.current?.classList.toggle('is-under-globe', underGlobe);
     const focus = focusNext.current;
     focusNext.current = null;
     if (underGlobe || !focus) return;
@@ -518,7 +520,7 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
 
   return (
     <>
-      <div ref={el} className={`map-canvas${underGlobe ? ' is-under-globe' : ''}`} aria-label="Map of activities" inert={underGlobe} />
+      <div ref={el} className="map-canvas" aria-label="Map of activities" inert={underGlobe} />
       {globe && (
         <Suspense fallback={null}>
           <Globe

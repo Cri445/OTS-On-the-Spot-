@@ -555,6 +555,7 @@ async function globeSteps(browser, page, v, size) {
   await step('globe: zooming out beyond a continent turns the map into a globe of the same place and scale, and zooming in turns it into the map again', page, async () => {
     await overHome();
     let flat = await flatNow(page);
+    const dressed = flat.dress;
     const floor = flatFromFor(flat.box.width, flat.box.height);
     check(flat.zoom >= floor + 4, `the map should open over a city, it is at zoom ${flat.zoom}`);
     check((await ball.count()) === 0, 'the globe is up although the map is over a city');
@@ -609,6 +610,8 @@ async function globeSteps(browser, page, v, size) {
     check(Math.abs(back.zoom - floor) < 0.01, `the flat map took over at zoom ${back.zoom}, it should do so at its furthest, ${floor}`);
     check(kmBetween(back, last) < 5, `the flat map came back over ${back.lat.toFixed(2)}, ${back.lng.toFixed(2)}, which is ${kmBetween(back, last).toFixed(0)} km from where the globe was looking`);
     check(!back.inert && !back.hidden, 'the flat map is back but still out of sight or out of reach');
+    // Nothing of the flat map was lost under the globe: it looks and clips as it did before.
+    check(back.dress === dressed, `the flat map went under the globe as "${dressed}" and came back as "${back.dress}"`);
     check(await hasFocus(map), 'the keyboard was on the globe; after the hand-over it should be on the map');
     await headingSays(AREA_HEADING);
   });
@@ -1315,7 +1318,9 @@ async function demoVisit(browser, size) {
   await step('map: no price lies under another pin, and every activity keeps a pin or a dot that can be pressed and is announced alike', page, async () => {
     await v.openMap();
     if (v.phone && (await page.locator('.explore').getAttribute('data-view')) === 'list') await page.locator('.viewtoggle').click();
-    const cities = await page.locator('.citypick select option:not([disabled])').evaluateAll((options) => options.map((option) => ({ id: option.value, name: option.textContent })));
+    // Every city on offer. "The whole world" is on the same list but is no city: it shows the globe, which has its own checks.
+    const cities = (await page.locator('.citypick select option:not([disabled])').evaluateAll((options) => options.map((option) => ({ id: option.value, name: option.textContent })))).filter((city) => city.id !== WHOLE_WORLD);
+    check(cities.length >= 2, 'expected several demo cities to jump between');
     let dots = 0;
     for (const city of [...cities.slice(1), cities[0]]) {
       await v.jumpTo(city.id);

@@ -163,6 +163,10 @@ function flatNow(scope) {
       y: box.top + box.height / 2,
       hidden: getComputedStyle(map).visibility === 'hidden',
       inert: Boolean(map.inert),
+      // What the map library put on its own element, and how far anything sticks out of the frame around the map.
+      dress: [...map.classList].filter((name) => name.startsWith('leaflet-')).sort().join(' '),
+      spill: Math.max(map.parentElement.scrollWidth - map.parentElement.clientWidth, map.parentElement.scrollHeight - map.parentElement.clientHeight),
+      slid: Math.abs(map.parentElement.scrollLeft) + Math.abs(map.parentElement.scrollTop),
     };
   });
 }
@@ -180,6 +184,9 @@ async function flatAtRest(scope, timeout = 15_000) {
     last = said;
   }
   if (quiet < 3) throw new Error(`the flat map did not come to rest: ${last}`);
+  // The map that comes back is the map that went: still dressed by its library, which is what keeps its tiles inside its frame.
+  if (!/\bleaflet-container\b/.test(now.dress)) throw new Error(`the flat map came back from under the globe without what the map library had put on it: "${now.dress}"`);
+  if (now.spill > 0 || now.slid > 0) throw new Error(`after the globe the flat map sticks ${now.spill} px out of its frame, which has slid by ${now.slid} px`);
   return now;
 }
 
