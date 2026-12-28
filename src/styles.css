@@ -699,9 +699,11 @@ small {
   position: relative;
   width: min(44vw, 200px);
   aspect-ratio: 1;
-  /* A dark edge and a soft shadow first: a piece that starts over the bright left of the screen is light on light
-     without them. Then the glow. */
-  filter: drop-shadow(0 0 2px rgba(5, 10, 40, 0.8)) drop-shadow(0 2px 6px rgba(5, 10, 40, 0.5)) drop-shadow(0 0 26px rgba(184, 227, 255, 0.45));
+  /* A dark shadow first: a piece that starts over the bright left of the screen is light on light without it. Then
+     the glow. They lie on the stage and not on each piece, so that pieces that have met cast nothing on one
+     another. The browser works each of them out anew in every frame of the flight, for as much of the screen as the
+     pieces span, so the dark one is a single shadow and not an edge and a shadow apiece. */
+  filter: drop-shadow(0 1px 4px rgb(5, 10, 40)) drop-shadow(0 0 26px rgba(184, 227, 255, 0.45));
 }
 
 .opening__paint {
