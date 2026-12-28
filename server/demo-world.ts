@@ -28,7 +28,8 @@ import { iso, nowIso, type Ctx } from './util';
  *  - nothing here is about alcohol, and nothing carries the "Drinks" tag:
  *    whether a drink may be served, and from what age, differs too much from
  *    one country to the next for a made-up host to get right. Dance parties
- *    are left out where dancing in mixed company is against the law;
+ *    are left out where dancing in mixed company is against the law, and
+ *    picnics and the like where it is winter;
  *  - a picture is used only where it shows the activity and not a place: a
  *    game board, a football, a microphone. Where the app has no such
  *    photograph it shows one of its own drawings, and where it has neither,
@@ -158,6 +159,8 @@ export interface WorldTemplate {
   usd: number[];
   spots: number[];
   door: Door;
+  /** Needs a mild day or evening outdoors: not put on where it is winter. */
+  mild?: boolean;
   picture?: Picture;
 }
 
@@ -166,13 +169,13 @@ export const WORLD_TEMPLATES: readonly WorldTemplate[] = [
   {
     id: 'rooftop', title: 'Rooftop party near the centre of {city}',
     description: 'A roof terrace, a speaker and a view over {city}. Music until late, snacks on the table and room to dance once the sun is down. It is a home, so ID-verified guests only, {age} and up, and you get the address once you are in.',
-    category: 'party', vibe: 'lively', tags: ['outdoor', 'dancing', 'big-crowd'], hours: [20, 21], lasts: 5, usd: [800, 1000, 1200, 1500], spots: [25, 30, 40], door: 18,
+    category: 'party', vibe: 'lively', tags: ['outdoor', 'dancing', 'big-crowd'], hours: [20, 21], lasts: 5, usd: [800, 1000, 1200, 1500], spots: [25, 30, 40], door: 18, mild: true,
     picture: { drawing: 'rooftop-party' },
   },
   {
     id: 'courtyard-dance', title: 'Courtyard dance night in {city}',
     description: 'Two friends behind the decks, one courtyard, music until late. Bring shoes you can dance in. Everyone is on the door list by name, so it is ID-verified guests only and {age} and up; the way in is shared with guests.',
-    category: 'party', vibe: 'lively', tags: ['outdoor', 'dancing', 'big-crowd', 'live-music'], hours: [21, 22], lasts: 5, usd: [1000, 1200, 1500], spots: [40, 50, 60], door: 18,
+    category: 'party', vibe: 'lively', tags: ['outdoor', 'dancing', 'big-crowd', 'live-music'], hours: [21, 22], lasts: 5, usd: [1000, 1200, 1500], spots: [40, 50, 60], door: 18, mild: true,
     picture: { photo: 'techno-courtyard' },
   },
   {
@@ -183,7 +186,7 @@ export const WORLD_TEMPLATES: readonly WorldTemplate[] = [
   {
     id: 'silent-disco', title: 'Silent disco in a park in {city}',
     description: 'Thirty pairs of headphones, three channels and one lawn. Nobody outside hears a thing. Headphones are included; bring a blanket for the breaks.',
-    category: 'party', vibe: 'lively', tags: ['outdoor', 'dancing', 'gear-provided', 'alcohol-free'], hours: [19, 20], lasts: 3, usd: [600, 900], spots: [30], door: 'open',
+    category: 'party', vibe: 'lively', tags: ['outdoor', 'dancing', 'gear-provided', 'alcohol-free'], hours: [19, 20], lasts: 3, usd: [600, 900], spots: [30], door: 'open', mild: true,
   },
   // Sports
   {
@@ -201,13 +204,13 @@ export const WORLD_TEMPLATES: readonly WorldTemplate[] = [
   {
     id: 'volleyball', title: 'Volleyball pickup in {city}, rotating teams',
     description: 'The net is up and the ball is pumped. Rotating teams of four: jump in whenever a set ends.',
-    category: 'sports', vibe: 'active', tags: ['outdoor', 'beginner-friendly'], hours: [16, 17, 18], lasts: 2, usd: [300, 400], spots: [12], door: 'open',
+    category: 'sports', vibe: 'active', tags: ['outdoor', 'beginner-friendly'], hours: [16, 17, 18], lasts: 2, usd: [300, 400], spots: [12], door: 'open', mild: true,
     picture: { photo: 'beach-volleyball' },
   },
   {
     id: 'tennis', title: 'Doubles tennis in {city}: two players wanted',
     description: 'A public court is booked and two of us are warmed up. Intermediate level, friendly, but we do keep score. There are spare rackets in the bag.',
-    category: 'sports', vibe: 'active', tags: ['outdoor', 'competitive', 'small-group'], hours: [8, 9, 17, 18], lasts: 1.5, usd: [400, 600], spots: [2], door: 'open',
+    category: 'sports', vibe: 'active', tags: ['outdoor', 'competitive', 'small-group'], hours: [8, 9, 17, 18], lasts: 1.5, usd: [400, 600], spots: [2], door: 'open', mild: true,
     picture: { photo: 'tennis' },
   },
   {
@@ -219,17 +222,17 @@ export const WORLD_TEMPLATES: readonly WorldTemplate[] = [
   {
     id: 'basketball', title: 'Pickup basketball in {city}, half court',
     description: 'Three against three on a public court, and the winners stay on. Bring water; I bring the ball and a pump.',
-    category: 'sports', vibe: 'active', tags: ['outdoor', 'competitive'], hours: [17, 18, 19], lasts: 2, usd: [0], spots: [9], door: 'open',
+    category: 'sports', vibe: 'active', tags: ['outdoor', 'competitive'], hours: [17, 18, 19], lasts: 2, usd: [0], spots: [9], door: 'open', mild: true,
   },
   {
     id: 'table-tennis', title: 'Table tennis round robin in {city}',
     description: 'Two outdoor tables in a park, a bag of bats and more balls than we can lose. Everyone plays everyone, in short sets.',
-    category: 'sports', vibe: 'active', tags: ['outdoor', 'competitive', 'gear-provided', 'beginner-friendly'], hours: [16, 17, 18], lasts: 2, usd: [200, 300], spots: [8], door: 'open',
+    category: 'sports', vibe: 'active', tags: ['outdoor', 'competitive', 'gear-provided', 'beginner-friendly'], hours: [16, 17, 18], lasts: 2, usd: [200, 300], spots: [8], door: 'open', mild: true,
   },
   {
     id: 'bike-ride', title: 'Sunday-pace bike ride around {city}',
     description: 'An easy 20 km on quiet roads, with one stop for a snack. Bring your own bike and a helmet; I carry a pump and a spare tube.',
-    category: 'sports', vibe: 'active', tags: ['outdoor', 'byo', 'beginner-friendly'], hours: [8, 9, 16], lasts: 2, usd: [300, 400], spots: [12], door: 'open',
+    category: 'sports', vibe: 'active', tags: ['outdoor', 'byo', 'beginner-friendly'], hours: [8, 9, 16], lasts: 2, usd: [300, 400], spots: [12], door: 'open', mild: true,
   },
   {
     id: 'badminton', title: 'Badminton doubles in {city}, all levels',
@@ -240,13 +243,13 @@ export const WORLD_TEMPLATES: readonly WorldTemplate[] = [
   {
     id: 'yoga', title: 'Slow yoga in a park in {city}',
     description: 'An hour of gentle stretching under the trees, for all levels. Bring a mat or a towel; I have three spare. Tea from the flask afterwards.',
-    category: 'outdoors', vibe: 'calm', tags: ['outdoor', 'beginner-friendly', 'alcohol-free', 'byo'], hours: [7, 8, 18], lasts: 1, usd: [400, 500, 600], spots: [12, 16], door: 'open',
+    category: 'outdoors', vibe: 'calm', tags: ['outdoor', 'beginner-friendly', 'alcohol-free', 'byo'], hours: [7, 8, 18], lasts: 1, usd: [400, 500, 600], spots: [12, 16], door: 'open', mild: true,
     picture: { drawing: 'yoga-park' },
   },
   {
     id: 'picnic', title: 'Big-blanket picnic in {city}',
     description: 'Blankets, a speaker and far too much fruit. Bring a snack to share, and a friend if you like.',
-    category: 'outdoors', vibe: 'calm', tags: ['outdoor', 'byo'], hours: [12, 13, 17], lasts: 3, usd: [0], spots: [15, 20], door: 'open',
+    category: 'outdoors', vibe: 'calm', tags: ['outdoor', 'byo'], hours: [12, 13, 17], lasts: 3, usd: [0], spots: [15, 20], door: 'open', mild: true,
     picture: { drawing: 'picnic' },
   },
   {
@@ -275,7 +278,7 @@ export const WORLD_TEMPLATES: readonly WorldTemplate[] = [
   {
     id: 'chess', title: 'Chess in a park in {city}, all levels',
     description: 'Six boards, two clocks and a flask of tea. Play a quick game or a slow one; beginners get a head start.',
-    category: 'games', vibe: 'calm', tags: ['outdoor', 'beginner-friendly', 'alcohol-free'], hours: [10, 11, 16, 17], lasts: 2, usd: [0], spots: [12], door: 'open',
+    category: 'games', vibe: 'calm', tags: ['outdoor', 'beginner-friendly', 'alcohol-free'], hours: [10, 11, 16, 17], lasts: 2, usd: [0], spots: [12], door: 'open', mild: true,
   },
   {
     id: 'trivia', title: 'Trivia night at mine in {city}',
@@ -338,7 +341,7 @@ export const WORLD_TEMPLATES: readonly WorldTemplate[] = [
   {
     id: 'film-night', title: 'Outdoor film night in {city}: bring a blanket',
     description: 'A projector, a big sheet and a film worth watching twice. Popcorn is on the house. Bring a blanket or a folding chair; we start when it gets dark.',
-    category: 'arts', vibe: 'calm', tags: ['outdoor', 'byo', 'step-free'], hours: [20, 21], lasts: 2.5, usd: [400, 600], spots: [30], door: 'open',
+    category: 'arts', vibe: 'calm', tags: ['outdoor', 'byo', 'step-free'], hours: [20, 21], lasts: 2.5, usd: [400, 600], spots: [30], door: 'open', mild: true,
     picture: { drawing: 'cinema-night' },
   },
   {
@@ -349,7 +352,7 @@ export const WORLD_TEMPLATES: readonly WorldTemplate[] = [
   {
     id: 'open-mic', title: 'Open-mic evening in a courtyard in {city}',
     description: 'Five minutes each: a song, a poem, a story, a joke that may not land. Listeners are as welcome as performers.',
-    category: 'arts', vibe: 'lively', tags: ['outdoor', 'live-music'], hours: [19, 20], lasts: 2.5, usd: [300], spots: [30], door: 'open',
+    category: 'arts', vibe: 'lively', tags: ['outdoor', 'live-music'], hours: [19, 20], lasts: 2.5, usd: [300], spots: [30], door: 'open', mild: true,
   },
   {
     id: 'zines', title: 'Zine-making afternoon in {city}',
@@ -366,7 +369,7 @@ export const WORLD_TEMPLATES: readonly WorldTemplate[] = [
   {
     id: 'bike-repair', title: 'Bike repair basics in {city}: bring your bike',
     description: 'Punctures, brakes and gears in two hours, on your own bike. Tools and patches are here; bring a spare tube if you have one.',
-    category: 'learning', vibe: 'calm', tags: ['outdoor', 'byo', 'gear-provided', 'beginner-friendly', 'small-group'], hours: [10, 11, 17], lasts: 2, usd: [500, 800], spots: [6], door: 'open',
+    category: 'learning', vibe: 'calm', tags: ['outdoor', 'byo', 'gear-provided', 'beginner-friendly', 'small-group'], hours: [10, 11, 17], lasts: 2, usd: [500, 800], spots: [6], door: 'open', mild: true,
   },
   {
     id: 'bread', title: 'Bread-baking morning at mine in {city}',
@@ -422,6 +425,17 @@ export function kmApart(a: { lat: number; lng: number }, b: { lat: number; lng: 
  * time zones.
  */
 export const utcOffsetAt = (lng: number): number => Math.round(lng / 15) * 60;
+
+/**
+ * Whether it is winter in a place: far enough from the equator for winters to
+ * be cold, in the cold half of the year there. A rule of thumb from latitude
+ * and month, good enough to keep the picnics out of the snow.
+ */
+export function isWinterAt(place: { lat: number }, when: Date): boolean {
+  if (Math.abs(place.lat) < 35) return false;
+  const month = when.getUTCMonth() + 1;
+  return place.lat > 0 ? month >= 11 || month <= 3 : month >= 5 && month <= 9;
+}
 
 const DAY_MS = 86_400_000;
 /** Activities start on one of this many days, counted from today in the place itself. */
@@ -562,9 +576,12 @@ export function generateWorld({ random, now, activities, cities = WORLD_CITIES, 
     // One host to a city: whoever looks at the host's profile finds a handful of activities in two or three places, not thirty all over the world.
     const host = pick(random, hosts);
     const here = new Set<string>();
+    const winter = isWinterAt(city, now);
+    const fits = (card: WorldTemplate): boolean =>
+      !here.has(card.id) && !(card.mild && winter) && !(card.tags.includes('dancing') && NO_DANCE_PARTIES.includes(city.country));
     const spots = spotsAround(random, city, counts[n]);
     for (const spot of spots) {
-      const t = deal((card) => !here.has(card.id) && !(card.tags.includes('dancing') && NO_DANCE_PARTIES.includes(city.country)));
+      const t = deal(fits);
       here.add(t.id);
       const start = startAt(now, city.lng, whole(random, 0, DAYS_AHEAD - 1), pick(random, t.hours), pick(random, [0, 30]));
       const capacity = pick(random, t.spots);

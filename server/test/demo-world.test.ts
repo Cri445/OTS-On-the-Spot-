@@ -6,7 +6,7 @@ import { MAX_UPCOMING_SAMPLES, ensureDemoData } from '../demo';
 import { SAMPLE_IDS } from '../demo-places';
 import {
   CLEAR_OF_DEMO_CITY_KM, PIN_REACH_KM, WORLD_HOSTS, WORLD_SIZE, WORLD_TEMPLATES,
-  ensureDemoWorld, generateWorld, kmApart, priceFor, seededRandom, utcOffsetAt, worldAddress, type WorldActivity,
+  ensureDemoWorld, generateWorld, isWinterAt, kmApart, priceFor, seededRandom, utcOffsetAt, worldAddress, type WorldActivity,
 } from '../demo-world';
 import { CONTINENTS, WORLD_CITIES, type ContinentId, type WorldCity } from '../demo-world-cities';
 import { DRAWING_TYPE } from '../images';
@@ -248,6 +248,43 @@ test('world: over the coming week, at an hour that suits the activity where it i
   const runs = SEEDS.flatMap((seed) => generateWorld({ random: seededRandom(seed), now: lateInTokyo, cities: [cityOf('Tokyo')], activities: 3 })).filter((a) => a.template === 'morning-run');
   assert.ok(runs.length > 0);
   for (const run of runs) assert.ok(Date.parse(run.input.startsAt) > lateInTokyo.getTime() + 9 * HOUR, 'not before tomorrow morning in Tokyo');
+});
+
+test('world: no picnic in the snow', () => {
+  const on = (month: number): Date => new Date(Date.UTC(2026, month - 1, 15, 12));
+  const stockholm = cityOf('Stockholm');
+  const melbourne = cityOf('Melbourne');
+  const singapore = cityOf('Singapore');
+  assert.deepEqual([12, 1, 3, 4, 7, 10, 11].map((month) => isWinterAt(stockholm, on(month))), [true, true, true, false, false, false, true]);
+  assert.deepEqual([12, 1, 4, 5, 7, 9, 10].map((month) => isWinterAt(melbourne, on(month))), [false, false, false, true, true, true, false]);
+  assert.ok([1, 4, 7, 10].every((month) => !isWinterAt(singapore, on(month))), 'near the equator it never is');
+  assert.ok(!isWinterAt(cityOf('Los Angeles'), on(1)) && !isWinterAt(cityOf('Cairo'), on(1)) && isWinterAt(cityOf('Tokyo'), on(1)));
+
+  const mild = new Set(WORLD_TEMPLATES.filter((t) => t.mild).map((t) => t.id));
+  assert.ok(mild.size >= 10 && mild.size <= WORLD_TEMPLATES.length / 2, `${mild.size} kinds of activity need a mild day`);
+  for (const t of WORLD_TEMPLATES) if (t.mild) assert.ok(t.tags.includes('outdoor'), `${t.id} is outdoors`);
+  // What is left for the winter is of every category and vibe all the same.
+  const hardy = WORLD_TEMPLATES.filter((t) => !t.mild);
+  assert.deepEqual(new Set(hardy.map((t) => t.category)), new Set(CATEGORY_IDS));
+  assert.deepEqual(new Set(hardy.map((t) => t.vibe)), new Set(VIBE_IDS));
+
+  for (const month of [1, 7]) {
+    // In January that is most of Europe, half of Asia and North America. In July it is a handful of cities in the far south.
+    let coldInAll = 0;
+    for (const seed of SEEDS.slice(0, 15)) {
+      const w = generateWorld({ random: seededRandom(seed), now: on(month) });
+      const cold = w.filter((a) => isWinterAt(a.city, on(month)));
+      const warm = w.filter((a) => !isWinterAt(a.city, on(month)));
+      coldInAll += cold.length;
+      assert.ok((month === 7 || cold.length > 30) && warm.length > 60, `month ${month}, seed ${seed}: ${cold.length} activities where it is winter`);
+      assert.ok(!cold.some((a) => mild.has(a.template)), `month ${month}, seed ${seed}: "${cold.find((a) => mild.has(a.template))?.input.title}" in winter`);
+      assert.ok(warm.some((a) => mild.has(a.template)));
+      // Every kind of activity still turns up somewhere, and a city where it is winter gets as many as any other.
+      assert.deepEqual(new Set(w.map((a) => a.template)), new Set(WORLD_TEMPLATES.map((t) => t.id)));
+      if (month === 1) assert.ok(cold.some((a) => a.input.tags.includes('outdoor')), 'a walk and a run are for every season');
+    }
+    assert.ok(coldInAll > 15, `month ${month}: ${coldInAll} activities where it is winter over these worlds`);
+  }
 });
 
 test('world: prices, spots, who gets in, who hosts', () => {
