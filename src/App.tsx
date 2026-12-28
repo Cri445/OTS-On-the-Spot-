@@ -45,7 +45,10 @@ function Shell() {
             </button>
           )}
           <Link to="/host" className="btn btn--spot btn--sm topbar__host">
-            <Plus size={16} aria-hidden /> Host an activity
+            <Plus size={16} aria-hidden />
+            <span>
+              Host<span className="topbar__host-more"> an activity</span>
+            </span>
           </Link>
           {user ? (
             <Link to="/profile" className="topbar__me" aria-label="Your profile">
