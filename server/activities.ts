@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CATEGORY_IDS, TAG_IDS, VIBE_IDS, type CategoryId, type TagId, type VibeId } from '../shared/catalog';
+import { canBeClockAt } from '../shared/clock';
 import type { ActivityInput, ActivitySummary, Security } from '../shared/types';
 import type { UserRow } from './auth';
 import { checkVenuePhotos, imageUrl } from './images';
@@ -71,6 +72,20 @@ export function getActivityView(ctx: Ctx, id: number, viewerId?: number): Activi
   return row;
 }
 
+/**
+ * The clock of the place an activity is in, at its start, in minutes east of
+ * UTC. What is written down with an activity is the clock of whoever posted
+ * it, which is the clock of the place when they posted where they were. It is
+ * believed only where it can be the clock of the place (see canBeClockAt): a
+ * party in Seoul posted from a laptop in Zürich, a sample that keeps the
+ * visitor's own clock in every city, and a row from before clocks were kept
+ * all come out as null, and the app then says no more than it knows.
+ */
+export function clockOfPlace(row: Pick<ActivityRow, 'lat' | 'lng' | 'starts_at' | 'utc_offset_minutes'>): number | null {
+  const place = { lng: row.lng, country: countryOfPin(row.lat, row.lng) };
+  return canBeClockAt(row.utc_offset_minutes, place, Date.parse(row.starts_at)) ? row.utc_offset_minutes : null;
+}
+
 export function toSummary(ctx: Ctx, row: ActivityView, viewerId?: number): ActivitySummary {
   // The exact spot of a hide_exact activity is only for the host and people who are going.
   const exact = !row.hide_exact || row.host_id === viewerId || Boolean(row.viewer_ticket);
@@ -91,6 +106,7 @@ export function toSummary(ctx: Ctx, row: ActivityView, viewerId?: number): Activ
     priceCents: row.price_cents,
     currency: currencyOf(ctx, row),
     country: countryOfPin(row.lat, row.lng),
+    utcOffsetMinutes: clockOfPlace(row),
     security: row.security as Security,
     minAge: row.min_age,
     featured: Boolean(row.featured),

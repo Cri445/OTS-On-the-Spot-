@@ -409,7 +409,7 @@ function JoinPanel({ a, now, onChange, reload }: { a: ActivityDetail; now: numbe
       {a.priceCents > 0 && (
         <p className="fineprint">
           {Date.parse(a.refundableUntil) > now
-            ? `Free cancellation until ${formatDateTime(a.refundableUntil)}.`
+            ? `Free cancellation until ${formatDateTime(a.refundableUntil, a.utcOffsetMinutes)}.`
             : `It starts in under ${config.refundCutoffMinutes / 60} hours, so tickets can no longer be refunded.`}{' '}
           OTS keeps {config.commissionBps / 100}% of the price; the rest goes to the host.
         </p>

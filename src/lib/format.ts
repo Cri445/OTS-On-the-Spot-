@@ -1,27 +1,153 @@
+import { zoneOffsetMinutes } from '../../shared/clock';
 import type { ActivitySummary } from '../../shared/types';
 
-const timeFmt = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
-const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-const fullFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+/*
+ * Times of an activity are written on the clock of the place it is in.
+ * Someone in Zürich who looks at a walk in Seoul reads the hour it is in
+ * Seoul, and the day by Seoul's calendar, followed by LOCAL_TIME so that
+ * nobody takes it for their own. Where the two clocks agree at that moment,
+ * which is the usual case, a time is written as it always was and nothing is
+ * added. So is the time of an activity whose clock is not known (see
+ * utcOffsetMinutes in shared/types.ts).
+ *
+ * Countdowns and states ("Starts in 2 h", "Happening now") are about moments,
+ * not about clocks, and read the same wherever the reader is.
+ */
 
-const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+/** What follows a time that is on the clock of the place and not on the reader's own. */
+export const LOCAL_TIME = 'local time';
 
-export const formatTime = (iso: string) => timeFmt.format(new Date(iso));
-export const formatDateTime = (iso: string) => fullFmt.format(new Date(iso));
+/** Who is reading: where their clock is and how they write a date. Left out: the browser's own. The tests name both. */
+export interface Reader {
+  timeZone?: string;
+  locale?: string;
+}
 
-/** "Today", "Tomorrow", "Yesterday" or "Sat, Nov 14". */
-export function dayLabel(iso: string, now = new Date()): string {
-  const d = new Date(iso);
-  const diff = Math.round((startOfDay(d) - startOfDay(now)) / 86_400_000);
+/** A moment of an activity with the clock of its place: the offset an activity summary carries. */
+type Placed = { utcOffsetMinutes?: number | null };
+
+type Shape = 'time' | 'day' | 'full';
+const SHAPES: Record<Shape, Intl.DateTimeFormatOptions> = {
+  time: { hour: 'numeric', minute: '2-digit' },
+  day: { weekday: 'short', month: 'short', day: 'numeric' },
+  full: { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' },
+};
+const formats = new Map<string, Intl.DateTimeFormat>();
+
+function formatOf(shape: Shape, timeZone: string | undefined, locale: string | undefined): Intl.DateTimeFormat {
+  const key = `${shape} ${timeZone ?? ''} ${locale ?? ''}`;
+  let made = formats.get(key);
+  if (!made) formats.set(key, (made = new Intl.DateTimeFormat(locale, { ...SHAPES[shape], timeZone })));
+  return made;
+}
+
+const DAY_MS = 86_400_000;
+const MINUTE_MS = 60_000;
+
+/** How far the reader's clock is ahead of UTC at a moment, in minutes. */
+function readerOffset(at: number, reader: Reader | undefined): number {
+  return (reader?.timeZone ? zoneOffsetMinutes(reader.timeZone, at) : null) ?? -new Date(at).getTimezoneOffset();
+}
+
+/** The clock a moment is written on: the reader's own, or that of the place. */
+interface Clock {
+  /** True for the clock of the place. What is written on it is marked with LOCAL_TIME. */
+  there: boolean;
+  write(shape: Shape, at: number): string;
+  /** The day it is on this clock at a moment, as a count of days: for telling today from tomorrow. */
+  day(at: number): number;
+}
+
+/**
+ * The clock to write a moment on. `offset` is the clock of the place, in
+ * minutes east of UTC. It is used where it shows another hour than the
+ * reader's clock does at that moment; otherwise, and where it is not known,
+ * the reader's own clock is, exactly as before places had clocks.
+ */
+function clockFor(at: number, offset: number | null | undefined, reader?: Reader): Clock {
+  if (offset === null || offset === undefined || !Number.isFinite(at) || offset === readerOffset(at, reader)) {
+    return {
+      there: false,
+      write: (shape, t) => formatOf(shape, reader?.timeZone, reader?.locale).format(t),
+      day: (t) => Math.floor((t + readerOffset(t, reader) * MINUTE_MS) / DAY_MS),
+    };
+  }
+  // The hour there is the hour UTC shows that much later.
+  const ahead = offset * MINUTE_MS;
+  return {
+    there: true,
+    write: (shape, t) => formatOf(shape, 'UTC', reader?.locale).format(t + ahead),
+    day: (t) => Math.floor((t + ahead) / DAY_MS),
+  };
+}
+
+const marked = (text: string, clock: Clock): string => (clock.there ? `${text} ${LOCAL_TIME}` : text);
+
+function dayOn(clock: Clock, at: number, now: number): string {
+  const diff = clock.day(at) - clock.day(now);
   if (diff === 0) return 'Today';
   if (diff === 1) return 'Tomorrow';
   if (diff === -1) return 'Yesterday';
-  return dayFmt.format(d);
+  return clock.write('day', at);
 }
 
-/** "Today · 9:00 PM – 2:00 AM" */
-export function formatWhen(a: Pick<ActivitySummary, 'startsAt' | 'endsAt'>, now = new Date()): string {
-  return `${dayLabel(a.startsAt, now)} · ${formatTime(a.startsAt)} – ${formatTime(a.endsAt)}`;
+/** Whether a moment is written on the clock of the place: it shows another hour than the reader's own. */
+export const isLocalTime = (iso: string, offset: number | null | undefined, reader?: Reader): boolean => clockFor(Date.parse(iso), offset, reader).there;
+
+/**
+ * "9:00 PM": the hour alone, on the clock of the place where one is given and
+ * it differs from the reader's. It carries no mark of its own; whoever uses it
+ * says whose clock it is, or uses one of the functions below, which do.
+ */
+export function formatTime(iso: string, offset?: number | null, reader?: Reader): string {
+  const at = Date.parse(iso);
+  return clockFor(at, offset, reader).write('time', at);
+}
+
+/** "Sat, Nov 14, 9:00 PM", or "Sat, Nov 14, 9:00 PM local time" on the clock of the place. */
+export function formatDateTime(iso: string, offset?: number | null, reader?: Reader): string {
+  const at = Date.parse(iso);
+  const clock = clockFor(at, offset, reader);
+  return marked(clock.write('full', at), clock);
+}
+
+/** A date and time to the second, the way a spreadsheet takes it. On the clock of the place where it differs; isLocalTime says whether it does. */
+export function formatExact(iso: string, offset?: number | null, reader?: Reader): string {
+  const at = Date.parse(iso);
+  const there = clockFor(at, offset, reader).there;
+  return new Date(there ? at + offset! * MINUTE_MS : at).toLocaleString(reader?.locale, { timeZone: there ? 'UTC' : reader?.timeZone });
+}
+
+/** "Today", "Tomorrow", "Yesterday" or "Sat, Nov 14": by the calendar of the place where its clock is given and differs from the reader's. */
+export function dayLabel(iso: string, now = new Date(), offset?: number | null, reader?: Reader): string {
+  const at = Date.parse(iso);
+  return dayOn(clockFor(at, offset, reader), at, now.getTime());
+}
+
+/**
+ * The day something began, for a line without an hour ("Ended · Yesterday").
+ * By the calendar of the place, and marked only where the reader's own
+ * calendar would call that day something else.
+ */
+export function formatDay(a: Pick<ActivitySummary, 'startsAt'> & Placed, now = new Date(), reader?: Reader): string {
+  const at = Date.parse(a.startsAt);
+  const there = dayOn(clockFor(at, a.utcOffsetMinutes, reader), at, now.getTime());
+  return there === dayOn(clockFor(at, null, reader), at, now.getTime()) ? there : `${there} ${LOCAL_TIME}`;
+}
+
+/** "Today 9:00 PM", or "Tomorrow 7:00 PM local time" for a place that keeps another clock than the reader. */
+export function formatStart(a: Pick<ActivitySummary, 'startsAt'> & Placed, now = new Date(), reader?: Reader): string {
+  const at = Date.parse(a.startsAt);
+  const clock = clockFor(at, a.utcOffsetMinutes, reader);
+  return marked(`${dayOn(clock, at, now.getTime())} ${clock.write('time', at)}`, clock);
+}
+
+/** "Today · 9:00 PM – 2:00 AM", or "Tomorrow · 7:00 PM – 9:00 PM local time" */
+export function formatWhen(a: Pick<ActivitySummary, 'startsAt' | 'endsAt'> & Placed, now = new Date(), reader?: Reader): string {
+  const at = Date.parse(a.startsAt);
+  // The end is written on the clock the start is on.
+  const clock = clockFor(at, a.utcOffsetMinutes, reader);
+  return marked(`${dayOn(clock, at, now.getTime())} · ${clock.write('time', at)} – ${clock.write('time', Date.parse(a.endsAt))}`, clock);
 }
 
 export function formatDuration(ms: number): string {

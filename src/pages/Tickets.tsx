@@ -155,7 +155,7 @@ export function Tickets() {
                 <CategoryIcon a={t.activity} />
                 <div>
                   <Link to={`/a/${t.activity.id}`}>{t.activity.title}</Link>
-                  <span className="muted">{formatDateTime(t.activity.startsAt)}</span>
+                  <span className="muted">{formatDateTime(t.activity.startsAt, t.activity.utcOffsetMinutes)}</span>
                 </div>
                 <span className={cx('tag', t.status === 'cancelled' && 'tag--danger')}>{t.status === 'cancelled' ? (t.priceCents ? 'Refunded' : 'Cancelled') : t.checkedInAt ? 'Attended' : 'Ended'}</span>
               </li>

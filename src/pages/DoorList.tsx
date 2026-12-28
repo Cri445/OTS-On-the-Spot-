@@ -6,7 +6,7 @@ import type { ActivityDetail, Attendee } from '../../shared/types';
 import { api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
 import { Avatar, Empty, Form, LoadState, Spinner, Stat, VerifiedBadge, cx } from '../components/ui';
-import { formatTime, formatWhen, prettyCode } from '../lib/format';
+import { LOCAL_TIME, formatExact, formatTime, formatWhen, isLocalTime, prettyCode } from '../lib/format';
 import { sandboxed } from '../lib/app-url';
 import { useLoad } from '../lib/use-load';
 
@@ -52,6 +52,9 @@ export function DoorList() {
   const { activity: a, attendees } = data;
   const arrived = attendees.filter((x) => x.checkedInAt).length;
   const showLegal = a.security === 'verified';
+  // Every time on this page is on one clock: that of the place where it is not this browser's own, as the line under the title says.
+  const there = isLocalTime(a.startsAt, a.utcOffsetMinutes);
+  const clock = there ? a.utcOffsetMinutes : null;
   const needle = search.trim().toLowerCase();
   const shown = attendees.filter((x) => !needle || x.displayName.toLowerCase().includes(needle) || (x.legalName ?? '').toLowerCase().includes(needle) || x.code.toLowerCase().includes(needle.replace('-', '')));
 
@@ -98,7 +101,8 @@ export function DoorList() {
   }
 
   function exportCsv() {
-    const header = ['Name', ...(showLegal ? ['Legal name'] : []), 'ID verified', 'Ticket', 'Paid', 'Currency', 'Group', 'Checked in'];
+    // The column says so where the hour somebody arrived is not on the clock of this browser.
+    const header = ['Name', ...(showLegal ? ['Legal name'] : []), 'ID verified', 'Ticket', 'Paid', 'Currency', 'Group', there ? `Checked in (${LOCAL_TIME})` : 'Checked in'];
     const rows = attendees.map((x) => [
       x.displayName,
       ...(showLegal ? [x.legalName ?? ''] : []),
@@ -108,7 +112,7 @@ export function DoorList() {
       plainAmount(x.priceCents, x.currency),
       x.currency,
       x.groupCode ?? '',
-      x.checkedInAt ? new Date(x.checkedInAt).toLocaleString() : '',
+      x.checkedInAt ? formatExact(x.checkedInAt, clock) : '',
     ]);
     downloadCsv(`ots-door-list-${a.id}.csv`, [header, ...rows]);
   }
@@ -183,7 +187,7 @@ export function DoorList() {
                 </div>
                 <button className={cx('checkbtn', x.checkedInAt && 'is-on')} onClick={() => toggle(x)} aria-pressed={Boolean(x.checkedInAt)}>
                   <Check size={16} aria-hidden />
-                  {x.checkedInAt ? `In · ${formatTime(x.checkedInAt)}` : 'Check in'}
+                  {x.checkedInAt ? `In · ${formatTime(x.checkedInAt, clock)}` : 'Check in'}
                 </button>
               </li>
             ))}

@@ -4,12 +4,14 @@ import { Link, useParams } from 'react-router';
 import type { Attendee } from '../../shared/types';
 import { errorMessage, post } from '../api';
 import { Spinner, VerifiedBadge } from '../components/ui';
-import { formatTime, prettyCode } from '../lib/format';
+import { LOCAL_TIME, formatTime, isLocalTime, prettyCode } from '../lib/format';
 
 interface Result {
   attendee: Attendee;
   activityId: number;
   activityTitle: string;
+  /** The clock of the place, as an activity summary carries it. */
+  utcOffsetMinutes?: number | null;
   alreadyCheckedIn: boolean;
 }
 
@@ -64,7 +66,9 @@ export function Checkin() {
             {result.attendee.verified && <VerifiedBadge />}
             <p className="muted">
               {result.activityTitle} · ticket {prettyCode(result.attendee.code)}
-              {result.alreadyCheckedIn && result.attendee.checkedInAt && ` · arrived ${formatTime(result.attendee.checkedInAt)}`}
+              {result.alreadyCheckedIn &&
+                result.attendee.checkedInAt &&
+                ` · arrived ${formatTime(result.attendee.checkedInAt, result.utcOffsetMinutes)}${isLocalTime(result.attendee.checkedInAt, result.utcOffsetMinutes) ? ` ${LOCAL_TIME}` : ''}`}
             </p>
             <Link to={`/a/${result.activityId}/door`} className="btn btn--primary btn--block">
               Back to the door list
