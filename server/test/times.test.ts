@@ -134,6 +134,13 @@ test('clocks: what a host can know about the clock at a pin from their own', () 
   assert.equal(clockAtPlace(60, { lng: 126.98, country: null }, winter), 'other');
   assert.equal(clockAtPlace(60, { lng: 23.73, country: null }, winter), 'same', 'an hour off cannot be told by the sun');
   assert.equal(clockAtPlace(60, { lng: -40, country: null }, winter), 'same');
+  // The clock that was written down with an activity and is stood behind is not guessed at again when it is edited:
+  // from Chicago the clock of New York stays that of New York, and from Zürich it is known after all.
+  assert.equal(clockAtPlace(-360, newYork, winter, -300), -300);
+  assert.equal(clockAtPlace(60, newYork, winter, -300), -300);
+  assert.equal(clockAtPlace(-300, newYork, winter, -300), 'same');
+  assert.equal(clockAtPlace(60, seoul, winter, 540), 540);
+  assert.equal(clockAtPlace(-360, newYork, winter, null), 'same', 'nothing written down: as without');
 });
 
 test('times: an activity elsewhere is read on the clock of its place, marked as local time', () => {

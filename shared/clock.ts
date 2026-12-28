@@ -154,8 +154,15 @@ export function canBeClockAt(offset: number, place: { lng: number; country: stri
  *  - a number: the country keeps one clock, this one, and it is not theirs;
  *  - 'other': theirs cannot be the clock there, and which one is cannot be
  *    said: the country keeps several, or nothing is known but the sun.
+ *
+ * `known` is the clock already written down for this very place and moment
+ * and stood behind by the server: that of an activity somebody is editing
+ * without moving its pin or its start. It is not guessed at again. Without it
+ * a host who changed a title from a hotel room an hour to the west would put
+ * the clock of the hotel on an activity in New York.
  */
-export function clockAtPlace(own: number, place: { lng: number; country: string | null }, at: number): 'same' | 'other' | number {
+export function clockAtPlace(own: number, place: { lng: number; country: string | null }, at: number, known: number | null = null): 'same' | 'other' | number {
+  if (known !== null) return known === own ? 'same' : known;
   if (canBeClockAt(own, place, at)) return 'same';
   const clocks = clocksOfCountry(place.country, at);
   return clocks?.length === 1 && fitsTheSun(clocks[0], place.lng) ? clocks[0] : 'other';

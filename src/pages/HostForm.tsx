@@ -255,7 +255,9 @@ export function HostForm() {
   // server named for this very pin, and where it has not answered yet only the sun speaks.
   const clockCountry = placeQuery !== null ? (placeAnswered === placeQuery ? (pinMoney?.country ?? null) : null) : d.pos && original && samePlace(d.pos, original) ? original.country : null;
   const ownClock = startValid ? -start.getTimezoneOffset() : 0;
-  const pinClock = startValid && d.pos ? clockAtPlace(ownClock, { lng: d.pos.lng, country: clockCountry }, start.getTime()) : 'same';
+  // While the pin and the times are the ones that were saved, the clock that was saved with them is the one there.
+  const savedClock = original && timesKept && d.pos && samePlace(d.pos, original) ? (original.utcOffsetMinutes ?? null) : null;
+  const pinClock = startValid && d.pos ? clockAtPlace(ownClock, { lng: d.pos.lng, country: clockCountry }, start.getTime(), savedClock) : 'same';
   const startIso = startValid ? start.toISOString() : '';
   // The start as the list will write it: on the clock at the pin where that is known to be another one than the host's.
   const previewStart = !startValid ? '' : typeof pinClock === 'number' ? formatStart({ startsAt: startIso, utcOffsetMinutes: pinClock }) : `${formatStart({ startsAt: startIso })}${pinClock === 'other' ? ' your time' : ''}`;
