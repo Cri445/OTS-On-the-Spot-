@@ -1162,6 +1162,15 @@ textarea.input {
   color: var(--text);
 }
 
+/* The hint in an empty field. Left alone, every browser picks a grey of its own for it, and the one measured here
+   falls just under 4.5:1 in the search field of Explore, which lies in the glow of the bar above it. So it is the
+   muted ink that other quiet words on a white field have. */
+.input::placeholder,
+.search input::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
 .searchrow {
   display: flex;
   gap: 8px;
