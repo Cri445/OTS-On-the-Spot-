@@ -52,8 +52,9 @@ const FOUND = {
   'check zurich': [{ display_name: 'Lake promenade, Zürich, Switzerland', lat: '47.3662', lon: '8.5417', address: { country_code: 'ch' } }],
   'check tokyo': [{ display_name: 'Station square, Chiyoda, Tokyo, Japan', lat: '35.6812', lon: '139.7671', address: { country_code: 'jp' } }],
 };
-// Far from every demo city and from the pin above: the middle of Osaka.
-const OSAKA = { latitude: 34.6937, longitude: 135.5023 };
+// Far from every demo city, from the pin above and from every city the world's samples are put in (the nearest,
+// Ōsaka, is 230 km away): the middle of Kanazawa. A place with samples of the world would not offer to drop any.
+const KANAZAWA = { latitude: 36.5613, longitude: 136.6562 };
 /** A price as a number, however its currency is written: "CHF 12" is 12, "¥1,800" is 1800. */
 const amountOf = (price) => Number(price.replace(/[^\d.]/g, ''));
 // The longest title the form takes, without a single place to break it.
@@ -1493,7 +1494,7 @@ async function demoVisit(browser, size) {
     await closeFilters();
 
     // Somewhere in Japan it is an amount of yen, and so is everything that gets dropped there. The visitor is said
-    // to be in Osaka and asks the map to go there. A browser remembers for a minute where it last was, and the page
+    // to be in Kanazawa and asks the map to go there. A browser remembers for a minute where it last was, and the page
     // settles for that: it is loaded anew before and after, so that no other check gets this one's place or it theirs.
     const afresh = async () => {
       await page.reload();
@@ -1502,7 +1503,7 @@ async function demoVisit(browser, size) {
     };
     await afresh();
     await showMap();
-    await context.setGeolocation(OSAKA);
+    await context.setGeolocation(KANAZAWA);
     try {
       await page.getByRole('button', { name: 'Go to my location' }).click();
       await v.mapAtRest();
@@ -1516,8 +1517,8 @@ async function demoVisit(browser, size) {
       amountOfEach = await pricesInList();
       const onPins = await pricesOnPins();
       const inYen = (text) => text === 'Free' || (/^¥[\d,]+$/.test(text) && amountOf(text) % 50 === 0);
-      check(amountOfEach.every(inYen) && onPins.every(inYen), `around Osaka every price should be a round amount of yen, the list has ${amountOfEach.join(', ')} and the map ${onPins.join(', ')}`);
-      check(onPins.some((text) => amountOf(text) >= 450), `the samples around Osaka should cost hundreds of yen, the map has ${onPins.join(', ')}`);
+      check(amountOfEach.every(inYen) && onPins.every(inYen), `around Kanazawa every price should be a round amount of yen, the list has ${amountOfEach.join(', ')} and the map ${onPins.join(', ')}`);
+      check(onPins.some((text) => amountOf(text) >= 450), `the samples around Kanazawa should cost hundreds of yen, the map has ${onPins.join(', ')}`);
 
       await openFilters();
       await filters.getByRole('button', { name: /^Up to/ }).click();
@@ -1529,12 +1530,12 @@ async function demoVisit(browser, size) {
       await v.mapAtRest();
       const upToThat = await pricesInList();
       check(upToThat.every((text) => text === 'Free' || amountOf(text) <= 1500), `"Up to ¥1,500" let through ${upToThat.join(', ')}`);
-      check(upToThat.length === upTo(1500).length, `of the prices around Osaka (${amountOfEach.join(', ')}) the filter should keep every one up to ¥1,500, it kept ${upToThat.join(', ')}`);
+      check(upToThat.length === upTo(1500).length, `of the prices around Kanazawa (${amountOfEach.join(', ')}) the filter should keep every one up to ¥1,500, it kept ${upToThat.join(', ')}`);
       const pinsUpToThat = await pricesOnPins();
       check(pinsUpToThat.length < onPins.length && pinsUpToThat.every((text) => text === 'Free' || amountOf(text) <= 1500), `with "Up to ¥1,500" the map should lose its dearer pins, it has ${pinsUpToThat.join(', ')} of ${onPins.join(', ')}`);
     } finally {
       await context.setGeolocation(NOWHERE);
-      // Loaded anew, the map has no filter and no memory of Osaka.
+      // Loaded anew, the map has no filter and no memory of Kanazawa.
       await afresh();
     }
   });

@@ -118,6 +118,8 @@ export interface ActivitySummary {
   priceCents: number;
   /** ISO 4217 code of the money this activity is priced, paid and paid out in: that of the country its pin is in. */
   currency: string;
+  /** The country the pin lies in by the server's own outlines, as its ISO 3166 two-letter code. Null out at sea. */
+  country: string | null;
   security: Security;
   /** Guests must be at least this old on the day, checked against their verified ID. */
   minAge: number | null;

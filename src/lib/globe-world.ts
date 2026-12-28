@@ -3,6 +3,7 @@ import type { Feature, MultiLineString, MultiPolygon, Polygon } from 'geojson';
 import { feature, mesh } from 'topojson-client';
 import type { GeometryCollection, Topology } from 'topojson-specification';
 import atlas from 'world-atlas/countries-110m.json';
+import { countryName } from '../../shared/money';
 import { distanceKm, type LatLng } from './format';
 
 /*
@@ -155,7 +156,12 @@ export function countryAt(place: LatLng): string | null {
 /** Within this many kilometres of the middle of a city the app knows by name, a place is called by the name of that city. */
 const CITY_KM = 45;
 
-/** What a place is called on the globe and in the list beside it: the city it is in, where the app knows one there, or else its country. */
-export function placeName(place: LatLng, cities: ReadonlyArray<LatLng & { name: string }>): string | null {
-  return cities.find((city) => distanceKm(city, place) <= CITY_KM)?.name ?? countryAt(place);
+/**
+ * What a place is called on the globe and in the list beside it: the city it is in, where the app knows one
+ * there, or else its country. The country is read off this map of the world, by the name written on the globe.
+ * An island too small for a map of this scale is on none of its outlines; an activity there says which country
+ * the server found it in, and is called by that.
+ */
+export function placeName(place: LatLng & { country?: string | null }, cities: ReadonlyArray<LatLng & { name: string }>): string | null {
+  return cities.find((city) => distanceKm(city, place) <= CITY_KM)?.name ?? countryAt(place) ?? (place.country ? countryName(place.country, 'en') : null);
 }

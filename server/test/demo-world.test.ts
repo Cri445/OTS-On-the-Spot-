@@ -488,6 +488,7 @@ scenario('world: planted next to the four cities, which stay as they were', asyn
     // Priced in the money of its country, and the pin says the same country on its own.
     const local = currencyOfCountry(city.country)!;
     assert.equal(a.currency, local, `"${a.title}" is priced in ${a.currency}`);
+    assert.equal(a.country, city.country, `"${a.title}" says which country it is in`);
     assert.equal(currencyAt(a.lat, a.lng).currency, local, `the pin of "${a.title}" lies in ${city.country}`);
     assert.ok(a.priceCents === 0 || PRICES_USD.some((usd) => fromUsd(usd, local) === a.priceCents), `"${a.title}" costs ${a.priceCents} ${local}`);
     cities.set(city.name, [...(cities.get(city.name) ?? []), a]);

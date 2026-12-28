@@ -3,7 +3,7 @@ import { CATEGORY_IDS, TAG_IDS, VIBE_IDS, type CategoryId, type TagId, type Vibe
 import type { ActivityInput, ActivitySummary, Security } from '../shared/types';
 import type { UserRow } from './auth';
 import { checkVenuePhotos, imageUrl } from './images';
-import { ceilingByCurrency, currencyOf, currencySql, listingFeeCents, moneyAt, priceLimits, say } from './money';
+import { ceilingByCurrency, countryOfPin, currencyOf, currencySql, listingFeeCents, moneyAt, priceLimits, say } from './money';
 import { HttpError, iso, nowIso, type Ctx } from './util';
 
 export interface ActivityRow {
@@ -90,6 +90,7 @@ export function toSummary(ctx: Ctx, row: ActivityView, viewerId?: number): Activ
     spotsLeft: Math.max(0, row.capacity - row.taken),
     priceCents: row.price_cents,
     currency: currencyOf(ctx, row),
+    country: countryOfPin(row.lat, row.lng),
     security: row.security as Security,
     minAge: row.min_age,
     featured: Boolean(row.featured),

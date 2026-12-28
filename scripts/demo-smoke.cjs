@@ -1082,7 +1082,7 @@ async function offlineMapVisit(browser) {
 
   await step('offline map: "Take me there" brings the pins back', page, async () => {
     // The globe is turned to the far south of the Pacific, where nothing is on, and zoomed in there until the flat
-    // map takes over: no pin is in view then, and the list offers the way back.
+    // map takes over and then until no pin is left in view: the list offers the way to the nearest place then.
     await page.locator('.explore__map .globe').focus();
     const south = (view) => view.lat < -52 && view.lat > -66;
     const west = (view) => view.lng < -105 && view.lng > -150;
@@ -1099,16 +1099,24 @@ async function offlineMapVisit(browser) {
     }
     const flat = await flatAtRest(page);
     check(Math.abs(flat.lat - view.lat) < 2 && Math.abs(flat.lng - view.lng) < 2, `the flat map took over at ${flat.lat.toFixed(1)}, ${flat.lng.toFixed(1)}, the globe was looking at ${view.lat}, ${view.lng}`);
+    // From where the flat map takes over, half an ocean is in view and with it the nearest coasts. Closer in there is only water.
     const takeMeThere = page.getByRole('button', { name: 'Take me there' });
-    await takeMeThere.waitFor();
+    const zoomIn = page.locator('.explore__map .leaflet-control-zoom-in');
+    for (let presses = 0; !(await takeMeThere.isVisible()); presses++) {
+      check(presses < 6, 'zooming in on the far south of the Pacific never emptied the map');
+      await staysResponsive(page, 'zooming the flat map in', () => zoomIn.click(), 500);
+      await flatAtRest(page);
+      await sleep(700);
+    }
     check((await pins(page).count()) === 0, 'there are pins in the far south of the Pacific');
+    const line = (await page.locator('.explore__list .empty p').first().textContent()).trim();
+    check(/^\d+ activities elsewhere, the nearest [\d,]+ km from here\.$/.test(line), `the list should say how far the nearest activities are, it says "${line}"`);
     await staysResponsive(page, 'pressing "Take me there"', () => takeMeThere.click(), 2500);
     await page.locator('.acard').first().waitFor();
-    // The activities are in cities an ocean apart: the way back to all of them is the globe, turned to face them.
-    const back = await globeAtRest(page);
-    const facing = back.marks.filter((mark) => mark.shows).reduce((sum, mark) => sum + mark.ids.length, 0);
-    const all = back.marks.reduce((sum, mark) => sum + mark.ids.length, 0);
-    check(facing > 0 && facing >= all / 2, `"Take me there" turned the globe so that ${facing} of the ${all} activities are on the side that faces`);
+    // "There" is the nearest place with something on, seen from close up, with its pins on the map again.
+    const there = await flatAtRest(page);
+    const back = await pins(page).count();
+    check(there.zoom >= 10 && back >= 1, `"Take me there" should end close to the nearest activities, it ended on zoom ${there.zoom} with ${back} pins`);
     const busy = await longestBusy();
     check(busy <= BUSY_MS, `the page was busy for ${busy} ms in one go on the way back to the activities`);
   });
@@ -1980,8 +1988,8 @@ const CONTINENTS = { AF: 'Africa', AS: 'Asia', EU: 'Europe', NA: 'North America'
  */
 function worldCities() {
   const source = fs.readFileSync(path.join(__dirname, '..', 'server', 'demo-world-cities.ts'), 'utf8');
-  const rows = [...source.matchAll(/\{ name: '((?:[^'\\]|\\.)+)', country: '[A-Z]{2}', continent: '([A-Z]{2})', lat: -?[\d.]+, lng: -?[\d.]+ \}/g)];
-  return rows.map(([, name, continent]) => ({ name: name.replace(/\\(.)/g, '$1'), continent })).sort((a, b) => b.name.length - a.name.length);
+  const rows = [...source.matchAll(/\{ name: '((?:[^'\\]|\\.)+)', country: '([A-Z]{2})', continent: '([A-Z]{2})', lat: -?[\d.]+, lng: -?[\d.]+ \}/g)];
+  return rows.map(([, name, country, continent]) => ({ name: name.replace(/\\(.)/g, '$1'), country, continent })).sort((a, b) => b.name.length - a.name.length);
 }
 
 /** The city of the world an activity says it is in, going by its title: "Chess in a park in Lagos, all levels". */
@@ -2006,26 +2014,32 @@ async function worldVisit(browser) {
   const heading = page.locator('.listhead h1');
   const jump = page.locator('.citypick select');
 
-  /** Zoom the map out as far as it goes and read every pin: the ones of the world with their city, and the others. */
+  /**
+   * Show the whole world and read everything that is on in it. Seen from that far the map is a globe: its marks
+   * say which activities they stand for and the list says how many there are. What each is called, and what it
+   * costs in which money, is asked of the app.
+   */
   const pinsOfTheWorld = async () => {
-    const zoomOut = page.locator('.leaflet-control-zoom-out');
-    for (let clicks = 0; !(await zoomOut.evaluate((button) => button.classList.contains('leaflet-disabled'))); clicks++) {
-      check(clicks <= 25, 'the zoom-out button never ran out');
-      await zoomOut.click();
-      await sleep(350);
-    }
-    // The whole world is in view now. Wait until the list has counted it, and the count stays.
-    let titles = [];
+    await jump.selectOption(WHOLE_WORLD);
+    // Wait until the globe has marked the world and the list has counted it, and the count stays.
+    let marked = [];
+    let globe = null;
     for (let same = 0, tries = 0; same < 3; tries++) {
-      check(tries < 40, `the map never settled when zoomed all the way out: ${titles.length} pins, "${await heading.textContent()}"`);
+      check(tries < 40, `the globe never settled on the whole world: ${marked.length} activities marked, "${await heading.textContent()}"`);
       await sleep(500);
-      const now = await pins(page).evaluateAll((anchors) => anchors.map((anchor) => anchor.title));
-      const listed = Number(/^(\d+) activit/.exec(await heading.textContent())?.[1]);
-      same = now.length === titles.length && listed === now.length ? same + 1 : 0;
-      titles = now;
+      globe = await globeNow(page);
+      const now = globe ? globe.marks.flatMap((mark) => mark.ids) : [];
+      const listed = Number(/^(\d+) activit(?:y|ies) around the world$/.exec(await heading.textContent())?.[1]);
+      same = globe && now.length > 0 && now.length === marked.length && listed === now.length ? same + 1 : 0;
+      marked = now;
     }
-    const world = titles.map((title) => ({ title, city: cityInTitle(title, cities) })).filter((pin) => pin.city);
-    return { world, others: titles.filter((title) => !cityInTitle(title, cities)) };
+    check(new Set(marked).size === marked.length, 'an activity is marked twice on the globe');
+    const { activities } = await page.evaluate(() => window.otsDemo.ask('/activities'));
+    const known = new Map(activities.map((a) => [a.id, a]));
+    check(activities.length === marked.length && marked.every((id) => known.has(id)), `the globe marks ${marked.length} activities and the app has ${activities.length}`);
+    const all = marked.map((id) => known.get(id));
+    const world = all.map((a) => ({ title: a.title, currency: a.currency, priceCents: a.priceCents, city: cityInTitle(a.title, cities) })).filter((pin) => pin.city);
+    return { world, others: all.map((a) => a.title).filter((title) => !cityInTitle(title, cities)), marks: globe.marks };
   };
 
   /** What a world has to be, wherever it came from. */
@@ -2055,9 +2069,20 @@ async function worldVisit(browser) {
     check((await pins(page).count()) === SAMPLES_PER_DEMO_CITY, `the map should open on its own city with ${SAMPLES_PER_DEMO_CITY} activities, it shows ${await pins(page).count()}`);
     first = await pinsOfTheWorld();
     checkWorld(first, 'a new demo');
-    // Dots where prices would lie on each other, and something of every kind to see.
-    const dots = await page.locator('.leaflet-marker-icon.is-mini').count();
-    check(dots > first.world.length / 2, `from this far out most pins should stand as dots, ${dots} of ${first.world.length + first.others.length} do`);
+    // Seen from this far, neighbours stand together under one mark with their number on it.
+    const together = first.marks.filter((mark) => mark.ids.length > 1);
+    check(together.length >= 4 && first.marks.length < first.world.length + first.others.length, `from this far out neighbours should share a mark, ${together.length} of the ${first.marks.length} marks stand for more than one activity`);
+    check(together.every((mark) => mark.number === String(mark.ids.length)), 'a mark for several activities should carry their number');
+    // Every one is priced in the money of its country: many currencies, none of them a stranger to its city, and round amounts.
+    const paid = first.world.filter((pin) => pin.priceCents > 0);
+    const currencies = new Set(paid.map((pin) => pin.currency));
+    check(currencies.size >= 25, `the world should be priced in the money of each country, it has ${currencies.size} currencies: ${[...currencies].join(' ')}`);
+    const inYen = first.world.filter((pin) => pin.city.country === 'JP');
+    const inDollars = first.world.filter((pin) => pin.city.country === 'US');
+    check(inYen.every((pin) => pin.currency === 'JPY') && inDollars.every((pin) => pin.currency === 'USD'), 'an activity in Japan should be in yen and one in the United States in dollars');
+    // The list of the world writes them so: among its first cards are prices that are not in dollars.
+    const written = (await page.locator('.explore__list .acard .price').allTextContents()).map((price) => price.trim()).filter((price) => price && price !== 'Free');
+    check(written.some((price) => !/^\$\d/.test(price)), `the list of the world should show prices in local money, its first cards say ${written.join(', ') || 'nothing'}`);
   });
 
   await step('world: each demo city still shows its own activities and nothing else', page, async () => {

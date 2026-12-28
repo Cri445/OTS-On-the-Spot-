@@ -1,4 +1,4 @@
-import { placeAt, type PlaceMoney } from '../shared/currencies';
+import { countryAt, placeAt, type PlaceMoney } from '../shared/currencies';
 import { CURRENCIES, comparableAmount, formatMoney, localAmount } from '../shared/money';
 import type { PlaceDTO } from '../shared/types';
 import type { Ctx } from './util';
@@ -28,6 +28,26 @@ export const currencySql = (table: string): string => `COALESCE(${table}.currenc
  */
 export function moneyAt(ctx: Ctx, lat: number, lng: number, said?: string | null): PlaceMoney {
   return placeAt(lat, lng, said, ctx.config.currency);
+}
+
+/** Answers already given by `countryOfPin`. Pins are looked up far more often than they move. */
+const countriesFound = new Map<string, string | null>();
+
+/**
+ * The country a pin lies in, by the server's own outlines, for saying where
+ * an activity is ("Japan"). Null out at sea. Pins within about a kilometre of
+ * one another share an answer, so a list of several hundred activities is
+ * looked up once and not with every request.
+ */
+export function countryOfPin(lat: number, lng: number): string | null {
+  const key = `${lat.toFixed(2)},${lng.toFixed(2)}`;
+  let found = countriesFound.get(key);
+  if (found === undefined) {
+    if (countriesFound.size >= 20_000) countriesFound.clear();
+    found = countryAt(lat, lng);
+    countriesFound.set(key, found);
+  }
+  return found;
 }
 
 /** What it costs to put an activity on the map, in the activity's currency. */
