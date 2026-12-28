@@ -35,7 +35,7 @@ const { FACES_FROM, GLOBE_STEP, WHOLE_EARTH_SHARE, WHOLE_WORLD, flatAtRest, flat
  * OTS's own table of what is asked in each money where a dollar is asked elsewhere, as the app has it (shared/money.ts):
  * for telling which side of a price limit an activity priced in other money falls on.
  */
-const { comparableAmount } = (() => {
+const { highestWithin } = (() => {
   const source = require('esbuild').transformSync(fs.readFileSync(path.join(__dirname, '..', 'shared', 'money.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code;
   const module = { exports: {} };
   new Function('module', 'exports', source)(module, module.exports);
@@ -1785,7 +1785,7 @@ async function demoVisit(browser, size) {
 
       // The globe looks at no one place. Whatever the flat map showed last, the limit is in the app's own money there.
       const world = (await page.evaluate(() => window.otsDemo.ask('/activities'))).activities;
-      const within = (usdCents) => world.filter((a) => a.priceCents <= Math.floor(comparableAmount(usdCents, 'USD', a.currency) + 1e-6));
+      const within = (usdCents) => world.filter((a) => a.priceCents <= highestWithin(usdCents, 'USD', a.currency));
       const idsOf = (activities) => activities.map((a) => a.id).sort((a, b) => a - b);
       const monies = (activities) => new Set(activities.filter((a) => a.priceCents > 0).map((a) => a.currency)).size;
       await picker.selectOption(WHOLE_WORLD);

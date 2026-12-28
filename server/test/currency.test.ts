@@ -477,6 +477,9 @@ scenario('filter: "up to" an amount compares every activity in its own currency 
   assert.deepEqual(await upTo('maxPrice=3000&currency=JPY'), twenty);
   assert.deepEqual(await upTo('maxPrice=6000&currency=KWD'), twenty);
   assert.deepEqual(await upTo('maxPrice=2000'), twenty, 'without a currency, the one the server is set to');
+  // Twenty million rials are twenty dollars too. One hundredth of a rial less is less than twenty of anything.
+  assert.deepEqual(await upTo('maxPrice=2000000000&currency=IRR'), twenty);
+  assert.deepEqual(await upTo('maxPrice=1999999999&currency=IRR'), ['TK free']);
   assert.deepEqual(await upTo('maxPrice=3099&currency=JPY'), ['KW 6', 'NY 20', 'TK 3000', 'TK free', 'ZH 20', 'ZH 20.50']);
   assert.deepEqual(await upTo('maxPrice=3100&currency=JPY'), ['KW 6', 'NY 20', 'TK 3000', 'TK 3100', 'TK free', 'ZH 20', 'ZH 20.50']);
   assert.deepEqual(await upTo('maxPrice=100&currency=USD'), ['TK free']);

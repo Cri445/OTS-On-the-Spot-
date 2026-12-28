@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { COUNTRY_SHAPES, SHAPES_ALPHABET } from '../../shared/country-shapes';
 import { countryAt, currencyAt, isNearCountry, placeAt } from '../../shared/currencies';
 import {
-  COUNTRIES, CURRENCIES, comparableAmount, countryName, currencyDecimals, currencyName, currencyOfCountry, formatMoney, formatMoneyExact, fromUsd, localAmount, parseAmount, plainAmount,
+  COUNTRIES, CURRENCIES, comparableAmount, countryName, currencyDecimals, currencyName, currencyOfCountry, formatMoney, formatMoneyExact, fromUsd, highestWithin, localAmount, parseAmount, plainAmount,
 } from '../../shared/money';
 
 // ------------------------------------------------- which country a point is in
@@ -226,6 +226,32 @@ test('currency: an amount in one currency is priced in another through the table
   assert.equal(comparableAmount(2000, 'USD', 'JPY'), 3000);
   assert.equal(comparableAmount(3000, 'JPY', 'CHF'), 2000);
   assert.equal(comparableAmount(600, 'KWD', 'USD'), 200);
+});
+
+test('currency: the highest price within a limit is worked out exactly, in the largest numbers and the smallest', () => {
+  // Twenty dollars are 3,000 yen, twenty francs, six dinars and twenty million rials by the table.
+  assert.deepEqual([highestWithin(2000, 'USD', 'JPY'), highestWithin(3000, 'JPY', 'CHF'), highestWithin(6000, 'KWD', 'USD'), highestWithin(2000, 'USD', 'IRR')], [3000, 2000, 2000, 2_000_000_000]);
+  assert.deepEqual([highestWithin(2000, 'USD', 'USD'), highestWithin(3099, 'JPY', 'USD'), highestWithin(3100, 'JPY', 'USD')], [2000, 2066, 2066]);
+  // One hundredth of a rial short of twenty dollars is not twenty dollars, francs or pounds, nor 3,000 yen.
+  assert.deepEqual(['USD', 'CHF', 'GBP', 'JPY'].map((to) => highestWithin(2_000_000_000, 'IRR', to)), [2000, 2000, 2000, 3000]);
+  assert.deepEqual(['USD', 'CHF', 'GBP', 'JPY'].map((to) => highestWithin(1_999_999_999, 'IRR', to)), [1999, 1999, 1999, 2999]);
+  assert.deepEqual([highestWithin(149, 'JPY', 'USD'), highestWithin(150, 'JPY', 'USD'), highestWithin(1, 'KWD', 'IRR')], [99, 100, 333_333]);
+  // Against exact arithmetic on the table, for every pair of a handful of currencies and limits on and beside round ones.
+  const table: Record<string, [number, number]> = { USD: [10, 100], CHF: [10, 100], JPY: [1500, 1], KWD: [3, 1000], IRR: [10_000_000, 100], XOF: [6000, 1], BHD: [4, 1000], INR: [900, 100], AUD: [15, 100], ILS: [35, 100] };
+  for (const [from, [fromTenths, fromMinor]] of Object.entries(table)) {
+    for (const [to, [toTenths, toMinor]] of Object.entries(table)) {
+      for (const usd of [1, 13, 20, 99, 500]) {
+        const round = fromUsd(usd * 100, from);
+        for (const limit of [round - 1, round, round + 1]) {
+          const highest = BigInt(highestWithin(limit, from, to));
+          const within = (price: bigint) => price * BigInt(fromTenths * fromMinor) <= BigInt(limit) * BigInt(toTenths * toMinor);
+          assert.ok(within(highest) && !within(highest + 1n), `${limit} ${from} in ${to}: ${highest}`);
+        }
+      }
+    }
+  }
+  // What is no limit lets nothing through, and no number is too large to be one.
+  assert.deepEqual([highestWithin(-5, 'USD', 'JPY'), highestWithin(Number.NaN, 'USD', 'JPY'), highestWithin(20.9, 'USD', 'USD'), highestWithin(1e308, 'USD', 'IRR'), highestWithin(Infinity, 'USD', 'JPY')], [-1, -1, 20, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]);
 });
 
 test('currency: amounts are written with the decimals their currency has', () => {

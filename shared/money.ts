@@ -134,6 +134,22 @@ export function comparableAmount(amount: number, from: string, to: string): numb
   return (amount * dollarIn(to) * minorPerMajor(to)) / (dollarIn(from) * minorPerMajor(from));
 }
 
+/**
+ * The highest amount of `to` that is worth no more than `amount` of `from` by OTS's table, both in their smallest
+ * units. For the "Up to ..." filter: a price in `to` is within the limit when it is not above this. Worked out in
+ * whole numbers, so that a limit one hundredth of a rial short of twenty dollars does not let twenty dollars
+ * through. An amount that is no whole number of smallest units counts as the whole number below it, and nothing
+ * is within a limit below zero.
+ */
+export function highestWithin(amount: number, from: string, to: string): number {
+  if (!(amount >= 0)) return -1;
+  if (!Number.isFinite(amount)) return Number.MAX_SAFE_INTEGER;
+  // The table has tenths at the finest (0.3 dinars to the dollar): in thousandths every entry is a whole number.
+  const worth = (currency: string) => BigInt(Math.round(dollarIn(currency) * 1000)) * BigInt(minorPerMajor(currency));
+  const highest = from === to ? BigInt(Math.floor(amount)) : (BigInt(Math.floor(amount)) * worth(to)) / worth(from);
+  return highest > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(highest);
+}
+
 // ---- Writing amounts --------------------------------------------------------
 
 /** The sign a currency is written with in a language, with what the eye does not tell apart taken out: "F CFA" and "FCFA" are both "fcfa". */
