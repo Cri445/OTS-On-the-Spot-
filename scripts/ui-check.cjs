@@ -1494,6 +1494,49 @@ async function globeSteps(browser, page, v, size) {
       await onItsWay();
       after = await globeAtRest(page);
       check(inSight(after).length > 0, `let go of, the globe did not turn to "${title}": it looks at ${after.lat.toFixed(1)}, ${after.lng.toFixed(1)}`);
+
+      // On a phone the search field and the filters lie over the top of the map. What is found under them is not
+      // in sight either: closer in, with the only activity that is found there, the globe turns it out from under them.
+      if (v.phone) {
+        await search.fill('');
+        await countSays(listed.length);
+        await page.waitForTimeout(600);
+        await ball.focus();
+        for (let steps = 0; steps < 3; steps++) await page.keyboard.press('=');
+        await page.waitForTimeout(300);
+        view = await globeAtRest(page);
+        const bar = await page.locator('.explore__filters').boundingBox();
+        check(view.y - view.radius < bar.y, `three steps in, the Earth does not reach all the way under the filters: its top is at ${Math.round(view.y - view.radius)}, their upper edge at ${Math.round(bar.y)}`);
+        // Something that only one search finds, brought under the filters with the arrow keys: sideways first, then up the disc.
+        let hidden = null;
+        for (const candidate of listed.filter((activity) => counts.get(activity.title) === 1 && activity.lat > -45 && activity.lat < 55).slice(0, 8)) {
+          if ((await listedByServer(`?q=${encodeURIComponent(candidate.title)}`)).length === 1) hidden = candidate;
+          if (hidden) break;
+        }
+        check(hidden, 'no activity of this world is the only one a search for its title finds');
+        const under = (seen) => {
+          const at = seenAt(seen, hidden);
+          const [x, y] = [seen.x + at.x, seen.y + at.y];
+          return at.facing >= 0.34 && x > bar.x + 30 && x < bar.x + bar.width - 30 && y > bar.y + 12 && y < bar.y + bar.height - 12;
+        };
+        for (let presses = 0; presses < 60 && !under(view); presses++) {
+          const sideways = wrapLng(hidden.lng - view.lng);
+          const at = seenAt(view, hidden);
+          // The right and left arrows turn the globe until the place is near its middle line; the up arrow brings what is too high down the disc, the down arrow the rest up.
+          const tooHigh = view.y + at.y < bar.y + 12 || (at.facing < 0.34 && at.y < 0);
+          const key = Math.abs(sideways) > 14 / Math.max(0.3, Math.cos((view.lat * Math.PI) / 180)) ? (sideways > 0 ? 'ArrowRight' : 'ArrowLeft') : tooHigh ? 'ArrowUp' : 'ArrowDown';
+          await page.keyboard.press(key);
+          await page.waitForTimeout(80);
+          view = await globeAtRest(page);
+        }
+        check(under(view), `the arrow keys did not bring "${hidden.title}" under the filters: it is at ${Math.round(view.x + seenAt(view, hidden).x)}, ${Math.round(view.y + seenAt(view, hidden).y)}, and they end at ${Math.round(bar.y + bar.height)}`);
+        await search.fill(hidden.title);
+        await countSays(1);
+        await onItsWay();
+        after = await globeAtRest(page);
+        const mark = showing(after).find((one) => one.ids.includes(hidden.id));
+        check(mark && seenAt(after, mark).facing >= 0.3 && mark.y > bar.y + bar.height + 8, `"${hidden.title}" was found under the filters and the globe left it there: its mark is at ${mark ? `${Math.round(mark.x)}, ${Math.round(mark.y)}` : 'no place that shows'}, the filters end at ${Math.round(bar.y + bar.height)}`);
+      }
     } finally {
       await page.mouse.up();
       await showMap();

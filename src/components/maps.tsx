@@ -538,6 +538,7 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
             listId={listId}
             news={worldNews}
             newsSeen={globe.news}
+            covered={() => handlers.current.covered?.() ?? []}
             onLeave={(leave) => lowerGlobe.current(leave)}
             onRest={(view) => globeUp.current && handlers.current.onGlobe?.(view)}
           />

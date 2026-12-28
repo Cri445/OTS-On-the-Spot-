@@ -91,6 +91,8 @@ interface GlobeProps {
    */
   news?: number;
   newsSeen?: number;
+  /** The parts of the map that are out of sight under something else, in pixels from its top left corner: what was found there is not in sight. */
+  covered?: () => { left: number; top: number; right: number; bottom: number }[];
   onLeave: (leave: GlobeLeave) => void;
   /** The globe has come to rest at a view. */
   onRest: (view: GlobeView) => void;
@@ -197,6 +199,8 @@ interface Flight {
 }
 
 interface Told {
+  /** The parts of the globe's box that are out of sight under something else, in pixels from its top left corner. */
+  covered: () => { left: number; top: number; right: number; bottom: number }[];
   onBand: (band: number) => void;
   onLeave: (leave: GlobeLeave) => void;
   onRest: (view: GlobeView) => void;
@@ -603,11 +607,16 @@ class Engine {
     if (!this.gone) this.fly({ lat: centre.lat, lng: centre.lng, zoom: this.whole }, 600);
   }
 
-  /** Whether a place would be seen well with the globe at a view: facing the visitor, clear of the edge of the disc and inside the globe's box. */
-  private inSight(at: GlobeView, place: LatLng): boolean {
+  /**
+   * Whether a place would be seen well with the globe at a view: facing the visitor, clear of the edge of the disc,
+   * inside the globe's box and not under anything that lies over it, as the search field does on a phone.
+   */
+  private inSight(at: GlobeView, place: LatLng, covered: ReturnType<Told['covered']>): boolean {
     const seen = onGlobe(at, place);
     const radius = radiusAt(at.zoom);
-    return seen.facing >= WELL_SEEN && Math.abs(seen.x * radius) < this.width / 2 - 20 && Math.abs(seen.y * radius) < this.height / 2 - 20;
+    const [x, y] = [this.width / 2 + seen.x * radius, this.height / 2 + seen.y * radius];
+    if (seen.facing < WELL_SEEN || x < 20 || x > this.width - 20 || y < 20 || y > this.height - 20) return false;
+    return !covered.some((part) => x > part.left - 8 && x < part.right + 8 && y > part.top - 8 && y < part.bottom + 8);
   }
 
   /**
@@ -624,7 +633,8 @@ class Engine {
       return;
     }
     const at: GlobeView = this.flight ? { ...(this.flight.about ? this.view : this.flight.to), zoom: this.flight.to.zoom } : this.view;
-    if (places.some((place) => this.inSight(at, place))) return;
+    const covered = this.told.covered();
+    if (places.some((place) => this.inSight(at, place, covered))) return;
     const to = facingMost(at, places);
     if (!to) return;
     const far = angleBetween(at, to) * (180 / Math.PI);
@@ -815,7 +825,7 @@ class Engine {
 }
 
 /** The globe of the Explore screen. */
-export default function Globe({ activities, hoverId, opening, leaving, listId, news, newsSeen, onLeave, onRest, ref }: GlobeProps) {
+export default function Globe({ activities, hoverId, opening, leaving, listId, news, newsSeen, covered, onLeave, onRest, ref }: GlobeProps) {
   const { config, money } = useApp();
   const root = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -823,8 +833,8 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, n
   const note = useRef<HTMLDivElement>(null);
   const dots = useRef<(HTMLButtonElement | null)[]>([]);
   const engine = useRef<Engine | null>(null);
-  const told = useRef({ onLeave, onRest });
-  told.current = { onLeave, onRest };
+  const told = useRef({ onLeave, onRest, covered });
+  told.current = { onLeave, onRest, covered };
   const [band, setBand] = useState<number | null>(null);
   const [furthest, setFurthest] = useState(false);
   /** The mark the pointer or the keyboard is on, by its key. */
@@ -838,6 +848,7 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, n
 
   useEffect(() => {
     const made = new Engine(root.current!, canvas.current!, sky.current!, note.current!, {
+      covered: () => told.current.covered?.() ?? [],
       onBand: (next) => {
         const on = document.activeElement;
         keptFocus.current = on instanceof HTMLElement && on.classList.contains('globe__mark') ? Number(on.dataset.first) : null;
