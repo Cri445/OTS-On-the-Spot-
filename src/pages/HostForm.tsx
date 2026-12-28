@@ -1,18 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, EyeOff, LocateFixed, Lock, MapPin, Minus, Plus, Search, ShieldCheck, Star, Users } from 'lucide-react';
+import { ArrowLeft, EyeOff, History, LocateFixed, Lock, MapPin, Minus, Plus, Search, ShieldCheck, Star, Users } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { CATEGORIES, TAGS, VIBES, categoryOf, type CategoryId, type TagId, type VibeId } from '../../shared/catalog';
 import { commissionCents } from '../../shared/money';
 import type { ActivityDetail, Photo, Security } from '../../shared/types';
-import { api, errorMessage, post } from '../api';
+import { ApiError, api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
 import { PinMap } from '../components/maps';
 import { PaymentSheet } from '../components/PaymentSheet';
 import { MAX_PHOTOS, PhotoPicker } from '../components/Photos';
 import { CategoryGlyph, VibeGlyph } from '../components/glyphs';
-import { LoadState, Spinner, VibeChip, cx } from '../components/ui';
+import { Form, LoadState, Spinner, VibeChip, cx } from '../components/ui';
 import { dayLabel, formatTime, plural, type LatLng } from '../lib/format';
 import { sandboxed } from '../lib/app-url';
+import { dropDraft, readDraft, writeDraft } from '../lib/drafts';
 import { reverseGeocode, searchAddress, type Place } from '../lib/geocode';
 
 interface Draft {
@@ -65,6 +66,44 @@ function draftFrom(a: ActivityDetail): Draft {
   };
 }
 
+/**
+ * What is kept of a form that was not sent (see src/lib/drafts.ts): its fields,
+ * and what the form remembers about them on the side.
+ */
+interface KeptDraft {
+  /**
+   * The photos are in it only where their addresses outlive the page. The static demo shows a picture from an
+   * address that dies with the page (see demo/pictures.ts); there they are left out and have to be added again.
+   */
+  fields: Omit<Draft, 'photos'> & { photos?: Photo[] };
+  customAge: boolean;
+  addressIsAuto: boolean;
+  /** Whether photos the host had added or changed could not be kept. */
+  photosLeftOut: boolean;
+  /** A payment for it was sent off and no answer was seen. It may be on the map already, although the form is still here. */
+  maybeSent?: boolean;
+  /** While editing: the activity as it was when the changes were typed. */
+  basedOn?: string;
+}
+
+const photoIds = (photos: Photo[]) => photos.map((p) => p.id).join();
+
+/** What an edit starts from. Changes typed earlier fit the activity only as long as this is the same. */
+const basisOf = (a: ActivityDetail) => JSON.stringify([{ ...draftFrom(a), photos: photoIds(a.photos) }, a.capacity - a.spotsLeft > 0]);
+
+function keptOf(d: Draft, customAge: boolean, addressIsAuto: boolean, original: ActivityDetail | null, maybeSent: boolean): KeptDraft {
+  const { photos, ...rest } = d;
+  const carried = photos.every((p) => !p.url.startsWith('blob:'));
+  const touched = original ? photoIds(photos) !== photoIds(original.photos) : photos.length > 0;
+  return { fields: carried ? d : rest, customAge, addressIsAuto, photosLeftOut: !carried && touched, maybeSent, basedOn: original ? basisOf(original) : undefined };
+}
+
+/** A form as one piece of text, to tell whether anything in it differs from what it started as. */
+const asText = (d: Draft, customAge: boolean) => JSON.stringify([{ ...d, photos: photoIds(d.photos) }, customAge]);
+
+/** A form with the draft that was kept of it laid over it. A field the draft does not have stays as the form has it. */
+const withKept = (base: Draft, kept: KeptDraft): Draft => ({ ...base, ...kept.fields, photos: kept.fields.photos ?? base.photos });
+
 /** "12", "12.5" or "12,50" → cents. Empty means free. Returns null when it isn't a number. */
 function parsePrice(text: string): number | null {
   const t = text.trim().replace(',', '.');
@@ -77,20 +116,34 @@ function parsePrice(text: string): number | null {
 export function HostForm() {
   const params = useParams();
   const editId = params.id ? Number(params.id) : null;
-  const { config, money, toast } = useApp();
+  const { config, money, toast, user } = useApp();
   const navigate = useNavigate();
-  const [d, setDraft] = useState<Draft>(blankDraft);
+  // This screen is only shown to somebody who is logged in (see App.tsx).
+  const me = user!.id;
+  const draftKey = `host:${editId ?? 'new'}`;
+  // What was typed here earlier in this tab and never sent. A new activity opens with it; an edit gets it once the activity is loaded.
+  const [kept, setKept] = useState(() => (editId === null ? readDraft<KeptDraft>(me, draftKey) : null));
+  // The empty form a new activity starts from. Kept, so that what is typed can be told from it.
+  const [blank, setBlank] = useState(blankDraft);
+  const [d, setDraft] = useState<Draft>(() => (kept ? withKept(blank, kept) : blank));
   const [original, setOriginal] = useState<ActivityDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [paying, setPaying] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [customAge, setCustomAge] = useState(false);
+  const [customAge, setCustomAge] = useState(kept?.customAge ?? false);
+  // Whether there is anything to keep: something was changed by hand, or a draft was brought back.
+  const [touched, setTouched] = useState(kept !== null);
+  const sent = useRef(false);
+  // Set when a payment goes off, cleared when the server answers that it did not go through. In between nobody knows.
+  const maybeSent = useRef(kept?.maybeSent ?? false);
+  const titleField = useRef<HTMLInputElement>(null);
   // What is typed in the spots field, kept as text so the field can be emptied before a new number goes in.
   const [spots, setSpots] = useState(() => String(d.capacity));
   const set = (patch: Partial<Draft>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
     setError(null);
+    setTouched(true);
   };
   const setCapacity = (capacity: number) => {
     set({ capacity });
@@ -104,15 +157,22 @@ export function HostForm() {
     api<{ activity: ActivityDetail }>(`/activities/${editId}`)
       .then(({ activity }) => {
         if (!activity.viewer.isHost) return setLoadError('Only the host can edit this activity.');
+        // Changes typed earlier are laid over the activity, unless it is no longer what they were made to.
+        const found = readDraft<KeptDraft>(me, draftKey);
+        const fits = found?.basedOn === basisOf(activity) ? found : null;
+        if (found && !fits) dropDraft(me, draftKey);
+        const opened = fits ? withKept(draftFrom(activity), fits) : draftFrom(activity);
         setOriginal(activity);
-        setDraft(draftFrom(activity));
-        setSpots(String(activity.capacity));
-        setCustomAge(activity.minAge !== null && !AGE_PRESETS.includes(activity.minAge));
+        setDraft(opened);
+        setSpots(String(opened.capacity));
+        setCustomAge(fits ? fits.customAge : activity.minAge !== null && !AGE_PRESETS.includes(activity.minAge));
         // An address that was saved is the host's own wording: moving the pin must not replace it.
-        addressIsAuto.current = !(activity.address ?? '').trim();
+        addressIsAuto.current = fits ? fits.addressIsAuto : !(activity.address ?? '').trim();
+        setKept(fits);
+        setTouched(fits !== null);
       })
       .catch((err) => setLoadError(errorMessage(err)));
-  }, [editId]);
+  }, [editId, me, draftKey]);
 
   // Once guests have joined they've agreed to this time, place and price, so those can no longer change.
   const locked = original !== null && original.capacity - original.spotsLeft > 0;
@@ -130,7 +190,7 @@ export function HostForm() {
   const [query, setQuery] = useState('');
   const [places, setPlaces] = useState<Place[] | null>(null);
   const [searching, setSearching] = useState(false);
-  const addressIsAuto = useRef(true);
+  const addressIsAuto = useRef(kept?.addressIsAuto ?? true);
   // Counts the times a place was chosen, so a slow answer about an earlier pin can be told apart.
   const picks = useRef(0);
 
@@ -173,6 +233,42 @@ export function HostForm() {
     );
   }
 
+  // ---- What was typed is kept until it is sent ----
+  // Only a form that differs from what it started as is worth keeping. Walking through the fields with the keyboard
+  // touches some of them without changing anything, and a form brought back from that would claim somebody typed it.
+  const untyped = loaded ?? blank;
+  const changed = touched && asText(d, customAge) !== asText(untyped, untyped.minAge !== null && !AGE_PRESETS.includes(untyped.minAge));
+  useEffect(() => {
+    if (!touched || sent.current) return;
+    if (changed) writeDraft(me, draftKey, keptOf(d, customAge, addressIsAuto.current, original, maybeSent.current));
+    else dropDraft(me, draftKey);
+  }, [touched, changed, d, customAge, original, me, draftKey]);
+
+  /** The form was sent: there is nothing left to keep, whatever is still on its way to the form. */
+  function letGoOfDraft() {
+    sent.current = true;
+    dropDraft(me, draftKey);
+  }
+
+  /** Throw away what was typed: an empty form, or the activity as it is saved. */
+  function startOver() {
+    const base = original ? draftFrom(original) : blankDraft();
+    dropDraft(me, draftKey);
+    maybeSent.current = false;
+    // An address still being looked up for the old pin has no business in the form that replaces it.
+    picks.current++;
+    if (!original) setBlank(base);
+    setDraft(base);
+    setSpots(String(base.capacity));
+    setCustomAge(base.minAge !== null && !AGE_PRESETS.includes(base.minAge));
+    addressIsAuto.current = !base.address.trim();
+    setKept(null);
+    setTouched(false);
+    setError(null);
+    // The button that was pressed goes away with the note. Without this the keyboard would be left on nothing at all.
+    titleField.current?.focus();
+  }
+
   // ---- Submit ----
   function validate(): string | null {
     if (d.title.trim().length < 3) return 'Give your activity a title.';
@@ -212,8 +308,7 @@ export function HostForm() {
     };
   }
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
+  async function submit() {
     const problem = validate();
     setError(problem);
     if (problem) return;
@@ -221,6 +316,7 @@ export function HostForm() {
     setSaving(true);
     try {
       await api(`/activities/${editId}`, { method: 'PATCH', body: body() });
+      letGoOfDraft();
       toast('Changes saved.');
       navigate(`/a/${editId}`);
     } catch (err) {
@@ -230,9 +326,24 @@ export function HostForm() {
   }
 
   async function publish(paymentMethod: string) {
-    const res = await post<{ id: number }>('/activities', { ...body(), featured: d.featured, paymentMethod });
-    toast("You're on the map!");
-    navigate(`/a/${res.id}`);
+    // From here until the answer is in, nobody can tell whether the activity is on the map. Should the page load anew
+    // meanwhile, or the answer get lost on the way, the form comes back, and its note must not say it was never sent.
+    const keep = () => writeDraft(me, draftKey, keptOf(d, customAge, addressIsAuto.current, original, maybeSent.current));
+    maybeSent.current = true;
+    keep();
+    try {
+      const res = await post<{ id: number }>('/activities', { ...body(), featured: d.featured, paymentMethod });
+      letGoOfDraft();
+      toast("You're on the map!");
+      navigate(`/a/${res.id}`);
+    } catch (err) {
+      // An answer from the server means it did not go through. No answer at all leaves the question open.
+      if (!(err instanceof ApiError && err.code === 'network')) {
+        maybeSent.current = false;
+        keep();
+      }
+      throw err;
+    }
   }
 
   if (editId !== null && !original) {
@@ -265,14 +376,37 @@ export function HostForm() {
           </div>
         </div>
       )}
+      {kept && (
+        <div className="callout" role="status">
+          <History size={18} aria-hidden />
+          <div>
+            <strong>{kept.maybeSent ? 'This may be on the map already' : editId ? 'Your changes from earlier are back' : 'Picking up where you left off'}</strong>
+            <p>
+              {kept.maybeSent ? (
+                <>
+                  A payment for it went off, and the answer never got here. Look at <Link to="/hosting">what you host</Link> before you pay again.
+                </>
+              ) : editId ? (
+                'These are the changes you typed earlier and did not save.'
+              ) : (
+                'This is what you typed earlier and did not send.'
+              )}
+              {kept.photosLeftOut && (editId ? ' What you changed about the photos could not be kept.' : ' The photos could not be kept: add them again.')}{' '}
+              <button type="button" className="link" onClick={startOver}>
+                {editId ? 'Discard my changes' : 'Start over'}
+              </button>
+            </p>
+          </div>
+        </div>
+      )}
 
-      <form className="hostform" onSubmit={submit} noValidate>
+      <Form className="hostform" onSubmit={submit} noValidate>
         <div className="hostform__main">
           <section className="card">
             <h2>What are you doing?</h2>
             <label className="field">
               <span>Title</span>
-              <input className="input" value={d.title} onChange={(e) => set({ title: e.target.value })} maxLength={80} placeholder="Rooftop party — need 15 more!" />
+              <input ref={titleField} className="input" value={d.title} onChange={(e) => set({ title: e.target.value })} maxLength={80} placeholder="Rooftop party — need 15 more!" />
             </label>
             <div className="field">
               <span id="cat-label">Category</span>
@@ -593,7 +727,7 @@ export function HostForm() {
             {editId === null && <p className="fineprint">You pay the listing fee once. Guests pay you the price you set, minus OTS's {config.commissionBps / 100}%.</p>}
           </div>
         </aside>
-      </form>
+      </Form>
 
       {paying && (
         <PaymentSheet

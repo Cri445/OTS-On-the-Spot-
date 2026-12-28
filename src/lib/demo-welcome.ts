@@ -1,49 +1,26 @@
 /*
  * The static demo logs a first-time visitor in as the Demo persona, so nothing
- * is locked on arrival. That it has done so is noted in the browser, so that
- * someone who then logs out on purpose stays logged out.
+ * is locked on arrival. That it has done so is remembered, so that someone
+ * who then logs out on purpose stays logged out.
  *
- * The note goes with the demo's saved database: whenever the demo starts on a
- * new database (see demo/backend.ts) it is dropped, and the visitor is greeted
- * again.
+ * The memory belongs to the demo's database. demo/backend.ts stores it as part
+ * of the save and hands it back when a page starts on that save, in whichever
+ * tab. A page that starts on a new database has greeted nobody yet.
  */
 
-// One site can hold several copies of the demo. Like everything else the demo
-// stores (see demo/storage-scope.ts), the note is kept per copy.
-const noteKey = (): string => `ots:demo-welcomed:${location.pathname.replace(/[^/]*$/, '')}`;
-
-/** For a visit that leaves the stored note alone: whether its one greeting is still to come. */
-let owedThisVisit: boolean | null = null;
+let welcomed = false;
 
 /** Whether to greet the visitor now. Asking counts: the next call says no. */
 export function takeDemoWelcome(): boolean {
-  if (owedThisVisit !== null) {
-    const owed = owedThisVisit;
-    owedThisVisit = false;
-    return owed;
-  }
-  try {
-    if (localStorage.getItem(noteKey())) return false;
-    localStorage.setItem(noteKey(), '1');
-  } catch {
-    /* no storage: greet them anyway, every time */
-  }
+  if (welcomed) return false;
+  welcomed = true;
   return true;
 }
 
-/**
- * Greet the visitor on this visit whatever the note says, and leave the note
- * as it is. For a demo that runs beside its saved database instead of on it.
- */
-export function welcomeThisVisitOnly(): void {
-  owedThisVisit = true;
-}
+/** Whether the visitor of this demo has been greeted, to go into the save. */
+export const demoWelcomed = (): boolean => welcomed;
 
-/** Greet the visitor (and log them in as Demo) again the next time the demo starts. */
-export function forgetDemoWelcome(): void {
-  try {
-    localStorage.removeItem(noteKey());
-  } catch {
-    /* no storage, nothing to forget */
-  }
+/** Carry on from a saved demo: whether its visitor had been greeted. */
+export function setDemoWelcomed(value: boolean): void {
+  welcomed = value;
 }

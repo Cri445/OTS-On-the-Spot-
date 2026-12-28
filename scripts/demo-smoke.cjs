@@ -29,6 +29,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { pinsOnMap } = require('./map-pins.cjs');
 
 const [baseUrl, memoryUrl, singleFileUrl] = process.argv.slice(2);
 if (!baseUrl) {
@@ -95,8 +96,11 @@ function watch(page, { tilesUnreachable = false } = {}) {
  * server cannot be reached at all, so the demo falls back to its offline map.
  * With `firstTileFails` it fails once, for the first tile asked for, and
  * answers the others a moment later: the failure is in before any tile is.
+ * `tileServer` is for a visit that changes its mind on the way: its `answers`
+ * says what becomes of a request, given its number: "tile" for a tile, "error"
+ * for a failure, "nothing" to leave it hanging as a line that has gone dead does.
  */
-async function openWindow(browser, { tilesUnreachable = false, firstTileFails = false } = {}) {
+async function openWindow(browser, { tilesUnreachable = false, firstTileFails = false, tileServer = null } = {}) {
   visitBroken = false;
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   context.setDefaultTimeout(15_000);
@@ -111,12 +115,14 @@ async function openWindow(browser, { tilesUnreachable = false, firstTileFails = 
   let tilesAsked = 0;
   await context.route(/\/\/tile\.openstreetmap\.org\//, async (route) => {
     const nth = ++tilesAsked;
-    if (tilesUnreachable || (firstTileFails && nth === 1)) return route.abort();
+    const answer = tileServer ? tileServer.answers(nth) : 'tile';
+    if (tilesUnreachable || (firstTileFails && nth === 1) || answer === 'error') return route.abort();
+    if (answer === 'nothing') return;
     if (firstTileFails) await sleep(300);
     return route.fulfill({ status: 200, contentType: 'image/svg+xml', body: BLANK_TILE });
   });
   await context.route(/\/\/nominatim\.openstreetmap\.org\//, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }));
-  const page = watch(await context.newPage(), { tilesUnreachable: tilesUnreachable || firstTileFails });
+  const page = watch(await context.newPage(), { tilesUnreachable: tilesUnreachable || firstTileFails || Boolean(tileServer) });
   return { context, page };
 }
 
@@ -158,6 +164,61 @@ async function logOut(page) {
 }
 
 const pictureLoaded = (image) => image.evaluate((img) => img.complete && img.naturalWidth > 0);
+
+/** Whether somebody is logged in, once the app has made up its mind: the top bar then shows a profile picture or "Log in". */
+async function loggedInHere(page) {
+  const me = page.locator('.topbar__me');
+  await me.or(page.locator('.topbar').getByRole('link', { name: 'Log in' })).first().waitFor({ timeout: 30_000 });
+  return (await me.count()) > 0;
+}
+
+/** Do something in one tab and wait for another to catch up, which it does by reloading itself once the change is saved. */
+const followedBy = async (follower, act) => (await Promise.all([act(), follower.waitForEvent('load')]))[0];
+
+/** Wait until none of these tabs has reloaded for a while. A tab that finds itself behind another one reloads by itself. */
+async function atRest(pages, quiet = 2000) {
+  let last = Date.now();
+  const mark = () => (last = Date.now());
+  for (const page of pages) page.on('load', mark);
+  while (Date.now() - last < quiet) await sleep(100);
+  for (const page of pages) page.off('load', mark);
+}
+
+/**
+ * Rewrite what the browser holds of the demo the way the version before this
+ * one stored it: who is logged in and whether the visitor has been greeted
+ * are not in the save, they sit beside it. Answers whether the save had a
+ * login in it to move.
+ */
+function storeLoginBesideSave(page) {
+  return page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        // The names demo/save.ts and demo/earlier-storage.ts use.
+        const scope = location.pathname.replace(/[^/]*$/, '');
+        const opening = indexedDB.open(`ots-demo:${scope}`);
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const tx = opening.result.transaction('saves', 'readwrite');
+          const store = tx.objectStore('saves');
+          const reading = store.get('latest');
+          reading.onsuccess = () => {
+            const { cookies, welcomed, ...rest } = reading.result ?? {};
+            if (reading.result) store.put(rest, 'latest');
+            if (cookies && Object.keys(cookies).length) localStorage.setItem(`ots:demo-cookies:${scope}`, JSON.stringify(cookies));
+            else localStorage.removeItem(`ots:demo-cookies:${scope}`);
+            if (welcomed) localStorage.setItem(`ots:demo-welcomed:${scope}`, '1');
+            else localStorage.removeItem(`ots:demo-welcomed:${scope}`);
+          };
+          tx.oncomplete = () => {
+            opening.result.close();
+            resolve(Boolean(reading.result && reading.result.cookies));
+          };
+          tx.onerror = () => reject(tx.error);
+        };
+      }),
+  );
+}
 
 /**
  * Rewrite the stored save the way something outside the demo's control would
@@ -216,14 +277,15 @@ async function staysResponsive(page, what, act, watchFor = 1500) {
  * Do something that changes the demo, and leave the page the moment the app
  * confirms it. Changes are saved a moment after they happen, so this one is
  * still waiting when the page closes and gets written down in a hurry.
+ * `sign` is what the app shows to confirm it: a note, unless something else is named.
  */
-async function leavingAtOnce(page, act) {
-  await page.evaluate(() => {
-    const isNote = (node) => node.nodeType === 1 && (node.matches('.toast') || node.querySelector('.toast'));
+async function leavingAtOnce(page, act, sign = '.toast') {
+  await page.evaluate((shown) => {
+    const isNote = (node) => node.nodeType === 1 && (node.matches(shown) || node.querySelector(shown));
     new MutationObserver((changes) => {
       if (changes.some((change) => [...change.addedNodes].some(isNote))) location.replace('about:blank');
     }).observe(document.body, { childList: true, subtree: true });
-  });
+  }, sign);
   await Promise.all([page.waitForURL('about:blank'), act()]);
 }
 
@@ -491,6 +553,185 @@ async function tileHiccupVisit(browser) {
   await context.close();
 }
 
+/** The credit line of the first map on the page, on one line. */
+const creditOf = async (page) => (await page.locator('.map-canvas .leaflet-control-attribution').first().innerText()).replace(/\s+/g, ' ').trim();
+
+/** Drag the first map on the page by so many pixels, the way a visitor would. */
+async function dragMap(page, dx, dy) {
+  const box = await page.locator('.map-canvas').first().boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy, { steps: 8 });
+  await page.mouse.up();
+}
+
+/**
+ * A tile server that goes away in the middle of a visit and comes back later,
+ * as on a train: the visitor has the real map, loses the network, moves the
+ * map, and must get the offline map in place of grey squares. When the tiles
+ * can be had again the real map returns. The same when the tile server does
+ * not refuse but simply stops answering. And a browser that still has a tile
+ * or two from an earlier visit is no reason to keep the offline map away.
+ *
+ * The other way round, a single tile that is never answered is no reason to
+ * give the real map up. With every connection gone, the data of the offline
+ * map included, the tiles already on screen stay until there is something to
+ * put in their place. And a try for the real tiles that fails is dropped
+ * without anything breaking in the page.
+ */
+async function tilesCutVisit(browser) {
+  console.log('With a tile server that goes away and comes back: the offline map stands in');
+  // A window of its own, opened first and then left alone while the rest of this visit plays out: one of its tiles is
+  // never answered. What it shows is looked at further down, once that tile has been silent for longer than the app waits.
+  const patient = await openWindow(browser, { tileServer: { answers: (nth) => (nth === 7 ? 'nothing' : 'tile') } });
+  const patientOpened = (async () => {
+    await patient.page.goto(baseUrl);
+    await waitForMap(patient.page);
+    return Date.now();
+  })();
+  // If it fails to open, the step that looks at it says so.
+  patientOpened.catch(() => {});
+
+  const tileServer = { gives: 'tile', answers: () => tileServer.gives };
+  const { context, page } = await openWindow(browser, { tileServer });
+  const map = page.locator('.map-canvas').first();
+  /** Waits for the offline map to be on show, drawn, with nothing of the real map left and its own credit line. */
+  const offlineMapStandsIn = async (timeout) => {
+    await map.locator('.leaflet-control-attribution', { hasText: 'Offline map' }).waitFor({ timeout });
+    let view = null;
+    for (const until = Date.now() + 15_000; Date.now() < until && !(view && view.drawn); await sleep(100)) view = await mapView(page);
+    check(view && view.drawn, `the offline map was never drawn: ${JSON.stringify(view)}`);
+    check((await map.locator('img.leaflet-tile').count()) === 0, 'tiles of the real map are still on the page, under or over the offline map');
+    const credit = await creditOf(page);
+    check(/^Offline map: street detail for .* \| \u00a9 OpenStreetMap contributors, Protomaps$/.test(credit), `the credit line should be the offline map's alone, it reads "${credit}"`);
+  };
+
+  await step('real map: it is on show while the tile server answers', page, async () => {
+    await page.goto(baseUrl);
+    await waitForMap(page);
+    await map.locator('img.leaflet-tile-loaded').nth(5).waitFor();
+    check((await map.locator('canvas.leaflet-tile').count()) === 0, 'the offline map is on show although the tile server answers');
+  });
+
+  await step('real map: when the tile server goes away and the map is moved, the offline map takes over', page, async () => {
+    tileServer.gives = 'error';
+    // Far enough for a column of new tiles, near enough to stay among the streets of the opening city.
+    await dragMap(page, -300, 0);
+    await offlineMapStandsIn(5000);
+    const share = await shareOfColours(page, STREET_COLOURS);
+    check(share >= STREET_SHARE / 2, `expected the streets of the offline map where the real map was, but only ${(share * 100).toFixed(1)}% of the view has their colour`);
+  });
+
+  await step('real map: it comes back when the tile server does and the map is moved again', page, async () => {
+    tileServer.gives = 'tile';
+    // The app waits a little before it tries the tile server again, and tries when the map is moved: keep nudging it.
+    let back = false;
+    for (let nudges = 0; nudges < 40 && !back; nudges++) {
+      await dragMap(page, nudges % 2 ? 30 : -30, 0);
+      await sleep(700);
+      back = (await map.locator('canvas.leaflet-tile').count()) === 0 && (await map.locator('img.leaflet-tile-loaded').count()) >= 6;
+    }
+    check(back, 'the real map did not come back within half a minute of the tile server answering again');
+    const credit = await creditOf(page);
+    check(/OpenStreetMap/.test(credit) && !/Offline map/.test(credit), `the credit line should be the tile server's again, it reads "${credit}"`);
+    check((await map.locator('img.leaflet-tile:not(.leaflet-tile-loaded)').count()) === 0, 'the real map came back with tiles missing');
+  });
+
+  await step('real map: a tile server that stops answering altogether is not waited for long', page, async () => {
+    // No tile and no failure either: a browser left to itself waits for minutes.
+    tileServer.gives = 'nothing';
+    // Down this time, to a row of tiles this visit has not asked for yet: the browser hands out the ones it has without asking again.
+    await dragMap(page, 0, -300);
+    await offlineMapStandsIn(25_000);
+  });
+
+  await context.close();
+
+  // The window from the top of this visit. It is judged on its own, whatever became of the steps above.
+  visitBroken = false;
+  await step('real map: one tile that is never answered does not bring the offline map', patient.page, async () => {
+    const since = await patientOpened;
+    const patientMap = patient.page.locator('.map-canvas').first();
+    // Longer than the app waits for a tile server that says nothing (SILENT_FOR_MS in src/lib/base-layer.ts).
+    await sleep(Math.max(0, since + 12_000 - Date.now()));
+    check((await patientMap.locator('canvas.leaflet-tile').count()) === 0, 'the offline map took over although every tile but one had arrived');
+    const credit = (await patientMap.locator('.leaflet-control-attribution').innerText()).replace(/\s+/g, ' ').trim();
+    check(/OpenStreetMap/.test(credit) && !/Offline map/.test(credit), `the credit line should be the tile server's, it reads "${credit}"`);
+    const arrived = await patientMap.locator('img.leaflet-tile-loaded').count();
+    const missing = await patientMap.locator('img.leaflet-tile:not(.leaflet-tile-loaded)').count();
+    check(arrived >= 6 && missing === 1, `this step needs the real map with exactly one tile that never arrives; ${arrived} arrived and ${missing} did not`);
+  });
+  await patient.context.close();
+
+  // Every connection goes at once, as in a tunnel: the tile server, and the app's own host with the data of the offline map.
+  const tunnel = { gives: 'tile', answers: () => tunnel.gives, dataCanBeHad: true };
+  const cutOff = await openWindow(browser, { tileServer: tunnel });
+  await cutOff.context.route(/\.bin(\?|$)/, (route) => (tunnel.dataCanBeHad ? route.continue() : route.abort()));
+  await step('real map: with every connection gone, the tiles on screen stay until the offline map has something to show', cutOff.page, async () => {
+    const cutOffMap = cutOff.page.locator('.map-canvas').first();
+    await cutOff.page.goto(baseUrl);
+    await waitForMap(cutOff.page);
+    await cutOffMap.locator('img.leaflet-tile-loaded').nth(5).waitFor();
+    tunnel.gives = 'error';
+    tunnel.dataCanBeHad = false;
+    await dragMap(cutOff.page, -300, 0);
+    await cutOffMap.locator('.leaflet-control-attribution', { hasText: 'Offline map' }).waitFor({ timeout: 5000 });
+    await sleep(1000);
+    check((await cutOffMap.locator('canvas.leaflet-tile-loaded').count()) === 0, 'the offline map drew tiles although its data could not be reached: this step needs it to have nothing');
+    const left = await cutOffMap.locator('img.leaflet-tile-loaded').count();
+    check(left >= 6, `${left} tiles of the real map are left on screen, and the offline map has nothing to put in their place`);
+    // The app's own host answers again; the tile server does not. The offline map draws itself, and the real tiles make way.
+    tunnel.dataCanBeHad = true;
+    let view = null;
+    for (const until = Date.now() + 15_000; Date.now() < until && !(view && view.drawn); await sleep(100)) view = await mapView(cutOff.page);
+    check(view && view.drawn, `the offline map was never drawn once its data could be had again: ${JSON.stringify(view)}`);
+    check((await cutOffMap.locator('img.leaflet-tile').count()) === 0, 'tiles of the real map are still on the page, under the offline map');
+  });
+  await cutOff.context.close();
+
+  // Only the very first tile is answered, as when the browser has kept one from an earlier visit and the network is gone.
+  const keptServer = { answers: (nth) => (nth === 1 ? 'tile' : 'error') };
+  const kept = await openWindow(browser, { tileServer: keptServer });
+  const keptMap = kept.page.locator('.map-canvas').first();
+  await step('real map: one tile the browser still has does not keep the offline map away', kept.page, async () => {
+    await kept.page.goto(baseUrl);
+    await waitForMap(kept.page);
+    await kept.page.locator('.map-canvas .leaflet-control-attribution', { hasText: 'Offline map' }).first().waitFor();
+    let view = null;
+    for (const until = Date.now() + 15_000; Date.now() < until && !(view && view.drawn); await sleep(100)) view = await mapView(kept.page);
+    check(view && view.drawn, `the offline map was never drawn: ${JSON.stringify(view)}`);
+  });
+
+  /** What a browser does when it finds the network again. The app then tries the real tiles at once. */
+  const networkIsBack = () => kept.page.evaluate(() => void window.dispatchEvent(new Event('online')));
+
+  await step('real map: a try that comes back with one tile missing is dropped, and nothing breaks in the page', kept.page, async () => {
+    const before = problems.length;
+    let asked = 0;
+    keptServer.answers = () => (++asked === 3 ? 'error' : 'tile');
+    await networkIsBack();
+    for (const until = Date.now() + 5000; Date.now() < until && asked < 4; await sleep(50));
+    check(asked >= 4, `the real tiles should have been tried when the network came back; ${asked} were asked for`);
+    await sleep(1000);
+    check((await keptMap.locator('canvas.leaflet-tile').count()) > 0 && /Offline map/.test(await creditOf(kept.page)), 'the offline map should still stand in after a try that came back with a tile missing');
+    const broke = problems.slice(before).filter((problem) => problem.startsWith('page error'));
+    check(broke.length === 0, `giving up the try threw into the page: ${broke.join('; ')}`);
+  });
+
+  await step('real map: it comes back by itself when the browser finds the network again', kept.page, async () => {
+    keptServer.answers = () => 'tile';
+    await networkIsBack();
+    let back = false;
+    for (const until = Date.now() + 5000; Date.now() < until && !back; await sleep(100)) {
+      back = (await keptMap.locator('canvas.leaflet-tile').count()) === 0 && (await keptMap.locator('img.leaflet-tile-loaded').count()) >= 6;
+    }
+    check(back, 'the real map did not come back although the tile server answers and the browser said the network was back');
+    const credit = await creditOf(kept.page);
+    check(/OpenStreetMap/.test(credit) && !/Offline map/.test(credit), `the credit line should be the tile server's again, it reads "${credit}"`);
+  });
+  await kept.context.close();
+}
+
 /** The demo cities as the server lists them: the offline map has to have the streets of each. */
 function demoCities() {
   const source = fs.readFileSync(path.join(__dirname, '..', 'server', 'config.ts'), 'utf8');
@@ -503,8 +744,19 @@ function demoCities() {
 const STREET_COLOURS = [0xffffff, 0xdce3ef, 0xc8d3e6];
 /** The least share of the middle of the view that streets take up in the centre of a city, at the zoom a jump ends on. Open sea or bare land has none. */
 const STREET_SHARE = 0.04;
+/** The colours the offline map fills plain ground with: land, water, green and built-up land (OFFLINE_MAP_COLOURS). Everything else is a line or a name. */
+const PLAIN_COLOURS = [0xeef2f9, 0xc4e1ff, 0xd6ecdf, 0xe6ebf5];
+/**
+ * The least share of the view around the centre of a city that is lines and names where every street is drawn, from as far
+ * out as a phone shows a whole city. With all streets it is well over half; with the main roads alone, between a quarter and a half.
+ */
+const ALL_STREETS_SHARE = 0.5;
+/** A phone held upright. */
+const PHONE = { width: 390, height: 844 };
 /** The colour of water on the offline map (OFFLINE_MAP_COLOURS.water). */
 const WATER_COLOUR = 0xc4e1ff;
+/** The colour of plain land on the offline map (OFFLINE_MAP_COLOURS.land). */
+const LAND_COLOUR = 0xeef2f9;
 /**
  * Places around each demo city whose kind nobody argues about, as [latitude, longitude], read off the real
  * map: open water, and dry land. A map that is shifted by a few streets, turned or mirrored shows land where
@@ -690,12 +942,12 @@ async function offlineMapVisit(browser) {
    * sample activities: from the zoom at which streets are read best (14), or one step further out where the
    * window is too small for that. So the view ends near the centre, not on it.
    */
-  const jumpTo = async (city) => {
+  const jumpTo = async (city, zooms = [13, 14]) => {
     await jump.selectOption(city.id);
     let view = null;
     let before = null;
     let rested = false;
-    const there = (v) => v && v.drawn && [13, 14].some((zoom) => Math.abs(v.zoom - zoom) < 0.01) && Math.abs(v.lat - city.lat) < 0.03 && Math.abs(v.lng - city.lng) < 0.05;
+    const there = (v) => v && v.drawn && zooms.some((zoom) => Math.abs(v.zoom - zoom) < 0.01) && Math.abs(v.lat - city.lat) < 0.03 && Math.abs(v.lng - city.lng) < 0.05;
     for (const until = Date.now() + 15_000; Date.now() < until && !rested; await sleep(150)) {
       view = await mapView(page);
       // At rest: complete, and where it was a moment ago.
@@ -729,6 +981,27 @@ async function offlineMapVisit(browser) {
       check(share >= STREET_SHARE / 2, `expected streets on the map the jump to ${city.name} ends on, but only ${(share * 100).toFixed(1)}% around its centre has their colour`);
     }
     await longestBusy();
+  });
+
+  await step('offline map: on a phone a jump shows every pin of the city, from one step further out and still with its streets', page, async () => {
+    // A phone is narrower than most of the cities are wide at zoom 13, so there the jump ends on 12. The offline map has to draw streets from there on.
+    await page.setViewportSize(PHONE);
+    try {
+      for (const city of cities) {
+        const view = await jumpTo(city, [12, 13, 14]);
+        // The pins come a moment after the map has landed: wait for those of this city.
+        let seen = await pinsOnMap(page);
+        for (const until = Date.now() + 10_000; Date.now() < until && (seen.pins.length < 20 || seen.hidden.length > 0); await sleep(150)) seen = await pinsOnMap(page);
+        check(seen.pins.length >= 20, `after the jump to ${city.name} the map of a phone has ${seen.pins.length} pins`);
+        check(seen.hidden.length === 0, `after the jump to ${city.name} on a phone (zoom ${view.zoom}): ${seen.hidden.join('; ')}`);
+        const lines = 1 - (await shareOfColours(page, PLAIN_COLOURS, [city.lat, city.lng]));
+        check(lines >= ALL_STREETS_SHARE, `expected every street of ${city.name} on the map a phone lands on (zoom ${view.zoom}), but only ${(lines * 100).toFixed(0)}% around its centre is lines and names`);
+        const busy = await longestBusy();
+        check(busy <= BUSY_MS, `the page was busy for ${busy} ms in one go while a phone jumped to ${city.name}`);
+      }
+    } finally {
+      await page.setViewportSize({ width: 1280, height: 900 });
+    }
   });
 
   await step('offline map: every demo city has its real streets at the centre', page, async () => {
@@ -835,6 +1108,144 @@ async function offlineMapVisit(browser) {
 }
 
 /**
+ * The data of the offline map has trouble on the way. The file with the
+ * streets of the opening city fails the first time it is asked for, and takes
+ * its time the second: the map has to show what it has in the meantime, ask
+ * again by itself, and draw the streets when they arrive, with nobody touching
+ * it. Then a file arrives cut in half, which used to freeze the page for good.
+ * And a file that is merely slow arrives at the worst moment: just after the
+ * tiles have stopped waiting for it.
+ */
+async function mapDataHiccupVisit(browser) {
+  console.log('With map data that fails on the way: the offline map recovers');
+  const [city] = demoCities();
+  /** A window without a tile server, in which the first answer for one data file is ours to decide. How often the file was asked for is counted. */
+  const openWith = async (file, firstAnswer) => {
+    const opened = await openWindow(browser, { tilesUnreachable: true });
+    const state = { asked: 0, held: null };
+    await opened.context.route(new RegExp(`/${file}-[^/]*\\.bin(\\?|$)`), async (route) => {
+      if (++state.asked === 1) return firstAnswer(route);
+      // The second answer is kept back until the visit lets it go, so that there is time to look at the map without the file.
+      await new Promise((release) => (state.held = release));
+      return route.continue();
+    });
+    return { ...opened, state };
+  };
+  const letGoWhenAsked = async (state, what) => {
+    for (const until = Date.now() + 15_000; Date.now() < until && !state.held; await sleep(100));
+    check(state.held, `${what} was asked for ${state.asked} time(s): it should have been asked for again without anybody touching the map`);
+    state.held();
+  };
+
+  {
+    const { context, page, state } = await openWith(city.id, (route) => route.abort());
+    await step('offline map: while the streets of a city fail to load, the map shows what it has', page, async () => {
+      await page.goto(baseUrl);
+      await waitForMap(page);
+      let view = null;
+      for (const until = Date.now() + 15_000; Date.now() < until && !(view && view.drawn); await sleep(100)) view = await mapView(page);
+      check(view && view.drawn, `the map was never drawn without the streets of ${city.name}: ${JSON.stringify(view)}`);
+      const streets = await shareOfColours(page, STREET_COLOURS, [city.lat, city.lng]);
+      check(streets < STREET_SHARE / 4, `expected no streets while their file has not arrived, but ${(streets * 100).toFixed(1)}% of the centre has their colour`);
+      // What it has is the map of the whole world, which up close is plain land and water.
+      const coarse = await shareOfColours(page, [LAND_COLOUR, WATER_COLOUR], [city.lat, city.lng]);
+      check(coarse > 0.9, `expected the coarse map of the world in the meantime, but only ${(coarse * 100).toFixed(0)}% of the centre is land or water`);
+    });
+    await step('offline map: the file is asked for again, and the streets are drawn when it arrives, with nobody touching the map', page, async () => {
+      await letGoWhenAsked(state, `the file of ${city.name}`);
+      let share = 0;
+      for (const until = Date.now() + 15_000; Date.now() < until && share < STREET_SHARE; await sleep(100)) share = await shareOfColours(page, STREET_COLOURS, [city.lat, city.lng]);
+      check(share >= STREET_SHARE, `expected the streets of ${city.name} once their file had arrived, but only ${(share * 100).toFixed(1)}% of the centre has their colour`);
+    });
+    await context.close();
+  }
+
+  {
+    const cutInHalf = async (route) => {
+      const whole = await (await route.fetch()).body();
+      return route.fulfill({ status: 200, contentType: 'application/octet-stream', body: whole.subarray(0, whole.length >> 1) });
+    };
+    const { context, page, state } = await openWith('world', cutInHalf);
+    await step('offline map: a data file that arrives cut in half does not freeze the page', page, async () => {
+      await page.goto(baseUrl);
+      await waitForMap(page);
+      await page.locator('.map-canvas .leaflet-control-attribution', { hasText: 'Offline map' }).first().waitFor();
+      for (const until = Date.now() + 15_000; Date.now() < until && !state.asked; await sleep(50));
+      check(state.asked, 'the map of the world was never asked for');
+      await staysResponsive(page, 'reading a map file that was cut in half', () => sleep(200), 3000);
+    });
+    await step('offline map: the file is asked for again, and the world is drawn from the whole one', page, async () => {
+      await letGoWhenAsked(state, 'the file of the world');
+      // From far enough out that only the map of the world has anything to show.
+      const zoomOut = page.locator('.leaflet-control-zoom-out');
+      for (let clicks = 0; clicks < 9; clicks++) {
+        await zoomOut.click();
+        await sleep(350);
+      }
+      let land = 0;
+      for (const until = Date.now() + 15_000; Date.now() < until && land < 0.1; await sleep(100)) land = await shareOfColours(page, [LAND_COLOUR]);
+      check(land >= 0.1, `expected the land around ${city.name} on the map of the world, but only ${(land * 100).toFixed(1)}% of the view has its colour`);
+    });
+    await context.close();
+  }
+
+  {
+    // The streets arrive a moment after the tiles have stopped waiting for them, while the first tile is still being
+    // worked on. Left to itself that moment is some tens of milliseconds wide. Here the turns in which the offline
+    // map draws are spaced out, so that the file always arrives between two turns of one tile: the map asks for its
+    // next turn by posting itself the number 0 (pumpSoon in src/lib/offline-map.ts), and that message is held back.
+    const { context, page } = await openWindow(browser, { tilesUnreachable: true });
+    await context.addInitScript(() => {
+      const post = MessagePort.prototype.postMessage;
+      MessagePort.prototype.postMessage = function (message, ...rest) {
+        if (message === 0) setTimeout(() => post.call(this, message, ...rest), 100);
+        else post.call(this, message, ...rest);
+      };
+    });
+    await context.route(new RegExp(`/${city.id}-[^/]*\\.bin(\\?|$)`), async (route) => {
+      // A little longer than tiles wait for a file (PATIENCE_MS in src/lib/offline-map.ts).
+      await sleep(2200);
+      return route.continue().catch(() => {});
+    });
+    await step('offline map: a file that arrives while a tile is being worked on still gets onto that tile', page, async () => {
+      await page.goto(baseUrl);
+      await waitForMap(page);
+      let middle = { tiles: 0, bare: -1 };
+      for (const until = Date.now() + 20_000; Date.now() < until && (middle.bare !== 0 || !middle.tiles); await sleep(200)) middle = await middleTilesWithoutStreets(page);
+      check(middle.tiles > 0 && middle.bare === 0, `${middle.bare} of the ${middle.tiles} tiles in the middle of ${city.name} were left without streets after their file had arrived`);
+    });
+    await context.close();
+  }
+}
+
+/**
+ * Of the tiles of the offline map that reach into the middle of the map (a square of 320 pixels), how many are
+ * drawn, and how many of those show no streets at all. In the middle of a demo city every tile has some.
+ */
+function middleTilesWithoutStreets(scope) {
+  return scope.evaluate((wanted) => {
+    const map = document.querySelector('.map-canvas');
+    const view = map.getBoundingClientRect();
+    const x = view.left + view.width / 2;
+    const y = view.top + view.height / 2;
+    const found = { tiles: 0, bare: 0 };
+    for (const tile of map.querySelectorAll('canvas.leaflet-tile-loaded')) {
+      const box = tile.getBoundingClientRect();
+      if (Math.abs(box.width - 256) > 1 || box.right < x - 160 || box.left > x + 160 || box.bottom < y - 160 || box.top > y + 160) continue;
+      const pixels = tile.getContext('2d').getImageData(0, 0, tile.width, tile.height).data;
+      let streets = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (wanted.includes((pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2])) streets++;
+      }
+      found.tiles++;
+      // Fewer than one pixel in two hundred: a stray white dot is not a street.
+      if (streets * 200 < pixels.length / 4) found.bare++;
+    }
+    return found;
+  }, STREET_COLOURS);
+}
+
+/**
  * Runs in a page before its own scripts: from then on IndexedDB takes `delay`
  * ms longer to open, as on a busy disk. `window.storageAnswered` says when it
  * finally has.
@@ -889,8 +1300,6 @@ async function twoTabsVisit(browser) {
   const { context, page: first } = await openWindow(browser);
   const second = watch(await context.newPage());
   const bio = (page) => page.locator('form textarea.input');
-  // Do something in one tab and wait for another to catch up, which it does by reloading itself once the change is saved.
-  const followedBy = async (follower, act) => (await Promise.all([act(), follower.waitForEvent('load')]))[0];
   let persona = '';
 
   await step('two tabs: friends added in one tab show up in the other', first, async () => {
@@ -985,6 +1394,19 @@ async function twoTabsVisit(browser) {
     await bioReads(untold, 'Written while one tab was not listening');
   });
 
+  await step('two tabs: nor does it change who is logged in by becoming someone on that copy', untold, async () => {
+    const kept = await followedBy(second, () => personaInGuide(first, 'last'));
+    // The tab that was not told still shows the visitor as who they were, and the visitor picks somebody else there.
+    await untold.getByRole('button', { name: 'Demo guide' }).click();
+    await followedBy(untold, () => untold.getByRole('dialog', { name: 'Demo guide' }).locator('.persona[aria-pressed=false]').first().click());
+    for (const page of [untold, first]) {
+      if (page === first) await first.reload();
+      check(await loggedInHere(page), `the visitor was ${kept} in the demo that was kept, and is logged out now`);
+      const name = await personaInGuide(page);
+      check(name === kept, `the visitor was ${kept} in the demo that was kept, and is ${name} now`);
+    }
+  });
+
   await step('two tabs: nor does it save that copy in a hurry as its page closes', untold, async () => {
     await bio(first).fill('Written while one tab was still not listening');
     await followedBy(second, () => save(first).click());
@@ -995,6 +1417,156 @@ async function twoTabsVisit(browser) {
     await bioReads(first, 'Written while one tab was still not listening');
   });
 
+  await step('two tabs: what is being typed into a form is still there after the reload another tab brings on', first, async () => {
+    await go(first, '/host');
+    const title = first.getByLabel('Title', { exact: true });
+    const price = first.locator('.moneyinput input');
+    await title.fill('Typed while another tab was busy');
+    await price.fill('9');
+    await go(second, '/profile');
+    await bio(second).fill('Saved while a form was being filled in next door');
+    await followedBy(first, () => save(second).click());
+    await first.getByText('Picking up where you left off').waitFor({ timeout: 30_000 });
+    check((await title.inputValue()) === 'Typed while another tab was busy', `the title typed before the reload is gone, the field holds "${await title.inputValue()}"`);
+    check((await price.inputValue()) === '9', `the price typed before the reload is gone, the field holds "${await price.inputValue()}"`);
+    // The same on the profile, where the other tab has just saved something else.
+    await go(first, '/profile');
+    await bio(first).fill('Typed and not saved yet');
+    await bio(second).fill('Saved next door once more');
+    await followedBy(first, () => save(second).click());
+    await bioReads(first, 'Typed and not saved yet');
+  });
+
+  await context.close();
+}
+
+/**
+ * Who is logged in belongs to the saved demo, so every tab has to agree on it,
+ * and logging out has to stick in all of them. Each window here is a browser
+ * that has never seen the demo: its first tab is the one that begins the demo,
+ * which is the tab that used to log the visitor in again.
+ */
+async function loginAcrossTabsVisit(browser) {
+  console.log('Logging in and out across tabs');
+  const profile = `${baseUrl}#/profile`;
+
+  let { context, page: first } = await openWindow(browser);
+  await step('login across tabs: logging out sticks after another tab made this one reload', first, async () => {
+    await first.goto(baseUrl);
+    await waitForMap(first);
+    check(await loggedInHere(first), 'a first-time visitor should arrive logged in');
+    await first.waitForTimeout(1200);
+    const second = watch(await context.newPage());
+    await second.goto(profile);
+    await second.locator('form textarea.input').fill('Written in a second tab');
+    await followedBy(first, () => second.getByRole('button', { name: 'Save', exact: true }).click());
+    check(await loggedInHere(first), 'the first tab should still be logged in after following the second');
+    await second.close();
+    await logOut(first);
+    await first.waitForTimeout(1200);
+    await first.reload();
+    check(!(await loggedInHere(first)), 'the visitor logged out, and a reload logged them in again');
+  });
+
+  await step('login across tabs: a login made a moment before leaving is there on the next visit', first, async () => {
+    await first.getByRole('button', { name: 'Demo guide' }).click();
+    const persona = first.getByRole('dialog', { name: 'Demo guide' }).locator('.persona').last();
+    const wanted = (await persona.locator('strong').innerText()).split('\n')[0];
+    await leavingAtOnce(first, () => persona.click());
+    await first.goto(baseUrl);
+    await waitForMap(first);
+    check(await loggedInHere(first), `the visitor became ${wanted} and left; back again, nobody is logged in`);
+    const name = await personaInGuide(first);
+    check(name === wanted, `the visitor became ${wanted} and left; back again, they are ${name}`);
+  });
+
+  await step('login across tabs: a save from before the login was kept in it brings the visitor back as who they were', first, async () => {
+    const wanted = await personaInGuide(first);
+    await first.waitForTimeout(1200);
+    check(await storeLoginBesideSave(first), 'expected a saved demo with a login in it by now');
+    await first.reload();
+    check(await loggedInHere(first), `the visitor was ${wanted} in the earlier version, and is logged out in this one`);
+    const name = await personaInGuide(first);
+    check(name === wanted, `the visitor was ${wanted} in the earlier version, and is ${name} in this one`);
+    // Someone who had logged out there is not greeted a second time here.
+    await logOut(first);
+    await first.waitForTimeout(1200);
+    await storeLoginBesideSave(first);
+    await first.reload();
+    check(!(await loggedInHere(first)), 'the visitor had logged out in the earlier version, and is logged in again in this one');
+  });
+  await context.close();
+
+  ({ context, page: first } = await openWindow(browser));
+  let second = watch(await context.newPage());
+  await step('login across tabs: logging out in one tab logs the other one out, and no reload logs anyone in again', first, async () => {
+    await first.goto(baseUrl);
+    await waitForMap(first);
+    check(await loggedInHere(first), 'a first-time visitor should arrive logged in');
+    await first.waitForTimeout(1200);
+    await second.goto(baseUrl);
+    await waitForMap(second);
+    check(await loggedInHere(second), 'a second tab should come up logged in like the first');
+    await followedBy(first, () => logOut(second));
+    check(!(await loggedInHere(first)), 'the visitor logged out in one tab, and the other one reloaded logged in');
+    await second.waitForTimeout(1200);
+    for (const page of [first, second]) {
+      await page.reload();
+      check(!(await loggedInHere(page)), 'the visitor logged out, and a reload logged them in again');
+    }
+  });
+
+  await step('login across tabs: starting the demo over in one tab moves the other to the new demo, and greets the visitor once', first, async () => {
+    // Nobody is logged in and the greeting of this demo is spent, so a tab that comes up logged in is showing a new demo.
+    await second.getByRole('button', { name: 'Demo guide' }).click();
+    const startOver = second.getByRole('dialog', { name: 'Demo guide' }).getByRole('button', { name: /Start the demo over/ });
+    await followedBy(first, () => Promise.all([second.waitForEvent('load'), startOver.click()]));
+    for (const page of [second, first]) check(await loggedInHere(page), 'a demo that was started over should greet its visitor, in every tab');
+    await atRest([first, second]);
+    await followedBy(second, () => logOut(first));
+    await first.waitForTimeout(1200);
+    for (const page of [first, second]) {
+      await page.reload();
+      check(!(await loggedInHere(page)), 'the visitor logged out of the new demo, and a reload logged them in again');
+    }
+  });
+  await context.close();
+
+  ({ context, page: first } = await openWindow(browser));
+  second = watch(await context.newPage());
+  await step('login across tabs: two tabs opened at the same moment agree on who is logged in, and logging out sticks', first, async () => {
+    await Promise.all([first.goto(baseUrl), second.goto(baseUrl)]);
+    for (const page of [first, second]) await waitForMap(page);
+    // Both began a demo of their own. One was kept; the other tab reloads onto it.
+    await atRest([first, second]);
+    for (const page of [first, second]) check(await loggedInHere(page), 'both tabs of a first visit should come up logged in');
+    await followedBy(second, () => logOut(first));
+    check(!(await loggedInHere(second)), 'the visitor logged out in one tab, and the other one reloaded logged in');
+    await first.waitForTimeout(1200);
+    for (const page of [first, second]) {
+      await page.reload();
+      check(!(await loggedInHere(page)), 'the visitor logged out, and a reload logged them in again');
+    }
+  });
+  await context.close();
+
+  ({ context, page: first } = await openWindow(browser));
+  second = watch(await context.newPage());
+  await step('login across tabs: logging out and leaving that tab at once logs the other one out too', first, async () => {
+    await first.goto(baseUrl);
+    await waitForMap(first);
+    check(await loggedInHere(first), 'a first-time visitor should arrive logged in');
+    await first.waitForTimeout(1200);
+    await second.goto(profile);
+    const leave = second.getByRole('button', { name: 'Log out' });
+    await leave.waitFor();
+    // Logging out shows no note. The app draws the screen anew for a visitor who is nobody, and the tab leaves at that.
+    // It is gone before its save is stored and answered for, so it has to tell the other tab on its way out.
+    await followedBy(first, () => leavingAtOnce(second, () => leave.click(), 'main'));
+    check(!(await loggedInHere(first)), 'the visitor logged out in a tab and left it at once, and the other tab reloaded logged in');
+    await first.reload();
+    check(!(await loggedInHere(first)), 'the visitor logged out, and a reload logged them in again');
+  });
   await context.close();
 }
 
@@ -1110,9 +1682,10 @@ async function memoryVisit(browser, frameUrl) {
   const framed = Boolean(frameUrl);
   console.log(framed ? `Same build inside a sandboxed frame` : `Memory-router build at ${memoryUrl}`);
   const { context, page } = await openWindow(browser);
+  const where = framed ? 'sandboxed frame' : 'memory router';
   let app = page;
 
-  await step(`${framed ? 'sandboxed frame' : 'memory router'}: the map shows pins`, page, async () => {
+  await step(`${where}: the map shows pins`, page, async () => {
     if (framed) {
       // No allow-same-origin: storage, cookies and service workers are all refused in there.
       await page.setContent(`<body style="margin:0"><iframe sandbox="allow-scripts" src="${frameUrl}" style="border:0;width:100vw;height:100vh"></iframe>`);
@@ -1123,7 +1696,7 @@ async function memoryVisit(browser, frameUrl) {
     await waitForMap(app);
   });
 
-  await step(`${framed ? 'sandboxed frame' : 'memory router'}: log in, party up, open the admin figures`, page, async () => {
+  await step(`${where}: log in, party up, open the admin figures`, page, async () => {
     const address = page.url();
     // A first-time visitor is logged in as Demo on arrival.
     await app.locator('.topbar__me').waitFor();
@@ -1134,6 +1707,41 @@ async function memoryVisit(browser, frameUrl) {
     check((await app.getByLabel('Invite link').count()) === 0, 'the lobby offers an invite link, which nobody could open from here');
     await nav(app, 'Admin').click();
     await app.locator('.stat').first().waitFor();
+    check(page.url() === address, `the address changed from ${address} to ${page.url()}`);
+  });
+
+  // Such a frame refuses to submit a form, and tells the page nothing about it. The app's forms have to work all the same.
+  await step(`${where}: the profile form saves, the login form checks its fields, and Enter logs in`, page, async () => {
+    await app.locator('.topbar__me').click();
+    await app.getByLabel(/^Bio/).fill('Written where forms are not submitted');
+    await app.getByRole('button', { name: 'Save', exact: true }).click();
+    await app.locator('.toast', { hasText: 'Profile saved.' }).waitFor();
+    await logOut(app);
+    await app.locator('.topbar').getByRole('link', { name: 'Log in' }).click();
+    // With the e-mail left out nothing is sent: the browser points at the field instead, as it does for any form.
+    const email = app.getByLabel('E-mail');
+    await app.getByLabel(/^Password/).fill('demo1234');
+    await app.getByRole('button', { name: 'Log in', exact: true }).click();
+    check(await email.evaluate((field) => field === document.activeElement && field.validity.valueMissing), 'pressing "Log in" without an e-mail should point at the empty field');
+    check((await app.getByRole('alert').count()) === 0, 'the login form was sent without an e-mail');
+    await email.fill('demo@ots.app');
+    await app.getByLabel(/^Password/).press('Enter');
+    await app.locator('.topbar__me').waitFor();
+  });
+
+  await step(`${where}: host an activity, from the form through the payment to its page`, page, async () => {
+    const address = page.url();
+    const title = `Hosted without a submission ${Date.now().toString(36)}`;
+    await app.locator('.topbar').getByRole('link', { name: /Host an activity/ }).click();
+    await app.getByLabel('Title', { exact: true }).fill(title);
+    await app.getByRole('radio', { name: 'Party', exact: true }).click();
+    await app.getByRole('radio', { name: /Lively/ }).click();
+    await app.locator('.map-canvas--picker').click({ position: { x: 200, y: 120 } });
+    await app.getByLabel('Address or meeting point').fill('1 Smoke Test Street');
+    await app.locator('.moneyinput input').fill('12');
+    await app.getByRole('button', { name: /^Continue/ }).click();
+    await app.getByRole('dialog', { name: 'Put it on the map' }).getByRole('button', { name: /Pay .* & publish/ }).click();
+    await app.getByRole('heading', { level: 1, name: title }).waitFor();
     check(page.url() === address, `the address changed from ${address} to ${page.url()}`);
   });
 
@@ -1242,8 +1850,11 @@ async function keptCopyVisit(browser) {
 const VISITS = {
   full: fullVisit,
   offline: offlineMapVisit,
+  'map-data-hiccup': mapDataHiccupVisit,
   'tile-hiccup': tileHiccupVisit,
+  'tiles-cut': tilesCutVisit,
   'two-tabs': twoTabsVisit,
+  'login-across-tabs': loginAcrossTabsVisit,
   'slow-storage': slowStorageVisit,
   'kept-copy': keptCopyVisit,
   'cannot-start': async (browser) => {

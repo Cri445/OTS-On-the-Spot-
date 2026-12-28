@@ -28,6 +28,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { pinsOnMap } = require('./map-pins.cjs');
 
 const [baseUrl, serverUrl] = process.argv.slice(2);
 if (!baseUrl) {
@@ -51,6 +52,12 @@ const LONG_LINK = 'https://www.instagram.com/maximilian.hohenzollern.official.fa
 const TERMS_CHANGED = { status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'terms_changed', message: 'The host changed the price or the guest rules. Have another look before you pay.' } }) };
 // Far from every sample city: the middle of the South Pacific.
 const NOWHERE = { latitude: -40, longitude: -140 };
+// The other screens a jump to a city is tried on, by the kind of layout they get: a small phone and a tablet held upright, a large monitor.
+const MORE_SCREENS = { phone: [{ width: 360, height: 740 }, { width: 768, height: 1024 }], desktop: [{ width: 1920, height: 1080 }] };
+// A phone held sideways: the bar with the filters and the buttons at the bottom leave nothing of the map free.
+const NO_ROOM = { width: 640, height: 300 };
+// Every demo city has this many sample activities at least.
+const SAMPLES_PER_CITY = 20;
 
 let failed = false;
 const problems = [];
@@ -160,6 +167,165 @@ async function keepsTheKeyboard(page, dialog, opener, what) {
   check(await hasFocus(opener), `${what}: after closing, focus did not go back to what opened it`);
 }
 
+/** Wait until no message is left on screen, so that the ones counted next are new. */
+const noToasts = (page) => page.waitForFunction(() => !document.querySelector('.toast'));
+
+/** After the session ended behind a form, sending it must lead to the login screen and say so once, not twice in different words. */
+async function sentToLogIn(page, v, from) {
+  await page.getByRole('heading', { name: 'Welcome back' }).waitFor();
+  check(v.here() === `/login?next=${encodeURIComponent(from)}`, `the login screen should remember where the visitor was, the address is "${v.here()}"`);
+  await page.waitForTimeout(300);
+  const said = await page.locator('.toast').allInnerTexts();
+  check(said.length === 1 && said[0].startsWith('You were logged out.'), `the visitor should be told once that they were logged out, and was told ${JSON.stringify(said)}`);
+}
+
+/**
+ * The host form is filled in, then the session ends (`endSession` sees to that). After logging in again the
+ * form is back as it was typed. Sending it lets go of what was kept, and so does "Start over".
+ *
+ * A photo that was added is kept where its address outlives the page (`photosAreKept`). The static demo shows
+ * pictures from addresses that die with the page; there the form has to say that the photo is gone.
+ */
+async function hostFormKeepsWhatWasTyped(page, v, stamp, endSession, photosAreKept) {
+  const typed = { title: `Typed before the session ended ${stamp}`, description: 'Bring your own cup.', address: '3 Draft Lane', price: '7' };
+  const fields = { title: page.getByLabel('Title', { exact: true }), description: page.getByLabel(/^Description/), address: page.getByLabel('Address or meeting point'), price: page.locator('.moneyinput input') };
+  const onScreen = async () => JSON.stringify({ title: await fields.title.inputValue(), description: await fields.description.inputValue(), address: await fields.address.inputValue(), price: await fields.price.inputValue() });
+  const note = page.getByText('Picking up where you left off');
+  const photo = page.locator('.photogrid__item img');
+  const pay = () => page.getByRole('dialog', { name: 'Put it on the map' }).getByRole('button', { name: /Pay .* & publish/ });
+
+  await v.go('/host');
+  await fields.description.fill(typed.description);
+  await page.locator('.photogrid input[type=file]').setInputFiles({ name: 'venue.png', mimeType: 'image/png', buffer: await page.screenshot() });
+  await photo.waitFor();
+  await v.fillHostForm(typed);
+  await noToasts(page);
+  await endSession();
+  await pay().click();
+  await sentToLogIn(page, v, '/host');
+  await page.getByRole('button', { name: 'Log in as Demo' }).click();
+  await fields.title.waitFor();
+  check((await onScreen()) === JSON.stringify(typed), `after logging in again the form should hold ${JSON.stringify(typed)}, it holds ${await onScreen()}`);
+  check((await page.locator('.map-canvas--picker .pin-dot').count()) === 1, 'the pin that was dropped is gone');
+  check((await page.getByRole('radio', { name: 'Party', exact: true }).getAttribute('aria-checked')) === 'true' && (await page.getByRole('radio', { name: /Lively/ }).getAttribute('aria-checked')) === 'true', 'the category or the vibe that was picked is gone');
+  await note.waitFor();
+  if (photosAreKept) {
+    await page.waitForFunction(() => document.querySelector('.photogrid__item img')?.complete);
+    check((await photo.count()) === 1 && (await photo.evaluate((img) => img.naturalWidth > 0)), 'the photo that was added should be back in the form, and show');
+    check((await page.getByText('The photos could not be kept').count()) === 0, 'the form says the photos are gone although it shows them');
+  } else {
+    check((await photo.count()) === 0, 'the static demo cannot keep a photo over a login, yet the form shows one');
+    await page.getByText('The photos could not be kept').waitFor();
+  }
+
+  // Sent, there is nothing left to bring back.
+  await page.getByRole('button', { name: /^Continue/ }).click();
+  await pay().click();
+  await page.getByRole('heading', { level: 1, name: typed.title }).waitFor();
+  const published = v.here();
+
+  // Changes to an activity that is on the map are kept the same way, and discarding them shows it as it is saved.
+  const changes = page.getByText('Your changes from earlier are back');
+  await v.go(`${published}/edit`);
+  await fields.description.fill('Changed and not saved');
+  // The static demo saves a moment after a change; a reload before that would not find the new activity.
+  await page.waitForTimeout(1200);
+  await page.reload();
+  await changes.waitFor({ timeout: 30_000 });
+  check((await fields.description.inputValue()) === 'Changed and not saved', `after a reload the changed description should still be there, the field holds "${await fields.description.inputValue()}"`);
+  await page.getByRole('button', { name: 'Discard my changes' }).click();
+  check((await fields.description.inputValue()) === typed.description && (await changes.count()) === 0, `"Discard my changes" should show the description as saved, the field holds "${await fields.description.inputValue()}"`);
+  // The button goes away with its note; the keyboard must not be left on nothing.
+  check(await hasFocus(fields.title), `after "Discard my changes" focus should be on the title, it is on ${await page.evaluate(() => document.activeElement?.tagName)}`);
+  // An activity that was only looked at has no changes to bring back. Leaving the spots field puts its number back in, which changes nothing.
+  await page.locator('.stepper__input').focus();
+  await fields.title.focus();
+  await page.reload();
+  await fields.description.waitFor({ timeout: 30_000 });
+  check((await changes.count()) === 0, 'an activity that was only looked at in the edit form came back with "changes from earlier"');
+
+  await v.go('/host');
+  // The edit form has a title field too: wait for the screen itself, or the field of the screen being left answers.
+  await page.getByRole('heading', { level: 1, name: 'Host an activity' }).waitFor();
+  await fields.title.waitFor();
+  check((await fields.title.inputValue()) === '' && (await note.count()) === 0, 'the form that was sent came back as if it had not been');
+
+  // A page that loads anew brings back what was typed, until the visitor throws it away.
+  await fields.title.fill('Typed and then thrown away');
+  await page.reload();
+  await note.waitFor({ timeout: 30_000 });
+  check((await fields.title.inputValue()) === 'Typed and then thrown away', `after a reload the title should still be there, the field holds "${await fields.title.inputValue()}"`);
+  await page.getByRole('button', { name: 'Start over' }).click();
+  check((await fields.title.inputValue()) === '' && (await note.count()) === 0, '"Start over" should leave an empty form');
+  check(await hasFocus(fields.title), `after "Start over" focus should be on the title, it is on ${await page.evaluate(() => document.activeElement?.tagName)}`);
+  await page.reload();
+  await fields.title.waitFor({ timeout: 30_000 });
+  check((await fields.title.inputValue()) === '' && (await note.count()) === 0, 'what was thrown away came back with the next reload');
+
+  // Nor is there anything to bring back of a form that was walked through, or of one that was emptied again by hand.
+  await page.locator('.stepper__input').focus();
+  await fields.title.fill('Typed and deleted again');
+  await fields.title.fill('');
+  await fields.description.focus();
+  await page.reload();
+  await fields.title.waitFor({ timeout: 30_000 });
+  check((await note.count()) === 0, 'a form in which nothing is typed came back as "what you typed earlier"');
+}
+
+/** The same for the profile form: back after logging in again, let go of once it is saved or discarded. */
+async function profileKeepsWhatWasTyped(page, v, endSession) {
+  const bio = page.getByLabel(/^Bio/);
+  const discard = page.getByRole('button', { name: 'Discard it' });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+
+  await v.go('/profile');
+  await bio.waitFor();
+  const before = await bio.inputValue();
+  await bio.fill('Typed before the session ended');
+  await noToasts(page);
+  await endSession();
+  await save.click();
+  await sentToLogIn(page, v, '/profile');
+  await page.getByRole('button', { name: 'Log in as Demo' }).click();
+  await bio.waitFor();
+  check((await bio.inputValue()) === 'Typed before the session ended', `after logging in again the bio should be as it was typed, the field holds "${await bio.inputValue()}"`);
+
+  await discard.click();
+  check((await bio.inputValue()) === before && (await discard.count()) === 0, `"Discard it" should bring back the saved bio, the field holds "${await bio.inputValue()}"`);
+  // The button goes away with its note; the keyboard must not be left on nothing.
+  check(await hasFocus(page.getByLabel('Name shown to others')), `after "Discard it" focus should be on the name field, it is on ${await page.evaluate(() => document.activeElement?.tagName)}`);
+  await page.waitForTimeout(1200);
+  await page.reload();
+  await bio.waitFor({ timeout: 30_000 });
+  check((await bio.inputValue()) === before && (await discard.count()) === 0, 'what was discarded came back with the next reload');
+
+  await bio.fill('Typed, kept over a reload, then saved');
+  await page.reload();
+  await discard.waitFor({ timeout: 30_000 });
+  check((await bio.inputValue()) === 'Typed, kept over a reload, then saved', `after a reload the bio should still be as typed, the field holds "${await bio.inputValue()}"`);
+  await save.click();
+  await toastSaying(page, 'Profile saved.').waitFor();
+  check((await discard.count()) === 0, 'a saved profile still offers to discard what was typed');
+  await page.waitForTimeout(1200);
+  await page.reload();
+  await bio.waitFor({ timeout: 30_000 });
+  check((await bio.inputValue()) === 'Typed, kept over a reload, then saved' && (await discard.count()) === 0, 'the saved profile came back as something still to be saved');
+  // Leave the bio as it was found, so the script can be run against the same server again.
+  await bio.fill(before);
+  await save.click();
+  await toastSaying(page, 'Profile saved.').waitFor({ state: 'detached' });
+}
+
+/** Press the mouse beside an open dialog, on the dimmed layer around it. */
+async function pressBeside(page, what) {
+  const { width, height } = page.viewportSize();
+  // Wherever the dialog leaves room: it is in the middle on a desktop and at the bottom on a phone.
+  const spots = [[8, 8], [width / 2, 8], [8, height / 2], [width - 8, 8]];
+  const free = await page.evaluate((candidates) => candidates.find(([x, y]) => document.elementFromPoint(x, y)?.classList.contains('modal-backdrop')), spots);
+  check(free, `${what}: found no place beside the dialog to press on`);
+  await page.mouse.click(free[0], free[1]);
+}
+
 /** Everything one visit needs to know about the build it is looking at. */
 function visitor(page, size, origin, hashRouter) {
   const phone = size.name === 'phone';
@@ -176,7 +342,8 @@ function visitor(page, size, origin, hashRouter) {
     const look = () =>
       page.evaluate(() => {
         const map = document.querySelector('.explore__map');
-        const moving = [...(map?.querySelectorAll('.leaflet-map-pane, .leaflet-proxy') ?? [])].map((el) => el.style.transform).join(' ');
+        // On a flight to another city Leaflet leaves the first two where they are until it has landed: what moves then is the pins and the tiles.
+        const moving = [...(map?.querySelectorAll('.leaflet-map-pane, .leaflet-proxy, .leaflet-marker-icon, .leaflet-tile-container') ?? [])].map((el) => el.style.transform).join(' ');
         return `${moving} | ${map?.querySelectorAll('.leaflet-marker-icon').length} | ${document.querySelector('.listhead h1')?.textContent}`;
       });
     let last = await look();
@@ -186,6 +353,22 @@ function visitor(page, size, origin, hashRouter) {
       quiet = now === last ? quiet + 1 : 0;
       last = now;
     }
+  }
+
+  /** Wait until the map has landed where it was sent and the list has caught up. */
+  async function landed() {
+    // The list is asked for again once the map has landed: wait for the landing, for the answer, and for the pins that come with it.
+    for (let i = 0; i < 2; i++) {
+      await mapAtRest();
+      await page.waitForFunction(() => /^\d+ activit/.test(document.querySelector('.listhead h1')?.textContent ?? ''));
+    }
+    await mapAtRest();
+  }
+
+  /** Jump to a demo city by its id and wait until the map is there. */
+  async function jumpTo(city) {
+    await page.locator('.citypick select').selectOption(city);
+    await landed();
   }
 
   /** The map over the home city, with what is there loaded. An earlier check may have left it anywhere. */
@@ -255,7 +438,7 @@ function visitor(page, size, origin, hashRouter) {
   /** The main menu: across the top on a desktop, along the bottom on a phone. */
   const menu = (name) => (phone ? page.locator('.tabbar').getByRole('link', { name }) : page.locator('.topnav').getByRole('link', { name, exact: true }));
 
-  return { phone, go, here, mapAtRest, openMap, openList, openSample, become, fillHostForm, host, menu };
+  return { phone, go, here, mapAtRest, landed, jumpTo, openMap, openList, openSample, become, fillHostForm, host, menu };
 }
 
 // ---- The static demo, once per screen size ---------------------------------
@@ -325,7 +508,237 @@ async function demoVisit(browser, size) {
     check(await hasFocus(map.locator('.pin-anchor')), 'the pin should keep the keyboard after it was moved');
   });
 
+  await step('host form: Enter in the address search looks the address up, Enter in the title sends the form', page, async () => {
+    await v.go('/host');
+    const sheet = page.getByRole('dialog', { name: 'Put it on the map' });
+    const complaint = page.locator('.hostform').getByRole('alert');
+    await page.getByLabel('Search for an address or place').fill('Nowhere Street');
+    await page.getByLabel('Search for an address or place').press('Enter');
+    await page.locator('.places', { hasText: 'No matches' }).waitFor();
+    check((await sheet.count()) === 0 && (await complaint.count()) === 0, 'Enter in the address search sent the whole form');
+    // The form checks its fields itself, so sending it with no title brings its own complaint.
+    await page.getByLabel('Title', { exact: true }).press('Enter');
+    await complaint.filter({ hasText: 'Give your activity a title.' }).waitFor();
+    check((await sheet.count()) === 0, 'a form without a title got as far as the payment');
+  });
+
   // ---- The map and its list ----
+
+  await step('map: a jump to each demo city shows all of its pins, clear of the bars, the buttons and the edge', page, async () => {
+    await v.openMap();
+    if (v.phone && (await page.locator('.explore').getAttribute('data-view')) === 'list') await page.locator('.viewtoggle').click();
+    const cities = await page.locator('.citypick select option:not([disabled])').evaluateAll((options) => options.map((option) => ({ id: option.value, name: option.textContent })));
+    check(cities.length >= 2, 'expected several demo cities to jump between');
+    try {
+      for (const screen of [size.viewport, ...MORE_SCREENS[size.name]]) {
+        await page.setViewportSize(screen);
+        const on = `on a ${screen.width}x${screen.height} screen`;
+        // The map is over the first city: that one comes last, so that every jump is a jump.
+        for (const city of [...cities.slice(1), cities[0]]) {
+          await v.jumpTo(city.id);
+          const seen = await pinsOnMap(page);
+          const listed = Number(/(\d+) activit/.exec(await page.locator('.listhead h1').textContent())?.[1]);
+          check(seen.pins.length >= SAMPLES_PER_CITY, `after the jump to ${city.name} ${on} the map has ${seen.pins.length} pins`);
+          check(listed === seen.pins.length, `after the jump to ${city.name} ${on} (zoom ${seen.zoom}) ${listed} of its ${seen.pins.length} activities are in view`);
+          check(seen.hidden.length === 0, `after the jump to ${city.name} ${on} (zoom ${seen.zoom}): ${seen.hidden.join('; ')}`);
+        }
+      }
+    } finally {
+      await page.setViewportSize(size.viewport);
+    }
+  });
+
+  await step('map: no price lies under another pin, and every activity keeps a pin or a dot that can be pressed and is announced alike', page, async () => {
+    await v.openMap();
+    if (v.phone && (await page.locator('.explore').getAttribute('data-view')) === 'list') await page.locator('.viewtoggle').click();
+    const cities = await page.locator('.citypick select option:not([disabled])').evaluateAll((options) => options.map((option) => ({ id: option.value, name: option.textContent })));
+    let dots = 0;
+    for (const city of [...cities.slice(1), cities[0]]) {
+      await v.jumpTo(city.id);
+      // A pin under the pointer is drawn larger and in full: keep the pointer off the map.
+      await page.mouse.move(1, 1);
+      const seen = await pinsOnMap(page);
+      check(seen.pins.length >= SAMPLES_PER_CITY, `after the jump to ${city.name} the map has ${seen.pins.length} pins`);
+      check(seen.stacked.length === 0, `in ${city.name} (zoom ${seen.zoom}) pins lie on each other: ${seen.stacked.join('; ')}`);
+      check(seen.hidden.length === 0, `in ${city.name} (zoom ${seen.zoom}): ${seen.hidden.join('; ')}`);
+      check(seen.taken.length === 0, `in ${city.name} (zoom ${seen.zoom}) a press on the middle of a dot goes to something else: ${seen.taken.join('; ')}`);
+      for (const pin of seen.pins) {
+        check(pin.role === 'button' && pin.tabIndex === 0, `the pin of "${pin.title}" cannot be reached with the keyboard`);
+        check(pin.name && pin.name.startsWith(`${pin.title}, `) && pin.name.length > pin.title.length + 2, `the pin of "${pin.title}" should be announced by its title and its price, dot or not; it is announced as "${pin.name}"`);
+        // A dot takes a press on 24 pixels across at least. Only where the next dot stands closer than that would reach does it keep to its own 18.
+        if (pin.dot) check(pin.pressable >= (pin.next < 14 ? 18 : 24), `the dot of "${pin.title}" takes a press on ${pin.pressable} px only, with the next dot ${Math.round(pin.next)} px away`);
+      }
+      dots += seen.pins.filter((pin) => pin.dot).length;
+    }
+    // Some of these cities are too dense for all of their prices on any screen. Without a single dot this check has seen nothing of them.
+    check(dots > 0, 'expected some pins to stand as dots in the denser cities');
+  });
+
+  await step('map: a dot is a price pin again when pointed at, reached with the keyboard or pressed, and when zooming in makes room', page, async () => {
+    await v.openMap();
+    if (v.phone && (await page.locator('.explore').getAttribute('data-view')) === 'list') await page.locator('.viewtoggle').click();
+    // Berlin is dense enough for dots on every screen.
+    await v.jumpTo('berlin');
+    await page.mouse.move(1, 1);
+    const before = await pinsOnMap(page);
+    const dot = before.pins.find((pin) => pin.dot && pin.own);
+    check(dot, 'expected a pin that stands as a dot in Berlin');
+    const anchor = page.locator(`.explore__map .leaflet-marker-icon[title=${JSON.stringify(dot.title)}]`);
+    const isDot = () => anchor.evaluate((el) => el.classList.contains('is-mini'));
+    const priceShows = () => anchor.locator('.pin').evaluate((el) => getComputedStyle(el).visibility === 'visible');
+    const dotsNow = async () => (await pinsOnMap(page)).pins.filter((pin) => pin.dot).map((pin) => pin.title).sort().join(' | ');
+    check(!(await priceShows()), `the price of "${dot.title}" shows although it stands as a dot`);
+
+    await page.mouse.move(dot.x, dot.y);
+    check(await priceShows(), 'pointing at a dot should bring its price');
+    await page.mouse.move(1, 1);
+    check(!(await priceShows()), 'the price stayed after the pointer had left the dot');
+
+    // Any key first: the browser shows what the keyboard is on only to somebody who is using the keyboard.
+    await page.keyboard.press('Shift');
+    await anchor.focus();
+    check(await priceShows(), 'a dot the keyboard is on should show its price');
+    const ring = await anchor.locator('.pin').evaluate((el) => getComputedStyle(el).outlineStyle);
+    check(ring === 'solid', `a pin the keyboard is on should have a ring around it, its outline is "${ring}"`);
+    await page.keyboard.press('Enter');
+    await page.locator('.preview .acard', { hasText: dot.title }).waitFor();
+    check(!(await isDot()) && (await priceShows()), 'the selected pin still stands as a dot');
+    const around = await pinsOnMap(page);
+    check(around.stacked.length === 0, `with "${dot.title}" selected, other pins lie on each other: ${around.stacked.join('; ')}`);
+    await page.getByRole('button', { name: 'Close preview' }).click();
+    await page.waitForFunction((el) => el.classList.contains('is-mini'), await anchor.elementHandle());
+
+    await page.mouse.click(dot.x, dot.y);
+    await page.locator('.preview .acard', { hasText: dot.title }).waitFor();
+    check(!(await isDot()), 'a dot that was pressed still stands as a dot');
+    await page.getByRole('button', { name: 'Close preview' }).click();
+    await page.waitForFunction((el) => el.classList.contains('is-mini'), await anchor.elementHandle());
+    await page.mouse.move(1, 1);
+
+    // Sliding the map changes nothing about who is a dot: not on the way, and not once it has come to rest.
+    const settled = await dotsNow();
+    const area = await page.locator('.explore__map .map-canvas').boundingBox();
+    const from = { x: area.x + area.width / 2, y: area.y + area.height * 0.6 };
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    for (let moved = 8; moved <= 40; moved += 8) {
+      await page.mouse.move(from.x + moved, from.y - moved / 2);
+      check((await dotsNow()) === settled, 'pins turned into dots or back while the map was being moved');
+    }
+    await page.waitForTimeout(200);
+    await page.mouse.up();
+    await page.mouse.move(1, 1);
+    await v.mapAtRest();
+    check((await dotsNow()) === settled, 'pins turned into dots or back after the map was moved a little');
+
+    // One step closer there is twice the room between the pins.
+    await page.locator('.explore__map .map-canvas').focus();
+    await page.keyboard.press('Equal');
+    await page.waitForFunction((zoom) => {
+      const found = /scale\(([-+\d.e]+)\)/.exec(document.querySelector('.explore__map .leaflet-proxy')?.style.transform ?? '');
+      return found && Math.abs(Math.log2(Number(found[1])) + 1 - zoom) < 0.01;
+    }, before.zoom + 1);
+    await v.mapAtRest();
+    const closer = await pinsOnMap(page);
+    const wasDot = new Set(before.pins.filter((pin) => pin.dot).map((pin) => pin.title));
+    const grown = closer.pins.filter((pin) => wasDot.has(pin.title) && !pin.dot);
+    const dotsLeft = closer.pins.filter((pin) => pin.dot).length;
+    check(grown.length > 0, `one zoom step closer (zoom ${closer.zoom}) none of the ${wasDot.size} dots has its price back`);
+    check(dotsLeft < wasDot.size, `one zoom step closer (zoom ${closer.zoom}) ${dotsLeft} pins stand as dots, where ${wasDot.size} did from further away`);
+    check(closer.stacked.length === 0, `one zoom step closer (zoom ${closer.zoom}) pins lie on each other: ${closer.stacked.join('; ')}`);
+  });
+
+  await step('map: on every kind of pin the price and the icon stand out from what is behind them', page, async () => {
+    await v.openMap();
+    const weak = await page.evaluate(() => {
+      const colours = (text) => [...text.matchAll(/rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/g)].filter((found) => found[4] === undefined || Number(found[4]) > 0).map((found) => found.slice(1, 4).map(Number));
+      const light = ([r, g, b]) => [r, g, b].map((c) => (c / 255 <= 0.03928 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4)).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+      const between = (a, b) => (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05);
+      // The least contrast of one colour against a surface, which may be a fade from one colour to another.
+      const least = (colour, surface) => Math.min(...surface.map((behind) => between(colour, behind)));
+      const surfaceOf = (style) => (style.backgroundImage !== 'none' ? colours(style.backgroundImage) : colours(style.backgroundColor));
+      const anchor = document.querySelector('.explore__map .leaflet-marker-icon');
+      const label = anchor.querySelector('.pin');
+      const mini = anchor.querySelector('.pin-mini');
+      const kept = [anchor.className, label.className, mini?.className];
+      const found = [];
+      try {
+        for (const vibe of ['calm', 'lively', 'active']) {
+          for (const kind of ['', 'is-featured', 'is-full', 'is-featured is-full', 'is-approx', 'is-live']) {
+            for (const selected of [false, true]) {
+              const what = `${selected ? 'selected ' : ''}${vibe} pin${kind ? ` (${kind.replace(/is-/g, '')})` : ''}`;
+              anchor.classList.remove('is-mini', 'is-hover');
+              anchor.classList.toggle('is-selected', selected);
+              label.className = `pin pin--${vibe} ${kind}`;
+              const behind = surfaceOf(getComputedStyle(label));
+              const price = least(colours(getComputedStyle(label.querySelector('.pin__price')).color)[0], behind);
+              const icon = least(colours(getComputedStyle(label.querySelector('.pin__icon')).color)[0], behind);
+              if (price < 4.5) found.push(`the price of a ${what} has ${price.toFixed(1)}:1`);
+              if (icon < 3) found.push(`the icon of a ${what} has ${icon.toFixed(1)}:1`);
+            }
+            if (!mini) continue;
+            // As a dot, a pin is a disc with a ring around it: the two have to differ, whatever part of the map is behind them.
+            anchor.classList.remove('is-selected');
+            anchor.classList.add('is-mini');
+            mini.className = `pin-mini pin--${vibe} ${kind}`;
+            const disc = getComputedStyle(mini, '::before');
+            const dot = least(colours(disc.borderTopColor)[0], surfaceOf(disc));
+            if (dot < 3) found.push(`the dot of a ${vibe} pin${kind ? ` (${kind.replace(/is-/g, '')})` : ''} has ${dot.toFixed(1)}:1 between disc and ring`);
+          }
+        }
+      } finally {
+        [anchor.className, label.className] = kept;
+        if (mini) mini.className = kept[2];
+      }
+      return found;
+    });
+    check(weak.length === 0, `too little contrast (a price needs 4.5:1, an icon or a dot 3:1): ${weak.join('; ')}`);
+  });
+
+  if (!v.phone) {
+    // On the wide screen only: there a city still fits on the map after it has lost a third of its width.
+    await step('map: a jump in the same breath as a change of the size of the map still shows every pin', page, async () => {
+      await v.openMap();
+      try {
+        await page.evaluate(() => {
+          // All in one go: the map is asked to jump before it has heard of its new size.
+          const map = document.querySelector('.explore__map');
+          const box = map.getBoundingClientRect();
+          map.style.maxWidth = `${Math.round(box.width * 0.7)}px`;
+          map.style.maxHeight = `${Math.round(box.height * 0.8)}px`;
+          const jump = document.querySelector('.citypick select');
+          jump.value = 'berlin';
+          jump.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        await v.landed();
+        const seen = await pinsOnMap(page);
+        check(seen.pins.length >= SAMPLES_PER_CITY, `after the jump to Berlin the smaller map has ${seen.pins.length} pins`);
+        check(seen.hidden.length === 0, `after a jump to Berlin on a map that had just become smaller (zoom ${seen.zoom}): ${seen.hidden.join('; ')}`);
+      } finally {
+        await page.evaluate(() => {
+          const map = document.querySelector('.explore__map');
+          map.style.maxWidth = '';
+          map.style.maxHeight = '';
+        });
+        await v.mapAtRest();
+      }
+    });
+  }
+
+  if (v.phone) {
+    await step('map: where the bars leave no room at all, a jump shows the city from afar and not from close up', page, async () => {
+      await v.openMap();
+      try {
+        await page.setViewportSize(NO_ROOM);
+        await v.jumpTo('berlin');
+        const seen = await pinsOnMap(page);
+        // With no room for the pins the best there is to show is the most of the city: the furthest zoom that still has its streets.
+        check(seen.zoom === 12, `with no room on the map the jump to Berlin ended on zoom ${seen.zoom}`);
+      } finally {
+        await page.setViewportSize(size.viewport);
+      }
+    });
+  }
 
   await step('map: only what is near is loaded, and "Take me there" still finds the rest', page, async () => {
     await v.openMap();
@@ -422,6 +835,20 @@ async function demoVisit(browser, size) {
     await chip.click();
     await page.getByRole('dialog', { name: 'Demo guide' }).waitFor();
     await keepsTheKeyboard(page, page.getByRole('dialog', { name: 'Demo guide' }), chip, 'demo guide');
+  });
+
+  await step('dialogs: a press beside one closes it, and focus goes back to what opened it', page, async () => {
+    await v.openMap();
+    for (const [name, opener] of [['Filters', page.getByRole('button', { name: /^Filters/ })], ['Demo guide', page.getByRole('button', { name: 'Demo guide' })]]) {
+      await opener.click();
+      const dialog = page.getByRole('dialog', { name });
+      await dialog.waitFor();
+      await pressBeside(page, name);
+      await dialog.waitFor({ state: 'detached' });
+      // The browser moves focus as its own answer to a press, after the page has had its say. Give it the time.
+      await page.waitForTimeout(100);
+      check(await hasFocus(opener), `${name}: closed by a press beside it, focus is on ${await page.evaluate(() => document.activeElement?.tagName)} instead of the button that opened it`);
+    }
   });
 
   await step('an address that cannot be loaded shows an error, not the screen before it', page, async () => {
@@ -533,6 +960,44 @@ async function demoVisit(browser, size) {
     check(Math.abs(still.x - pin.x) + Math.abs(still.y - pin.y) < 1, 'Enter moved the pin of an activity whose place is fixed');
   });
 
+  await step('forms: Enter in a field sends the form once; in a text area, or with the button disabled, it sends nothing', page, async () => {
+    // Still Maya. A ticket checked in twice would be answered with "was already checked in".
+    await page.getByRole('button', { name: 'Demo guide' }).click();
+    await page.getByRole('dialog', { name: 'Demo guide' }).getByRole('button', { name: /Open her door list/ }).click();
+    const guest = page.locator('.door li').first();
+    await guest.waitFor();
+    if (await guest.evaluate((row) => row.classList.contains('is-in'))) await guest.locator('.checkbtn').click();
+    await guest.locator('.checkbtn[aria-pressed=false]').waitFor();
+    const code = /[A-Z0-9]{4}-[A-Z0-9]{4}/.exec(await guest.locator('.door__who .muted').innerText())?.[0];
+    check(code, 'the door list shows no ticket code to type');
+    const field = page.getByLabel('Ticket code');
+    await field.press('Enter');
+    await field.fill(code);
+    await field.press('Enter');
+    await toastSaying(page, ' is checked in.').waitFor();
+    await guest.locator('.checkbtn[aria-pressed=true]').waitFor();
+    await page.waitForTimeout(300);
+    check((await toastSaying(page, 'was already checked in').count()) === 0, 'one press of Enter checked the ticket in twice');
+    const refused = await page.locator('.toast--error').allInnerTexts();
+    check(refused.length === 0, `Enter in the empty field sent the form, which was answered with "${refused[0]}"`);
+
+    await v.go('/profile');
+    const name = page.getByLabel('Name shown to others');
+    const bio = page.getByLabel(/^Bio/);
+    const saved = toastSaying(page, 'Profile saved.');
+    await name.waitFor();
+    await saved.waitFor({ state: 'detached' });
+    // Nothing has changed yet, so "Save" is switched off.
+    await name.press('Enter');
+    await bio.fill('Hosts on rooftops');
+    await bio.press('Enter');
+    await page.waitForTimeout(300);
+    check((await saved.count()) === 0, 'Enter saved the profile although "Save" was switched off, or from inside the text area');
+    check((await bio.inputValue()) === 'Hosts on rooftops\n', `Enter in the text area should start a new line, the bio reads ${JSON.stringify(await bio.inputValue())}`);
+    await name.press('Enter');
+    await saved.waitFor();
+  });
+
   // ---- As a guest who has not verified her ID ----
 
   await step('long words: the payment sheet of a guest fits the screen', page, async () => {
@@ -624,6 +1089,129 @@ async function demoVisit(browser, size) {
     await page.getByRole('link', { name: 'See the activity' }).waitFor();
   });
 
+  // ---- The demo guide's shortcuts, for a visitor who has already been around ----
+  //
+  // Each shortcut is taken as a persona, and by now the visitor has been that persona: they hold tickets, are in
+  // groups and host activities. A shortcut that sends them where one of those turns them away is of no use.
+
+  const guide = page.getByRole('dialog', { name: 'Demo guide' });
+  const firstShortcut = guide.locator('.try').first().getByRole('button');
+  const titles = page.locator('.detail__head h1, .lobby__activity h1');
+
+  /**
+   * Press one of the guide's shortcuts and wait for the screen it leads to. A shortcut that has somewhere to go
+   * closes the guide; one that is turned away leaves it open under an error. And it has to lead somewhere: back
+   * on the screen the visitor came from, they are shown what they have already done.
+   */
+  async function shortcut(button) {
+    await page.locator('.toast--error').first().waitFor({ state: 'detached' });
+    const from = v.here();
+    const shown = (await titles.count()) ? await titles.first().innerText() : '';
+    if (!(await guide.isVisible())) await page.getByRole('button', { name: 'Demo guide' }).click();
+    await (typeof button === 'string' || button instanceof RegExp ? guide.getByRole('button', { name: button }) : button).click();
+    await Promise.race([guide.waitFor({ state: 'detached' }), page.locator('.toast--error').first().waitFor()]);
+    const refusal = await page.locator('.toast--error').allInnerTexts();
+    check(refusal.length === 0, `the shortcut was turned away: "${refusal[0]}"`);
+    check(v.here() !== from, `the shortcut led back to ${shown ? `"${shown}"` : 'the screen the visitor was on'}`);
+    // The activity that was on screen stays there for a moment. Let it go before anything is read off the new screen.
+    if (shown) await page.waitForFunction((old) => ![...document.querySelectorAll('.detail__head h1, .lobby__activity h1')].some((h) => h.textContent === old), shown);
+  }
+
+  /** The lobby a shortcut led to: which activity, and that the visitor and two friends are in it. */
+  async function lobbyOfThree() {
+    await page.locator('.members li').nth(2).waitFor();
+    const people = await page.locator('.members li').count();
+    check(people === 3, `the guide's group should be the visitor and two friends, it has ${people} people`);
+    return titles.first().innerText();
+  }
+
+  /** The activity a shortcut led to, where this visitor must still be able to get a ticket. */
+  async function stillToJoin() {
+    await page.locator('.joinbox').waitFor();
+    const name = await titles.first().innerText();
+    check((await page.locator('.ticketcode').count()) === 0, `the shortcut opened "${name}", where the visitor already has a ticket`);
+    check((await page.locator('.joinbox').getByText("You're hosting this").count()) === 0, `the shortcut opened "${name}", which the visitor hosts`);
+    const join = page.getByRole('button', { name: /^Join · / });
+    check((await join.count()) === 1 && (await join.isEnabled()), `the shortcut opened "${name}", where the visitor cannot join`);
+    return name;
+  }
+
+  async function buyTicket() {
+    await page.getByRole('button', { name: /^Join · / }).click();
+    await page.getByRole('dialog', { name: 'Get your spot' }).getByRole('button', { name: /^Pay / }).click();
+    await page.locator('.ticketcode').waitFor();
+  }
+
+  await step('demo guide: "Start a group" goes somewhere else once the visitor has a ticket where it went before', page, async () => {
+    await v.become('Demo');
+    await shortcut(/Start a group/);
+    const first = await lobbyOfThree();
+    // The visitor thinks again: no group, a ticket of their own.
+    await page.getByRole('button', { name: 'Dissolve the group' }).click();
+    await page.locator('.joinbox').waitFor();
+    await buyTicket();
+    await shortcut(/Start a group/);
+    const second = await lobbyOfThree();
+    check(second !== first, `the guide started a group for "${second}" again, where the visitor has a ticket`);
+  });
+
+  await step('demo guide: "Start a group" starts a new one while the spots of the last group are held', page, async () => {
+    await shortcut(/Start a group/);
+    const held = await lobbyOfThree();
+    await page.getByRole('button', { name: /Everyone pays their own/ }).click();
+    await page.locator('.holdclock').waitFor();
+    // A group under a hold takes nobody in, so the two friends cannot be brought to it once more.
+    await shortcut(/Start a group/);
+    const next = await lobbyOfThree();
+    check(next !== held, `the guide went back to the group for "${next}", whose spots are being held`);
+  });
+
+  await step('demo guide: "Join an activity" names one the visitor can still join, and another once they have', page, async () => {
+    await page.getByRole('button', { name: 'Demo guide' }).click();
+    // The button names the activity once the guide has looked at the map as this visitor.
+    await firstShortcut.filter({ hasText: '“' }).waitFor();
+    const named = (await firstShortcut.innerText()).replace(/^.*“(.*)”.*$/s, '$1');
+    await shortcut(firstShortcut);
+    const first = await stillToJoin();
+    check(first === named, `the button said "${named}" and opened "${first}"`);
+    await buyTicket();
+    await page.getByRole('button', { name: 'Demo guide' }).click();
+    await firstShortcut.filter({ hasText: '“' }).waitFor();
+    check(!(await firstShortcut.innerText()).includes(`“${first}”`), `the button still names "${first}", where the visitor has a ticket now`);
+    await shortcut(firstShortcut);
+    await stillToJoin();
+  });
+
+  await step('demo guide: a persona the visitor has renamed is not sent to join what they host', page, async () => {
+    check(longPath, 'needs the activity Demo hosted earlier');
+    const rename = async (name) => {
+      await v.go('/profile');
+      await page.getByLabel('Name shown to others').fill(name);
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await page.locator('h1.pagetitle', { hasText: name }).waitFor();
+    };
+    await rename('Alex');
+    try {
+      // What Demo hosts starts sooner than any sample with room, so it is the first the guide comes to.
+      await shortcut(firstShortcut);
+      await stillToJoin();
+    } finally {
+      // The checks after this one look for Demo by name.
+      await rename('Demo');
+    }
+  });
+
+  await step('demo guide: the 18+ door stays shut for the teenager, and the 16+ shortcut finds a door he has not been through', page, async () => {
+    await shortcut(/Try an 18\+ activity/);
+    await page.locator('.joinbox').getByText(/This one is for ages \d+ and up/).waitFor();
+    await shortcut(/Try a 16\+ one/);
+    await stillToJoin();
+    await buyTicket();
+    // Pressed again, it must not lead back to the door he has just been through.
+    await shortcut(/Try a 16\+ one/);
+    await stillToJoin();
+  });
+
   // ---- Logging in ----
 
   await step('a failed login leaves no error on the sign-up form', page, async () => {
@@ -637,6 +1225,28 @@ async function demoVisit(browser, size) {
     await page.getByRole('link', { name: 'Create an account' }).click();
     await page.getByRole('heading', { name: 'Join OTS' }).waitFor();
     check((await page.getByRole('alert').count()) === 0, 'the sign-up form opens with the error of the failed login');
+  });
+
+  await step('forms: a field that is empty or malformed is pointed out by the browser, and nothing is sent', page, async () => {
+    await v.go('/signup');
+    const email = page.getByLabel('E-mail');
+    await page.getByLabel('What should people call you?').fill('Nora Nomail');
+    await page.getByLabel(/^Password/).fill(PASSWORD);
+    await page.getByLabel(/or older/).check();
+    await page.evaluate(() => {
+      window.pointedOut = [];
+      document.addEventListener('invalid', (event) => window.pointedOut.push(event.target.type), true);
+    });
+    const create = page.getByRole('button', { name: 'Create my account' });
+    await create.click();
+    check(await email.evaluate((field) => field === document.activeElement && field.validity.valueMissing), 'the empty e-mail field should get the focus and the browser\'s message');
+    await email.fill('not an address');
+    await create.click();
+    check(await email.evaluate((field) => field === document.activeElement && field.validity.typeMismatch), 'the malformed e-mail should get the focus and the browser\'s message');
+    const pointedOut = await page.evaluate(() => window.pointedOut.join(','));
+    check(pointedOut === 'email,email', `the browser should have pointed at the e-mail field twice, it pointed at "${pointedOut}"`);
+    await page.waitForTimeout(300);
+    check((await page.getByRole('alert').count()) === 0 && (await page.locator('.topbar__me').count()) === 0, 'the form was sent although the browser found a field wrong');
   });
 
   await step('two-step login: the password comes first, the recovery codes stay until their own button, "copied" only when copied', page, async () => {
@@ -667,6 +1277,12 @@ async function demoVisit(browser, size) {
     await page.mouse.click(4, 4);
     await page.waitForTimeout(300);
     check((await codes.locator('.recovery li').count()) === 8, 'Escape or a press beside the dialog closed the recovery codes');
+    // Nor may such a press take the keyboard out of a dialog that stays.
+    await page.keyboard.press('Tab');
+    check(await codes.evaluate((dialog) => dialog.contains(document.activeElement)), 'Tab did not bring the keyboard into the recovery codes');
+    await page.mouse.click(4, 4);
+    await page.waitForTimeout(100);
+    check(await codes.evaluate((dialog) => dialog.contains(document.activeElement)), 'a press beside the recovery codes took the keyboard out of the dialog');
     check((await codes.getByRole('button', { name: 'Close' }).count()) === 0, 'the recovery codes dialog has a close button besides "I\'ve saved them"');
     // A browser that refuses the clipboard: nothing was copied, so nothing may say so.
     await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.reject(new Error('refused')) } }));
@@ -679,6 +1295,19 @@ async function demoVisit(browser, size) {
     check((await page.evaluate(() => window.copied.split('\n').length)) === 8, 'the copy should hold all eight codes');
     await codes.getByRole('button', { name: "I've saved them" }).click();
     await codes.waitFor({ state: 'detached' });
+  });
+
+  await step('demo guide: "Host an activity" leaves a visitor with an account of their own who they are', page, async () => {
+    const whoseProfile = async () => {
+      await v.go('/profile');
+      // The screen being left has a title of its own: read the one in the head of the profile.
+      return page.locator('.profilehead h1.pagetitle').innerText();
+    };
+    check((await whoseProfile()) === 'Tess Tester', 'needs the account that was signed up in the check before this one');
+    await shortcut(/Host an activity/);
+    await page.getByLabel('Title', { exact: true }).waitFor();
+    const now = await whoseProfile();
+    check(now === 'Tess Tester', `Tess Tester pressed "Host an activity" in the guide and is ${now} now`);
   });
 
   // ---- Checks that move the demo's clock come last ----
@@ -711,6 +1340,67 @@ async function demoVisit(browser, size) {
     await page.evaluate(() => window.otsDemo.skipTime(24 * 36));
     await page.evaluate(() => void window.dispatchEvent(new Event('focus')));
     await page.getByRole('heading', { name: 'Welcome back' }).waitFor();
+  });
+
+  // Five weeks on, every session has run out (see above).
+  const fiveWeeksPass = () => page.evaluate(() => window.otsDemo.skipTime(24 * 36));
+
+  await step('host form: what was typed is back after the session ended and the visitor logged in again, until it is sent or thrown away', page, async () => {
+    await page.getByRole('button', { name: 'Log in as Demo' }).click();
+    await page.locator('.topbar__me').waitFor();
+    await hostFormKeepsWhatWasTyped(page, v, stamp, fiveWeeksPass, false);
+  });
+
+  await step('profile: what was typed is back after the session ended and the visitor logged in again, until it is saved or discarded', page, async () => {
+    await profileKeepsWhatWasTyped(page, v, fiveWeeksPass);
+  });
+
+  await step('demo guide: "Open her door list" says so when the host has nothing coming up', page, async () => {
+    await shortcut(/Open her door list/);
+    check(/\/door$/.test(v.here()), `"Open her door list" should lead to a door list, the address is "${v.here()}"`);
+    // She calls everything off.
+    for (;;) {
+      await v.go('/hosting');
+      await page.locator('.hostrow').first().waitFor();
+      const upcoming = page.locator('.hostrow:not(.is-past) .hostrow__title');
+      if ((await upcoming.count()) === 0) break;
+      await upcoming.first().click();
+      await page.getByRole('button', { name: 'Cancel this activity' }).click();
+      const sure = page.getByRole('dialog', { name: 'Cancel this activity?' });
+      await sure.getByRole('button', { name: 'Cancel activity' }).click();
+      await sure.waitFor({ state: 'detached' });
+    }
+    await v.go('/');
+    await shortcut(/Open her door list/);
+    await toastSaying(page, 'has nothing coming up right now').waitFor();
+    await page.getByRole('heading', { name: 'Hosting' }).waitFor();
+  });
+
+  await step('demo guide: a long activity name wraps inside the shortcut that names it', page, async () => {
+    // The first shortcut names whatever the visitor can join next, so sooner or later it names something long.
+    const title = 'Board games, craft beer and far too many snacks, all evening long';
+    await v.become('Maya');
+    await v.host({ title });
+    await v.become('Demo');
+    let named = false;
+    for (let tries = 0; tries < 12 && !named; tries++) {
+      await page.getByRole('button', { name: 'Demo guide' }).click();
+      await firstShortcut.filter({ hasText: '“' }).waitFor();
+      const label = (await firstShortcut.innerText()).trim();
+      named = label.includes(title);
+      await firstShortcut.scrollIntoViewIfNeeded();
+      const wider = await guide.locator('.modal__body').evaluate((el) => el.scrollWidth - el.clientWidth);
+      check(wider <= 1, `the shortcut "${label}" makes the guide ${wider} px wider than its dialog`);
+      await insideScreen(page, firstShortcut, `the shortcut "${label}"`);
+      if (named) break;
+      // Something else comes first. The visitor goes there, and the guide moves on to the next one.
+      await shortcut(firstShortcut);
+      await stillToJoin();
+      await buyTicket();
+    }
+    check(named, 'the guide never named the activity with the long name, so nothing was checked');
+    await page.keyboard.press('Escape');
+    await guide.waitFor({ state: 'detached' });
   });
 
   await context.close();
@@ -997,6 +1687,61 @@ async function serverVisit(browser) {
     await page.getByRole('button', { name: 'Log in as Demo' }).click();
     await page.getByRole('heading', { name: 'Wallet' }).waitFor();
     check(v.here() === '/wallet', `after logging in the visitor should be back on the wallet, the address is "${v.here()}"`);
+  });
+
+  const loggedOutElsewhere = () => page.evaluate(() => fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }));
+
+  await step('server: what was typed into the host form is back after the session ended and the visitor logged in again', page, async () => {
+    await hostFormKeepsWhatWasTyped(page, v, stamp, loggedOutElsewhere, true);
+  });
+
+  await step('server: the same for the profile', page, async () => {
+    await profileKeepsWhatWasTyped(page, v, loggedOutElsewhere);
+  });
+
+  await step('server: a form that comes back while its payment was on its way says the activity may be on the map already', page, async () => {
+    const title = `Paid for while the page loaded anew ${stamp}`;
+    const sheet = await v.fillHostForm({ title });
+    // The server takes the payment and answers. The answer is held back, and the visitor loads the page anew meanwhile.
+    let arrived;
+    let letThrough;
+    const answered = new Promise((resolve) => (arrived = resolve));
+    const reloaded = new Promise((resolve) => (letThrough = resolve));
+    await page.route('**/api/activities', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      const response = await route.fetch();
+      arrived(response.status());
+      await reloaded;
+      await route.fulfill({ response }).catch(() => {});
+    });
+    await sheet.getByRole('button', { name: /Pay .* & publish/ }).click();
+    check((await answered) === 201, 'the server should have put the activity on the map');
+    await page.reload();
+    letThrough();
+    await page.unroute('**/api/activities');
+    const field = page.getByLabel('Title', { exact: true });
+    await field.waitFor();
+    check((await field.inputValue()) === title, `the form should be back as it was typed, the title reads "${await field.inputValue()}"`);
+    await page.getByText('This may be on the map already').waitFor();
+    check((await page.getByText('did not send').count()) === 0, 'the form says it was never sent, although the activity is on the map');
+    // The note leads to where the visitor can see for themselves.
+    await page.locator('.callout').getByRole('link', { name: 'what you host' }).click();
+    await page.locator('.page').getByText(title).first().waitFor();
+    await v.go('/host');
+    await page.getByRole('button', { name: 'Start over' }).click();
+    await page.reload();
+    await field.waitFor();
+    check((await field.inputValue()) === '' && (await page.getByText('This may be on the map already').count()) === 0, 'after "Start over" the form that was paid for came back once more');
+
+    // A payment the server refuses did not go through, and the form may say so.
+    const again = await v.fillHostForm({ title: `Refused and typed on ${stamp}` });
+    await again.locator('.method').nth(1).click();
+    await again.getByRole('button', { name: /Pay .* & publish/ }).click();
+    await again.getByRole('alert').waitFor();
+    await page.reload();
+    await page.getByText('Picking up where you left off').waitFor();
+    check((await page.getByText('This may be on the map already').count()) === 0, 'a payment that was refused left the form saying it may be on the map');
+    await page.getByRole('button', { name: 'Start over' }).click();
   });
 
   await step('server: a login in another tab is noticed when this tab is looked at again', page, async () => {

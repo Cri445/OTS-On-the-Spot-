@@ -2188,6 +2188,80 @@ textarea.input {
   color: #fff;
 }
 
+/* On the dark selected pin the icon takes the light blue a featured pin has: the dark tone of a vibe cannot be read there. */
+.pin-anchor.is-selected .pin .pin__icon {
+  color: var(--sky);
+}
+
+/* Reached with the keyboard, a price pin shows the ring: its anchor has no size to put one around. */
+.pin-anchor:focus-visible .pin {
+  outline: 3px solid var(--info);
+  outline-offset: 2px;
+}
+
+/* Where the price of a pin would lie on another pin, the pin stands as a dot in the colour of its vibe (the map decides which:
+   see pinsAsDots in maps.tsx). The dot takes a press well beyond its rim: as far as --reach, or as far as the map says the next
+   dot leaves room (--near). Pointed at, focused or selected it is a price pin again. */
+.pin-mini {
+  --reach: min(14px, var(--near, 14px));
+  position: absolute;
+  top: calc(-1 * var(--reach));
+  left: calc(-1 * var(--reach));
+  display: none;
+  place-items: center;
+  width: calc(2 * var(--reach));
+  height: calc(2 * var(--reach));
+  border-radius: 50%;
+}
+
+.pin-mini::before {
+  content: '';
+  width: 18px;
+  height: 18px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--pin, var(--ink));
+  box-shadow: 0 1px 5px rgba(7, 12, 46, 0.4);
+}
+
+.pin-mini.is-featured::before {
+  border-color: var(--navy);
+}
+
+.pin-mini.is-full::before {
+  border-color: var(--pin, var(--ink));
+  background: #e9eef7;
+}
+
+.pin-mini.is-approx::before {
+  outline: 2px dashed var(--pin, var(--ink));
+  outline-offset: 1px;
+}
+
+.pin-anchor.is-mini .pin-mini {
+  display: grid;
+}
+
+.pin-anchor.is-mini:not(:hover, :focus-visible, .is-hover) .pin {
+  visibility: hidden;
+  transform: translate(-50%, calc(-100% - 7px)) scale(0.4);
+}
+
+.pin-anchor.is-mini:is(:hover, :focus-visible, .is-hover) .pin-mini::before {
+  visibility: hidden;
+}
+
+/* The pin the keyboard is on comes to the front, as the one under the pointer does. */
+.pin-anchor:focus-visible {
+  z-index: 100000 !important;
+}
+
+@media (pointer: coarse) {
+  .pin-mini {
+    --reach: min(22px, var(--near, 22px));
+  }
+}
+
 .pin-dot {
   position: absolute;
   width: 28px;
@@ -3002,8 +3076,17 @@ textarea.input {
   background: var(--card);
 }
 
+/* What is over steps back: its picture fades, its words stay readable. */
 .hostrow.is-past {
-  opacity: 0.7;
+  background: #f6f8fc;
+}
+
+.hostrow.is-past > :not(.hostrow__body) {
+  opacity: 0.6;
+}
+
+.hostrow.is-past .hostrow__title {
+  color: var(--text-soft);
 }
 
 .hostrow__body {
@@ -3887,6 +3970,24 @@ a.hostline:hover strong {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* The first shortcut names an activity. A long name wraps inside its card, so the guide is never wider than a phone. */
+.try__actions {
+  min-width: 0;
+}
+
+.try__actions .btn {
+  height: auto;
+  min-height: 36px;
+  padding-block: 6px;
+  line-height: 1.25;
+  white-space: normal;
+  text-align: left;
+}
+
+.try__actions .btn svg {
+  flex: none;
 }
 
 .guide__foot {

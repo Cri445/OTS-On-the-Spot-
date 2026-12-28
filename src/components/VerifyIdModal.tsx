@@ -3,7 +3,7 @@ import { BadgeCheck, Camera, IdCard, ScanLine } from 'lucide-react';
 import type { Me } from '../../shared/types';
 import { errorMessage, post } from '../api';
 import { useApp } from '../app-context';
-import { DemoNote, Modal, Spinner } from './ui';
+import { DemoNote, Form, Modal, Spinner } from './ui';
 
 type Step = 'details' | 'document' | 'checking' | 'done';
 
@@ -22,8 +22,7 @@ export function VerifyIdModal({ onClose, onVerified }: { onClose: () => void; on
   const [error, setError] = useState<string | null>(null);
   const file = useRef<HTMLInputElement>(null);
 
-  function next(e: React.FormEvent) {
-    e.preventDefault();
+  function next() {
     if (legalName.trim().length < 3) return setError('Enter your full legal name, as on your ID.');
     if (!birthDate) return setError('Enter your date of birth.');
     setError(null);
@@ -57,7 +56,7 @@ export function VerifyIdModal({ onClose, onVerified }: { onClose: () => void; on
   return (
     <Modal title="Verify your ID" onClose={step === 'checking' ? () => {} : onClose}>
       {step === 'details' && (
-        <form onSubmit={next} className="stack">
+        <Form onSubmit={next} className="stack">
           <p className="lede">
             Verified members can join ID-only activities, including ones with an age limit. Hosts of those activities see your legal name on their door list — nobody else does, and nobody sees your date of birth.
           </p>
@@ -75,7 +74,7 @@ export function VerifyIdModal({ onClose, onVerified }: { onClose: () => void; on
             </p>
           )}
           <button className="btn btn--primary btn--block">Continue</button>
-        </form>
+        </Form>
       )}
 
       {step === 'document' && (

@@ -4,12 +4,12 @@ import type { AppConfig, Me } from '../shared/types';
 import { useLocation, useNavigate } from 'react-router';
 import { api, errorMessage, onAuthLost, post } from './api';
 import { Intro, LogoMark, shouldPlayIntro } from './components/Logo';
-import { forgetDemoWelcome, takeDemoWelcome } from './lib/demo-welcome';
-
-// The demo guide's "Start the demo over" reaches it through here.
-export { forgetDemoWelcome };
+import { takeDemoWelcome } from './lib/demo-welcome';
+import { dropAllDrafts } from './lib/drafts';
 
 type ToastKind = 'ok' | 'error' | 'info';
+/** What a visitor reads when their session ended behind their back. */
+const LOGGED_OUT = 'You were logged out. Log in to carry on.';
 interface Toast {
   id: number;
   kind: ToastKind;
@@ -82,12 +82,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const toast = useCallback((text: string, kind: ToastKind = 'ok') => {
     const id = nextId.current++;
-    setToasts((list) => [...list.slice(-2), { id, kind, text }]);
+    // The screen whose call the server refused reports these words too (see onAuthLost). Once on screen is enough.
+    setToasts((list) => (text === LOGGED_OUT && list.some((t) => t.text === text) ? list : [...list.slice(-2), { id, kind, text }]));
     setTimeout(() => setToasts((list) => list.filter((t) => t.id !== id)), 4500);
   }, []);
 
   const logout = useCallback(async () => {
     await post('/auth/logout');
+    // Whoever logs out on purpose is done here; what they left half typed is not for the next person at this tab.
+    dropAllDrafts();
     setUser(null);
   }, [setUser]);
 
@@ -97,15 +100,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const location = useLocation();
   const latest = useRef({ user, navigate, here: '' });
   latest.current = { user, navigate, here: location.pathname + location.search };
+  // From the moment the session is found gone until somebody is logged in again.
+  const sessionLost = useRef(false);
+  if (user) sessionLost.current = false;
   useEffect(() => {
     onAuthLost(() => {
       const now = latest.current;
-      // Several calls can be refused at once; the first one does the work.
-      if (!now.user) return;
+      // Several calls can be refused at once; the first one does the work, and all of them are told the same words.
+      if (!now.user) return sessionLost.current ? LOGGED_OUT : undefined;
       now.user = null;
+      sessionLost.current = true;
       setUser(null);
-      toast('You were logged out. Log in to carry on.', 'info');
+      toast(LOGGED_OUT, 'info');
       now.navigate(`/login?next=${encodeURIComponent(now.here)}`, { replace: true });
+      return LOGGED_OUT;
     });
     return () => onAuthLost(null);
   }, [setUser, toast]);
