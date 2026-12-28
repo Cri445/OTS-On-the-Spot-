@@ -6,7 +6,7 @@ import { MAX_UPCOMING_SAMPLES, ensureDemoData } from '../demo';
 import { SAMPLE_IDS } from '../demo-places';
 import {
   CLEAR_OF_DEMO_CITY_KM, PIN_REACH_KM, WORLD_HOSTS, WORLD_SIZE, WORLD_TEMPLATES,
-  ensureDemoWorld, generateWorld, kmApart, seededRandom, utcOffsetAt, worldAddress, type WorldActivity,
+  ensureDemoWorld, generateWorld, kmApart, priceFor, seededRandom, utcOffsetAt, worldAddress, type WorldActivity,
 } from '../demo-world';
 import { CONTINENTS, WORLD_CITIES, type ContinentId, type WorldCity } from '../demo-world-cities';
 import { DRAWING_TYPE } from '../images';
@@ -257,8 +257,9 @@ test('world: prices, spots, who gets in, who hosts', () => {
     assert.ok(free >= w.length * 0.1 && free <= w.length * 0.4, `seed ${seed}: ${free} of ${w.length} are free`);
     for (const a of w) {
       const t = WORLD_TEMPLATES.find((x) => x.id === a.template)!;
-      assert.ok(t.usd.includes(a.input.priceCents), `"${a.input.title}" costs ${a.input.priceCents}`);
-      assert.ok(a.input.priceCents === 0 || (a.input.priceCents >= 200 && a.input.priceCents <= 2000), 'a friendly amount');
+      // Every price is one of the template's, as priceFor gives it for the country.
+      assert.ok(t.usd.map((usd) => priceFor(usd, a.city.country)).includes(a.input.priceCents), `"${a.input.title}" costs ${a.input.priceCents}`);
+      assert.equal(a.input.priceCents === 0, t.usd.includes(0), 'what is free is free, what costs something costs something');
       assert.ok(t.spots.includes(a.input.capacity));
       assert.ok(a.going >= 0 && a.going < a.input.capacity && a.going <= 6, `"${a.input.title}": ${a.going} of ${a.input.capacity} going`);
       // An age can only be checked against an ID.
@@ -277,6 +278,12 @@ test('world: prices, spots, who gets in, who hosts', () => {
     assert.ok(w.some((a) => a.picture && !a.picture.drawn) && w.some((a) => a.picture?.drawn) && w.some((a) => !a.picture), 'photographs, drawings and neither');
   }
   assert.ok(SEEDS.some((seed) => world(seed).some((a) => a.featured)));
+  // Free, or a friendly amount: two to twenty dollars, never now one and now the other. And what is free is free everywhere.
+  for (const t of WORLD_TEMPLATES) {
+    assert.ok(t.usd.length > 0 && t.usd.every((usd) => usd === 0 || (usd >= 200 && usd <= 2000 && usd % 100 === 0)), `${t.id}: ${t.usd}`);
+    assert.ok(!t.usd.includes(0) || t.usd.length === 1, `${t.id} is free or it is not`);
+  }
+  for (const country of ['US', 'JP', 'NG', 'BR', 'FR']) assert.equal(priceFor(0, country), 0);
   // Where the youngest member is older than an age limit, the limit moves up with it.
   const older = generateWorld({ random: seededRandom(1), now: NOW, youngest: 18 });
   assert.deepEqual(new Set(older.map((a) => a.input.minAge)), new Set([null, 18]));

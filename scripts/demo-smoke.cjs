@@ -1846,9 +1846,162 @@ async function keptCopyVisit(browser) {
   await context.close();
 }
 
+/** How many sample activities each demo city has (SAMPLES in server/demo.ts). */
+const SAMPLES_PER_DEMO_CITY = 21;
+/** The continents people live on, as the table of cities names them. */
+const CONTINENTS = { AF: 'Africa', AS: 'Asia', EU: 'Europe', NA: 'North America', SA: 'South America', OC: 'Oceania' };
+
+/**
+ * The cities sample activities are made up in, read from the table the server uses. Longest names first, so
+ * that an activity in San Salvador is not taken for one in Salvador.
+ */
+function worldCities() {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'server', 'demo-world-cities.ts'), 'utf8');
+  const rows = [...source.matchAll(/\{ name: '((?:[^'\\]|\\.)+)', country: '[A-Z]{2}', continent: '([A-Z]{2})', lat: -?[\d.]+, lng: -?[\d.]+ \}/g)];
+  return rows.map(([, name, continent]) => ({ name: name.replace(/\\(.)/g, '$1'), continent })).sort((a, b) => b.name.length - a.name.length);
+}
+
+/** The city of the world an activity says it is in, going by its title: "Chess in a park in Lagos, all levels". */
+function cityInTitle(title, cities) {
+  const letter = /\p{L}/u;
+  return cities.find(({ name }) => {
+    const at = title.indexOf(name);
+    // A word of its own: Cali, not California.
+    return at >= 0 && !letter.test(title[at - 1] ?? ' ') && !letter.test(title[at + name.length] ?? ' ');
+  });
+}
+
+/**
+ * Sample activities all over the world: a new demo has them on every continent, next to the four demo cities,
+ * and a demo that is started over gets a different set.
+ */
+async function worldVisit(browser) {
+  console.log('\nSample activities all over the world');
+  const { context, page } = await openWindow(browser);
+  const cities = worldCities();
+  const demo = demoCities();
+  const heading = page.locator('.listhead h1');
+  const jump = page.locator('.citypick select');
+
+  /** Zoom the map out as far as it goes and read every pin: the ones of the world with their city, and the others. */
+  const pinsOfTheWorld = async () => {
+    const zoomOut = page.locator('.leaflet-control-zoom-out');
+    for (let clicks = 0; !(await zoomOut.evaluate((button) => button.classList.contains('leaflet-disabled'))); clicks++) {
+      check(clicks <= 25, 'the zoom-out button never ran out');
+      await zoomOut.click();
+      await sleep(350);
+    }
+    // The whole world is in view now. Wait until the list has counted it, and the count stays.
+    let titles = [];
+    for (let same = 0, tries = 0; same < 3; tries++) {
+      check(tries < 40, `the map never settled when zoomed all the way out: ${titles.length} pins, "${await heading.textContent()}"`);
+      await sleep(500);
+      const now = await pins(page).evaluateAll((anchors) => anchors.map((anchor) => anchor.title));
+      const listed = Number(/^(\d+) activit/.exec(await heading.textContent())?.[1]);
+      same = now.length === titles.length && listed === now.length ? same + 1 : 0;
+      titles = now;
+    }
+    const world = titles.map((title) => ({ title, city: cityInTitle(title, cities) })).filter((pin) => pin.city);
+    return { world, others: titles.filter((title) => !cityInTitle(title, cities)) };
+  };
+
+  /** What a world has to be, wherever it came from. */
+  const checkWorld = ({ world, others }, what) => {
+    check(world.length >= 150 && world.length <= 200, `${what} should have 150 to 200 sample activities in the cities of the world, it has ${world.length}`);
+    const perCity = new Map();
+    for (const pin of world) perCity.set(pin.city.name, (perCity.get(pin.city.name) ?? 0) + 1);
+    const crowded = [...perCity].filter(([, count]) => count > 3);
+    check(crowded.length === 0, `a city should have one to three activities, but: ${crowded.map(([name, count]) => `${name} ${count}`).join(', ')}`);
+    for (const [id, name] of Object.entries(CONTINENTS)) {
+      const here = [...perCity.keys()].filter((city) => cities.find((c) => c.name === city).continent === id);
+      check(here.length >= 5, `${what} should have activities all over ${name}, it has them in ${here.length} cities: ${here.join(', ')}`);
+    }
+    // The four demo cities keep the full set each: every sample once in every city.
+    check(others.length === demo.length * SAMPLES_PER_DEMO_CITY, `next to the world, the ${demo.length} demo cities should have ${demo.length * SAMPLES_PER_DEMO_CITY} activities, there are ${others.length}`);
+    const perTitle = new Map();
+    for (const title of others) perTitle.set(title, (perTitle.get(title) ?? 0) + 1);
+    const uneven = [...perTitle].filter(([, count]) => count !== demo.length);
+    check(perTitle.size === SAMPLES_PER_DEMO_CITY && uneven.length === 0, `every sample should be in each demo city once, but: ${uneven.map(([title, count]) => `"${title}" ${count} times`).join(', ') || `${perTitle.size} different ones`}`);
+  };
+
+  let first = null;
+  await step('world: a new demo has sample activities in cities on every continent', page, async () => {
+    await page.goto(baseUrl);
+    await waitForMap(page);
+    await page.locator('.topbar__me').waitFor();
+    check((await pins(page).count()) === SAMPLES_PER_DEMO_CITY, `the map should open on its own city with ${SAMPLES_PER_DEMO_CITY} activities, it shows ${await pins(page).count()}`);
+    first = await pinsOfTheWorld();
+    checkWorld(first, 'a new demo');
+    // Dots where prices would lie on each other, and something of every kind to see.
+    const dots = await page.locator('.leaflet-marker-icon.is-mini').count();
+    check(dots > first.world.length / 2, `from this far out most pins should stand as dots, ${dots} of ${first.world.length + first.others.length} do`);
+  });
+
+  await step('world: each demo city still shows its own activities and nothing else', page, async () => {
+    for (const city of demo) {
+      await jump.selectOption(city.id);
+      await page.waitForFunction((count) => document.querySelector('.listhead h1')?.textContent.startsWith(`${count} activities`), SAMPLES_PER_DEMO_CITY);
+      await sleep(600);
+      const titles = await pins(page).evaluateAll((anchors) => anchors.map((anchor) => anchor.title));
+      const strangers = titles.filter((title) => cityInTitle(title, cities));
+      check(titles.length === SAMPLES_PER_DEMO_CITY && strangers.length === 0, `${city.name} should have its ${SAMPLES_PER_DEMO_CITY} activities around it, it has ${titles.length}${strangers.length ? `, among them "${strangers[0]}"` : ''}`);
+    }
+  });
+
+  await step('world: "Take me there" leads to an activity far away, which gives its meeting point to guests only', page, async () => {
+    // One that is free and open to anyone, so that joining takes a single press.
+    const chosen = first.world.find((pin) => /^(Chess in a park|Book swap|Dog walk meet-up|Litter pick and lemonade) in /.test(pin.title));
+    check(chosen, 'expected a free activity for everyone somewhere in the world');
+    await page.getByLabel('Search activities').fill(chosen.title);
+    // The map is still over a demo city, and what was searched for is on another continent or at least in another town.
+    const empty = page.locator('.explore__list .empty', { hasText: 'Nothing in this part of the map' });
+    await empty.waitFor();
+    const line = (await empty.locator('p').first().textContent()).trim();
+    check(/^1 activity elsewhere, [\d,.]+ k?m from here\.$/.test(line), `the list should say how far the one match is, it says "${line}"`);
+    await empty.getByRole('button', { name: 'Take me there' }).click();
+    const card = page.locator('.explore__list .acard', { hasText: chosen.title });
+    await card.waitFor();
+    check((await pins(page).count()) === 1, 'the map should show the one activity that was searched for');
+    check(await page.locator('.leaflet-marker-icon .pin.is-approx').count(), 'the pin should be drawn as a rough area');
+    await card.click();
+    await page.getByRole('heading', { level: 1, name: chosen.title }).waitFor();
+    const where = page.locator('.facts div', { hasText: 'Where' }).locator('dd');
+    const before = (await where.innerText()).replace(/\s+/g, ' ');
+    check(/Exact address after you join/.test(before) && /rough area/.test(before), `a stranger should not be told the meeting point, the page says "${before}"`);
+    check(/free/i.test(await page.locator('.joinbox').innerText()), 'this one should be free');
+    await page.getByRole('button', { name: 'Join for free' }).click();
+    await page.getByRole('dialog', { name: 'Join for free' }).getByRole('button', { name: 'Confirm my spot' }).click();
+    await page.locator('.joinbox--in').waitFor();
+    const after = (await where.innerText()).replace(/\s+/g, ' ').trim();
+    check(after === `Sample meeting point near the centre of ${chosen.city.name}`, `a guest should be given the meeting point, and one that claims no more than it knows: "${after}"`);
+    // Back at the map, with the search put away for whoever comes next.
+    await nav(page, 'Explore').click();
+    await page.getByLabel('Search activities').fill('');
+    await waitForMap(page);
+  });
+
+  await step('world: starting the demo over brings a different world', page, async () => {
+    await Promise.all([page.waitForEvent('load'), page.evaluate(() => void window.otsDemo.reset())]);
+    await page.locator('.topbar__me').waitFor({ timeout: 30_000 });
+    await waitForMap(page);
+    const second = await pinsOfTheWorld();
+    checkWorld(second, 'a demo that was started over');
+    const before = new Set(first.world.map((pin) => pin.title));
+    const again = second.world.filter((pin) => before.has(pin.title)).length;
+    check(again < second.world.length / 4, `a demo that is started over should get a world of its own, but ${again} of its ${second.world.length} activities were in the last one too`);
+    const citiesBefore = new Set(first.world.map((pin) => pin.city.name));
+    const citiesNow = new Set(second.world.map((pin) => pin.city.name));
+    const newCities = [...citiesNow].filter((name) => !citiesBefore.has(name)).length;
+    check(newCities >= 10, `a different world is in other cities too, but only ${newCities} of its ${citiesNow.size} cities are new`);
+  });
+
+  await context.close();
+}
+
 /** Every visit, by the name SMOKE_ONLY knows it under. Each starts with a browser window of its own. */
 const VISITS = {
   full: fullVisit,
+  world: worldVisit,
   offline: offlineMapVisit,
   'map-data-hiccup': mapDataHiccupVisit,
   'tile-hiccup': tileHiccupVisit,
