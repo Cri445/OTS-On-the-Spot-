@@ -429,8 +429,9 @@ export function updateActivity(ctx: Ctx, host: UserRow, id: number, body: unknow
   const before = currencyOf(ctx, row);
   const placedAnew = changed('lat') || changed('lng') || next.country !== undefined;
   const currency = row.taken === 0 && placedAnew ? moneyAt(ctx, next.lat, next.lng, next.country).currency : before;
-  if (currency !== before && next.priceCents !== 0 && !sent.has('priceCents')) {
-    // 12 dollars are not 12 yen. An amount is never carried into another currency by itself.
+  if (currency !== before && next.priceCents !== 0 && (!sent.has('priceCents') || next.expectedCurrency === undefined)) {
+    // 12 dollars are not 12 yen. An amount is never carried into another currency by itself. A price that comes
+    // without the money it is meant in cannot be told from one that was carried over, and is not guessed at either.
     throw new HttpError(409, `The pin is now in a place that pays in ${named(currency)}, not ${named(before)}. Set the price again in ${named(currency)}.`, 'currency_changed');
   }
   checkShown(next.expectedCurrency, currency);
