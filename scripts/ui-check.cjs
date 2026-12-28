@@ -1018,8 +1018,20 @@ async function globeSteps(browser, page, v, size) {
       check(view.marks.flatMap((mark) => mark.ids).length === found.length, `the search finds ${found.length} activities, the globe marks ${view.marks.flatMap((mark) => mark.ids).length}`);
       await ball.focus();
       const single = () => showing(view).find((mark) => mark.ids.length === 1 && mark.ids[0] === alone.id && seenAt(view, mark).facing > 0.3);
-      for (let turns = 0; turns < 12 && !single(); turns++) {
-        await page.keyboard.press('Shift+ArrowRight');
+      // The keyboard turns the globe towards it, wherever on Earth it is. Up or down first: a place far in the south
+      // never faces a globe that looks at the north, and how far one press turns sideways depends on how near a pole
+      // the globe looks. A press that carries the globe past the place is followed by smaller ones.
+      const fine = { lat: false, lng: false };
+      const before = { lat: 0, lng: 0 };
+      for (let turns = 0; turns < 60 && !single(); turns++) {
+        const up = alone.lat - view.lat;
+        const sideways = ((alone.lng - view.lng + 540) % 360) - 180;
+        const axis = Math.abs(up) > 15 ? 'lat' : 'lng';
+        const want = axis === 'lat' ? up : sideways;
+        if (before[axis] && Math.sign(want) !== Math.sign(before[axis])) fine[axis] = true;
+        before[axis] = want;
+        const key = axis === 'lat' ? (want > 0 ? 'ArrowUp' : 'ArrowDown') : want > 0 ? 'ArrowRight' : 'ArrowLeft';
+        await page.keyboard.press(fine[axis] ? key : `Shift+${key}`);
         await page.waitForTimeout(80);
         view = await globeAtRest(page);
       }
