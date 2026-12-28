@@ -506,12 +506,6 @@ small {
   box-shadow: 0 6px 16px rgba(28, 71, 179, 0.28);
 }
 
-/* A button as wide as its card has room for more triangles across than one as wide as its words: with the same strip
-   on both, the triangles of the one would be dust or those of the other as tall as the button. */
-.btn--primary.btn--block {
-  background: var(--tri-btn-wide), var(--grad-action) border-box;
-}
-
 .btn--primary:hover:not(:disabled) {
   filter: brightness(1.12);
 }
@@ -565,6 +559,14 @@ small {
 
 .btn--block {
   width: 100%;
+}
+
+/* A button as wide as its card has room for more triangles across than one as wide as its words: with the same strip
+   on both, the triangles of the one would be dust or those of the other as tall as the button. A stack stretches
+   whatever stands in it, so a button there is as wide as its card without saying so ("Save" on the profile). */
+.btn--primary.btn--block,
+.stack > .btn--primary {
+  background: var(--tri-btn-wide), var(--grad-action) border-box;
 }
 
 .btn--lg {
