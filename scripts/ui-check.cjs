@@ -2761,7 +2761,7 @@ async function demoVisit(browser, size) {
   await globeSteps(browser, page, v, size);
 
   // The buttons that zoom are on the laptop's map; on a phone two fingers zoom, and the map is taken down the same way.
-  if (!v.phone) await step('map: leaving the page in the middle of a zoom leaves no error behind', page, async () => {
+  if (!v.phone) await step('map: leaving the page in the middle of a zoom, or just after the window changed its size, leaves no error behind', page, async () => {
     // Loaded anew, the map is the flat one with its buttons, whatever the checks before this one left up.
     await v.go('/');
     await page.reload();
@@ -2780,6 +2780,19 @@ async function demoVisit(browser, size) {
       await page.waitForTimeout(500);
     }
     check(problems.length === before, `leaving the map during a zoom: ${problems.slice(before).join(' | ')}`);
+    // The same for a window that changed its size: the map tells whoever listens a fifth of a second later.
+    for (const wait of [0, 40, 120]) {
+      await v.go('/');
+      await page.locator('.explore__map .leaflet-marker-icon').first().waitFor({ state: 'attached' });
+      await page.waitForTimeout(400);
+      await page.setViewportSize({ width: size.viewport.width - 60, height: size.viewport.height - 40 });
+      await page.waitForTimeout(wait);
+      await v.go('/wallet');
+      await page.getByRole('heading', { level: 1, name: 'Wallet' }).waitFor();
+      await page.waitForTimeout(600);
+      await page.setViewportSize(size.viewport);
+    }
+    check(problems.length === before, `leaving the map just after the window changed its size: ${problems.slice(before).join(' | ')}`);
     await v.go('/');
     // Loaded anew, the map is where every other check expects it.
     await page.reload();
