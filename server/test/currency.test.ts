@@ -88,6 +88,8 @@ scenario('currency: a host whose screen showed other money than the pin is in pa
   const stale = await host.post('/activities', t.activity({ ...ZURICH, priceCents: 1200, expectedCurrency: 'USD' }));
   assert.deepEqual([stale.status, stale.body.error.code], [409, 'currency_changed']);
   assert.match(stale.body.error.message, /CHF/);
+  // Said in words a host knows, with the codes for whoever needs them.
+  assert.equal(stale.body.error.message, 'This place pays in Swiss francs (CHF), not US dollars (USD). Check the price, then send it again.');
   assert.deepEqual(charges(t), [], 'no listing fee was taken');
   assert.equal((await host.get('/hosting')).body.activities.length, 0);
 
@@ -308,6 +310,7 @@ scenario('moving the pin: until someone has joined, another country means anothe
   const moved = await host.patch(`/activities/${id}`, { ...TOKYO, address: 'Tokyo Station' });
   assert.deepEqual([moved.status, moved.body.error.code], [409, 'currency_changed']);
   assert.match(moved.body.error.message, /JPY/);
+  assert.equal(moved.body.error.message, 'The pin is now in a place that pays in Japanese yen (JPY), not US dollars (USD). Set the price again in Japanese yen (JPY).');
   assert.deepEqual([await currency(), (await activityOf(host, id)).priceCents], ['USD', 1200], 'nothing was changed');
 
   // With a price it moves, and the limits are those of the new currency.
