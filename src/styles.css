@@ -126,6 +126,14 @@ body::before {
   pointer-events: none;
 }
 
+/* On paper a browser leaves every background away unless it is told that they matter. Here they do: the words that
+   stand on the page itself are light, written for the galaxy, and without it they are pale grey on white. So a
+   printed page keeps its fades and its triangles and looks as it does on the screen. */
+:root {
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
 body.no-scroll {
   overflow: hidden;
 }
