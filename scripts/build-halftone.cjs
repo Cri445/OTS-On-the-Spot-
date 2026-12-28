@@ -49,7 +49,14 @@ function chance(a, b, salt) {
   return (n >>> 0) / 4294967296;
 }
 
-const number = (n) => String(Math.round(n * 10) / 10);
+// Places are written in tenths of a unit: a twentieth of a pixel or less on any screen.
+const tenths = (n) => Math.round(n * 10);
+/** Numbers one after the other as a path takes them, as short as they can be written: ".5" for 0.5, and no space before a minus. */
+const numbers = (...all) =>
+  all
+    .map((n) => String(n / 10).replace(/^(-?)0\./, '$1.'))
+    .map((text, i) => (i > 0 && !text.startsWith('-') ? ` ${text}` : text))
+    .join('');
 
 /**
  * A strip of the field, `columns` triangles wide. It is `columns * RISE` units wide and repeats downwards.
@@ -59,6 +66,9 @@ function strip(columns, { rows = ROWS, grow = 1, from = SMALLEST, to = LARGEST }
   const width = columns * RISE;
   const height = rows * SIDE;
   let d = '';
+  // Where the triangle before began: each one is written as steps from there, which takes fewer digits than its place
+  // on the strip. The first of a column has nothing before it and is written by its place.
+  let before = null;
 
   function triangle(a, b, c, column, row, kind) {
     const middle = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3];
@@ -66,15 +76,20 @@ function strip(columns, { rows = ROWS, grow = 1, from = SMALLEST, to = LARGEST }
     const stray = (chance(wrap(row, rows), column * 2 + kind, 11) * 2 - 1) * WOBBLE;
     const size = Math.min(0.97, from + (to - from) * along ** grow + stray);
     if (size < LEAST) return;
-    const corners = [a, b, c].map((p) => [middle[0] + (p[0] - middle[0]) * size, middle[1] + (p[1] - middle[1]) * size]);
+    const [top, foot, tip] = [a, b, c].map((p) => [tenths(middle[0] + (p[0] - middle[0]) * size), tenths(middle[1] + (p[1] - middle[1]) * size)]);
     // Only what shows in the strip is drawn; a triangle the top or bottom edge cuts is drawn at both.
-    if (Math.max(...corners.map((p) => p[1])) <= 0 || Math.min(...corners.map((p) => p[1])) >= height) return;
-    d += `M${number(corners[0][0])} ${number(corners[0][1])}L${number(corners[1][0])} ${number(corners[1][1])}L${number(corners[2][0])} ${number(corners[2][1])}Z`;
+    if (foot[1] <= 0 || top[1] >= height * 10) return;
+    // Down its upright side, across to its tip, and closed: "m" and "l" count from where the pen is, and closing puts it back at the start.
+    d += `${before ? `m${numbers(top[0] - before[0], top[1] - before[1])}` : `M${numbers(...top)}`}v${numbers(foot[1] - top[1])}l${numbers(tip[0] - foot[0], tip[1] - foot[1])}z`;
+    before = top;
   }
 
   for (let column = 0; column < columns; column += 1) {
     const left = column * RISE;
     const right = left + RISE;
+    // Every column starts from its place on the strip again, so that whatever a browser loses in adding up the steps
+    // never grows across the strip.
+    before = null;
     // On every second upright line the corners sit half a side lower.
     const onLeft = (column % 2) * (SIDE / 2);
     const onRight = ((column + 1) % 2) * (SIDE / 2);
