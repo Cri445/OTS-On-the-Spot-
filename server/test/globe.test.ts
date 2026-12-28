@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { WELL_SEEN, angleBetween, boxAround, depthOf, facingMost, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, stepTowards, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomAtDepth, zoomOfRadius } from '../../src/lib/globe-math';
+import { WELL_SEEN, angleBetween, boxAround, depthOf, facingMost, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, stepTowards, turnedTo, viewBetween, wholeEarthZoom, worldOrder, wrapLng, zoomAtDepth, zoomOfRadius } from '../../src/lib/globe-math';
 import { countryAt, placeName, theWorld } from '../../src/lib/globe-world';
 
 /*
@@ -336,6 +336,45 @@ test('globe: at the hand-over the place under the pointer is the same on both ma
   const middle = flatWith(BERLIN, 0, 0, 4);
   close(middle.lat, BERLIN.lat, 1e-9, 'the latitude of a hand-over about the middle');
   close(middle.lng, BERLIN.lng, 1e-9, 'the longitude of a hand-over about the middle');
+});
+
+// ---- The list of the world ----
+
+test('globe: the list of the world begins with what is featured and nearest to the middle of the globe, and no title follows itself', () => {
+  let ids = 0;
+  const on = (title: string, at: { lat: number; lng: number }, featured = false, startsAt = '2030-01-01T18:00:00.000Z') => ({ id: ++ids, title, ...at, featured, startsAt });
+  const cities = [NEW_YORK, ZURICH, BERLIN, LONDON];
+  const all = [
+    // The server lists what is featured first and then the soonest: the same party in four cities comes four times in a row.
+    ...cities.map((city) => on('Rooftop house party', city, true)),
+    ...cities.map((city) => on('Board games', city, true)),
+    on('Swim in Sydney', SYDNEY),
+    ...[NEW_YORK, LONDON].map((city) => on('Morning run', city)),
+    on('Walk in Paris', { lat: 48.86, lng: 2.35 }),
+  ];
+  const titles = (middle: { lat: number; lng: number }) => worldOrder(all, middle).map((one) => `${one.title} ${cities.indexOf(cities.find((city) => city.lat === one.lat)!)}`);
+
+  const fromLondon = worldOrder(all, LONDON);
+  assert.equal(fromLondon.length, all.length, 'the order leaves something out or names something twice');
+  assert.deepEqual([...fromLondon].sort((a, b) => a.id - b.id), all, 'the order does not hold what the list held');
+  assert.ok(fromLondon.slice(0, 8).every((one) => one.featured) && fromLondon.slice(8).every((one) => !one.featured), 'what is featured does not come first');
+  for (const [i, one] of fromLondon.entries()) assert.ok(i === 0 || one.title !== fromLondon[i - 1].title, `"${one.title}" follows itself in the list of the world`);
+  // Round the Earth from the middle of the globe: London's two, then those of the next city, and New York's last of what is featured.
+  assert.deepEqual(titles(LONDON).slice(0, 4).map((line) => line.slice(-1)), ['3', '3', '1', '1'], 'seen from London, London and then Zürich, which is nearer than Berlin');
+  assert.deepEqual(titles(LONDON).slice(6, 8).map((line) => line.slice(-1)), ['0', '0'], 'seen from London, New York is the last of what is featured');
+  assert.deepEqual(titles(NEW_YORK).slice(0, 2).map((line) => line.slice(-1)), ['0', '0'], 'seen from New York, New York first');
+  // After what is featured: the nearest first. From London that is London's run, then Paris; Sydney is the last.
+  assert.deepEqual(fromLondon.slice(8, 10).map((one) => one.title), ['Morning run', 'Walk in Paris']);
+  assert.equal(fromLondon[fromLondon.length - 1].title, 'Swim in Sydney');
+  assert.equal(worldOrder(all, SYDNEY).find((one) => !one.featured)!.title, 'Swim in Sydney', 'seen from Sydney, the swim is the first that is not featured');
+
+  // The same sample in one place only, twice: it cannot but follow itself, and nothing is lost.
+  const twice = [on('Twin', BERLIN), on('Twin', BERLIN), on('Twin', BERLIN, true)];
+  assert.deepEqual(worldOrder(twice, BERLIN).map((one) => one.featured), [true, false, false]);
+  // Equally near: the sooner first.
+  const sooner = [on('Late', BERLIN, false, '2030-01-02T18:00:00.000Z'), on('Early', BERLIN, false, '2030-01-01T08:00:00.000Z')];
+  assert.deepEqual(worldOrder(sooner, ZURICH).map((one) => one.title), ['Early', 'Late']);
+  assert.deepEqual(worldOrder([], BERLIN), []);
 });
 
 // ---- The keyboard on the marks ----

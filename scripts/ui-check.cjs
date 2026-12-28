@@ -1211,6 +1211,55 @@ async function globeSteps(browser, page, v, size) {
     check(await hasFocus(ball), 'Escape on a mark should bring the keyboard back to the globe itself');
   });
 
+  await step('globe: the list of the world begins with what is featured and nearest to the middle of the globe, no title follows itself, and it follows the globe when it is turned', page, async () => {
+    await overHome();
+    let view = await wholeWorld();
+    const listed = await listedByServer();
+    const byId = new Map(listed.map((activity) => [activity.id, activity]));
+    const showList = async (wanted) => {
+      if (v.phone && ((await page.locator('.explore').getAttribute('data-view')) === 'list') !== wanted) await page.locator('.viewtoggle').click();
+    };
+    /** The cards of the list as they stand, held against the order the list of the world keeps, seen from the middle of the globe. */
+    const inOrder = async (seen, when) => {
+      await showList(true);
+      await page.locator('.explore__list .acard').first().waitFor();
+      const cards = (await page.locator('.explore__list .cards > li').evaluateAll((all) => all.map((card) => Number(card.id.replace('card-', ''))))).map((id) => byId.get(id));
+      check(cards.length === Math.min(40, listed.length) && cards.every(Boolean) && new Set(cards).size === cards.length, `${when} the list of the world shows ${cards.length} cards of ${listed.length} activities, some twice or unknown to the server`);
+      const far = (activity) => kmBetween(seen, activity);
+      // What is featured comes first, all of it before anything else.
+      const featured = listed.filter((activity) => activity.featured).length;
+      cards.forEach((card, i) => check(card.featured === i < featured, `${when} card ${i + 1} of the list of the world is "${card.title}", ${card.featured ? 'featured' : 'not featured'}; ${featured} activities are featured`));
+      for (const [i, card] of cards.entries()) {
+        const before = cards[i - 1];
+        if (!before) continue;
+        // No title follows itself: the same sample in four cities is not four lines in a row.
+        check(card.title !== before.title, `${when} "${card.title}" follows itself in the list of the world, as cards ${i} and ${i + 1}`);
+        // Nearest to the middle of the globe first. A card stands before a nearer one only to keep that one from following its own title.
+        if (card.featured === before.featured && far(before) > far(card) + 1) {
+          check(cards[i - 2]?.title === card.title, `${when} card ${i} of the list of the world, "${before.title}", is ${Math.round(far(before))} km from the middle of the globe and stands before "${card.title}", which is ${Math.round(far(card))} km from it`);
+        }
+      }
+      // And the very first is the nearest of its kind.
+      const nearest = Math.min(...listed.filter((activity) => activity.featured === cards[0].featured).map(far));
+      check(far(cards[0]) <= nearest + 1, `${when} the list of the world begins with "${cards[0].title}", ${Math.round(far(cards[0]))} km from the middle of the globe; the nearest of its kind is ${Math.round(nearest)} km from it`);
+      return cards;
+    };
+    const first = await inOrder(view, 'over the home city');
+    // The globe is turned a good way round: the list goes round with it.
+    await showList(false);
+    await ball.focus();
+    for (let presses = 0; presses < (v.phone ? 3 : 6); presses++) await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(300);
+    const turned = await globeAtRest(page);
+    check(Math.abs(wrapLng(turned.lng - view.lng)) > 60, `six presses of the right arrow turned the globe by ${Math.abs(wrapLng(turned.lng - view.lng)).toFixed(0)} degrees only`);
+    const then = await inOrder(turned, 'with the globe turned');
+    check(then[0].id !== first[0].id, `turned by ${Math.abs(wrapLng(turned.lng - view.lng)).toFixed(0)} degrees, the list of the world still begins with "${then[0].title}"`);
+    // However it is ordered, the list is as long as it was, and the button that leads to it says so.
+    check((await headingCount(WORLD_HEADING)) === listed.length, `the list says "${await page.locator('.listhead h1').textContent()}", the server lists ${listed.length}`);
+    await showList(false);
+    if (v.phone) check((await page.locator('.viewtoggle').innerText()).includes(String(listed.length)), `the button to the list reads "${await page.locator('.viewtoggle').innerText()}", the world has ${listed.length} activities`);
+  });
+
   await step('globe: "The whole world" shows the whole Earth, a city leaves it again, and coming back from an activity finds the globe as it was', page, async () => {
     await overHome();
     const options = await picker.locator('option').evaluateAll((all) => all.map((option) => ({ value: option.value, text: option.textContent })));

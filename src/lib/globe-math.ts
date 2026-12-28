@@ -211,6 +211,28 @@ export function facingMost(now: LatLng, places: ReadonlyArray<LatLng>): LatLng |
   return { lat: Math.asin(clamp(z, -1, 1)) / RAD, lng: Math.atan2(y, x) / RAD };
 }
 
+/**
+ * The order in which the list beside the globe names what is on in the world: what is featured first, and within
+ * that and after it whatever is nearest to the place in the middle of the globe, so the list begins with what
+ * the visitor is looking at and goes on round the Earth from there. Equally near, the sooner comes first. The
+ * same title never follows itself where another could: a sample that is on in four cities is not the first
+ * four lines of the world.
+ */
+export function worldOrder<T extends LatLng & { id: number; title: string; featured: boolean; startsAt: string }>(all: ReadonlyArray<T>, middle: LatLng): T[] {
+  const left = all
+    .map((one) => ({ one, far: angleBetween(middle, one) }))
+    .sort((a, b) => Number(b.one.featured) - Number(a.one.featured) || a.far - b.far || a.one.startsAt.localeCompare(b.one.startsAt) || a.one.id - b.one.id)
+    .map(({ one }) => one);
+  const ordered: T[] = [];
+  while (left.length) {
+    const last = ordered[ordered.length - 1];
+    // The next of another title, as long as it is of the same kind as the one whose turn it is: nothing jumps ahead of what is featured.
+    const next = last ? left.findIndex((one) => one.title !== last.title && one.featured === left[0].featured) : 0;
+    ordered.push(...left.splice(Math.max(0, next), 1));
+  }
+  return ordered;
+}
+
 /** A view part of the way from one to another, the short way round the globe. `share` runs from 0 to 1. */
 export function viewBetween(from: GlobeView, to: GlobeView, share: number): GlobeView {
   const turn = wrapLng(to.lng - from.lng);

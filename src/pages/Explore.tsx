@@ -12,7 +12,7 @@ import { CategoryGlyph, VibeGlyph } from '../components/glyphs';
 import { Empty, Modal, Spinner, cx } from '../components/ui';
 import { elsewhereLine, nearestPlace } from '../lib/elsewhere';
 import { distanceKm, plural, type LatLng } from '../lib/format';
-import type { GlobeView } from '../lib/globe-math';
+import { worldOrder, type GlobeView } from '../lib/globe-math';
 import { sandboxed } from '../lib/app-url';
 import { onFlyTo, takeFlyTo, type Place } from '../lib/map-jump';
 import { useNow } from '../lib/use-load';
@@ -148,6 +148,9 @@ export function Explore() {
   const [onGlobe, setOnGlobe] = useState(Boolean(startOnGlobe));
   const [everywhere, setEverywhere] = useState<ActivitySummary[] | null>(null);
   const [worldCards, setWorldCards] = useState(WORLD_CARDS);
+  /** The place in the middle of the globe where it last came to rest: the list of the world begins with what is nearest to it. */
+  const [globeMiddle, setGlobeMiddle] = useState<LatLng | null>(startOnGlobe ? { lat: startOnGlobe.lat, lng: startOnGlobe.lng } : null);
+  const worldList = useMemo(() => (everywhere && globeMiddle ? worldOrder(everywhere, globeMiddle) : everywhere), [everywhere, globeMiddle]);
   /**
    * The question the globe last showed the answer to, since it came up: `undefined` before the first answer of
    * a globe that came up under a zoom or is back as it was left, `null` before the first of one the visitor
@@ -326,7 +329,7 @@ export function Explore() {
           </button>
         </Empty>
       );
-    } else if (!everywhere) {
+    } else if (!everywhere || !worldList) {
       listBody = (
         <div className="skeletons" aria-hidden>
           {[0, 1, 2, 3].map((i) => (
@@ -354,7 +357,7 @@ export function Explore() {
       listBody = (
         <>
           <ul className="cards">
-            {everywhere.slice(0, worldCards).map((a) => (
+            {worldList.slice(0, worldCards).map((a) => (
               <li key={a.id} id={`card-${a.id}`}>
                 <ActivityCard a={a} now={now} active={a.id === hoverId} onHover={setHoverId} place={placeOf?.(a, config.demoCities)} distanceKm={userPos ? distanceKm(userPos, a) : undefined} />
               </li>
@@ -524,6 +527,7 @@ export function Explore() {
           onGlobe={(globe) => {
             if (globe && !globeIsUp.current) answered.current = askingForWorld.current ? null : undefined;
             globeIsUp.current = Boolean(globe);
+            if (globe) setGlobeMiddle((was) => (was && was.lat === globe.lat && was.lng === globe.lng ? was : { lat: globe.lat, lng: globe.lng }));
             memory.globe = globe;
             fromGlobe.current = !globe;
             setOnGlobe(Boolean(globe));
