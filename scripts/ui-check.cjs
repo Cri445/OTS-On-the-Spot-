@@ -1923,12 +1923,23 @@ async function globeSteps(browser, page, v, size) {
  */
 async function lookOf(page) {
   const drawn = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-  // The O is a ring in a box of its own, open at the bottom: its ends lie three and seven tenths of the way across
-  // that box, near its foot. It is read from the screen as the visitor sees it, before anything is hidden.
-  const ends = await page.locator('.topbar .logo__o').evaluate((o) => {
-    const box = o.getBoundingClientRect();
-    return [0.305, 0.695].map((across) => ({ x: Math.floor(box.x + box.width * across), y: Math.floor(box.y + box.height * 0.864) }));
-  });
+  // The O is a ring round the middle of the first hundred units of the logo's own drawing, open at the bottom, and
+  // the middle of its band lies 39 units out. Each end is looked at twenty degrees in from the gap, where the pixels
+  // around the spot are still inside the band. The drawing itself says where on the screen that is, so the check
+  // does not depend on what the ring is put together from inside the drawing. It is read from the screen as the
+  // visitor sees it, before anything is hidden.
+  const ends = await page
+    .locator('.topbar')
+    .getByRole('img', { name: 'OTS' })
+    .evaluate((logo) => {
+      const toScreen = logo.getScreenCTM();
+      // Degrees clockwise from three o'clock: the gap at the bottom runs from 70 to 110.
+      return [130, 50].map((degrees) => {
+        const turn = (degrees * Math.PI) / 180;
+        const spot = new DOMPoint(50 + 39 * Math.cos(turn), 50 + 39 * Math.sin(turn)).matrixTransform(toScreen);
+        return { x: Math.floor(spot.x), y: Math.floor(spot.y) };
+      });
+    });
   const shots = [await page.screenshot()];
   // The page behind everything: all that lies on it is put out of sight, and it is taken once as it is and once
   // without its triangles (every picture among the layers of its background taken away, the fade under them left).
