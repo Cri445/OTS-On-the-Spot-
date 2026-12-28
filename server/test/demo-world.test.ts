@@ -278,6 +278,11 @@ test('world: prices, spots, who gets in, who hosts', () => {
     assert.ok(w.some((a) => a.picture && !a.picture.drawn) && w.some((a) => a.picture?.drawn) && w.some((a) => !a.picture), 'photographs, drawings and neither');
   }
   assert.ok(SEEDS.some((seed) => world(seed).some((a) => a.featured)));
+  // No dance party is made up for a country where it would be against the law; everything else goes on there as anywhere.
+  const inIran = SEEDS.flatMap((seed) => world(seed)).filter((a) => a.city.country === 'IR');
+  assert.ok(inIran.length > 40 && new Set(inIran.map((a) => a.template)).size > 25, `${inIran.length} activities in Iran over these worlds`);
+  assert.ok(!inIran.some((a) => a.input.tags.includes('dancing') || /danc|disco/i.test(a.input.title + a.input.description)));
+  assert.ok(SEEDS.flatMap((seed) => world(seed)).some((a) => a.input.tags.includes('dancing') && a.city.country === 'TR'), 'next door there is dancing');
   // Free, or a friendly amount: two to twenty dollars, never now one and now the other. And what is free is free everywhere.
   for (const t of WORLD_TEMPLATES) {
     assert.ok(t.usd.length > 0 && t.usd.every((usd) => usd === 0 || (usd >= 200 && usd <= 2000 && usd % 100 === 0)), `${t.id}: ${t.usd}`);

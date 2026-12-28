@@ -27,7 +27,8 @@ import { iso, nowIso, type Ctx } from './util';
  *    person. The city's name is only ever used for the place;
  *  - nothing here is about alcohol, and nothing carries the "Drinks" tag:
  *    whether a drink may be served, and from what age, differs too much from
- *    one country to the next for a made-up host to get right;
+ *    one country to the next for a made-up host to get right. Dance parties
+ *    are left out where dancing in mixed company is against the law;
  *  - a picture is used only where it shows the activity and not a place: a
  *    game board, a football, a microphone. Where the app has no such
  *    photograph it shows one of its own drawings, and where it has neither,
@@ -486,6 +487,13 @@ export interface WorldOptions {
   youngest?: number;
 }
 
+/**
+ * Countries where no sample dance party is put on the map: dancing in mixed
+ * company is against the law there, as far as known. (Iran.) Everything else
+ * on the list of templates is ordinary enough to be made up for any city.
+ */
+const NO_DANCE_PARTIES: readonly string[] = ['IR'];
+
 /** At most this many sample guests are put on one activity: a few, enough to look lived in. */
 const MOST_GOING = 6;
 /** This share of the activities has sample guests when it is put on the map. */
@@ -543,9 +551,9 @@ export function generateWorld({ random, now, activities, cities = WORLD_CITIES, 
 
   // Templates are dealt like cards, so every kind of activity turns up about as often as any other.
   let deck: WorldTemplate[] = [];
-  const deal = (not: Set<string>): WorldTemplate => {
-    if (!deck.some((card) => !not.has(card.id))) deck = [...deck, ...shuffled(random, WORLD_TEMPLATES)];
-    return deck.splice(deck.findIndex((card) => !not.has(card.id)), 1)[0];
+  const deal = (fits: (card: WorldTemplate) => boolean): WorldTemplate => {
+    if (!deck.some(fits)) deck = [...deck, ...shuffled(random, WORLD_TEMPLATES)];
+    return deck.splice(deck.findIndex(fits), 1)[0];
   };
 
   const world: WorldActivity[] = [];
@@ -556,7 +564,7 @@ export function generateWorld({ random, now, activities, cities = WORLD_CITIES, 
     const here = new Set<string>();
     const spots = spotsAround(random, city, counts[n]);
     for (const spot of spots) {
-      const t = deal(here);
+      const t = deal((card) => !here.has(card.id) && !(card.tags.includes('dancing') && NO_DANCE_PARTIES.includes(city.country)));
       here.add(t.id);
       const start = startAt(now, city.lng, whole(random, 0, DAYS_AHEAD - 1), pick(random, t.hours), pick(random, [0, 30]));
       const capacity = pick(random, t.spots);
