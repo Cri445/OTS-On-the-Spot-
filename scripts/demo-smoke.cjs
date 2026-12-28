@@ -937,6 +937,8 @@ async function offlineMapVisit(browser) {
  * its time the second: the map has to show what it has in the meantime, ask
  * again by itself, and draw the streets when they arrive, with nobody touching
  * it. Then a file arrives cut in half, which used to freeze the page for good.
+ * And a file that is merely slow arrives at the worst moment: just after the
+ * tiles have stopped waiting for it.
  */
 async function mapDataHiccupVisit(browser) {
   console.log('With map data that fails on the way: the offline map recovers');
@@ -1010,6 +1012,61 @@ async function mapDataHiccupVisit(browser) {
     });
     await context.close();
   }
+
+  {
+    // The streets arrive a moment after the tiles have stopped waiting for them, while the first tile is still being
+    // worked on. Left to itself that moment is some tens of milliseconds wide. Here the turns in which the offline
+    // map draws are spaced out, so that the file always arrives between two turns of one tile: the map asks for its
+    // next turn by posting itself the number 0 (pumpSoon in src/lib/offline-map.ts), and that message is held back.
+    const { context, page } = await openWindow(browser, { tilesUnreachable: true });
+    await context.addInitScript(() => {
+      const post = MessagePort.prototype.postMessage;
+      MessagePort.prototype.postMessage = function (message, ...rest) {
+        if (message === 0) setTimeout(() => post.call(this, message, ...rest), 100);
+        else post.call(this, message, ...rest);
+      };
+    });
+    await context.route(new RegExp(`/${city.id}-[^/]*\\.bin(\\?|$)`), async (route) => {
+      // A little longer than tiles wait for a file (PATIENCE_MS in src/lib/offline-map.ts).
+      await sleep(2200);
+      return route.continue().catch(() => {});
+    });
+    await step('offline map: a file that arrives while a tile is being worked on still gets onto that tile', page, async () => {
+      await page.goto(baseUrl);
+      await waitForMap(page);
+      let middle = { tiles: 0, bare: -1 };
+      for (const until = Date.now() + 20_000; Date.now() < until && (middle.bare !== 0 || !middle.tiles); await sleep(200)) middle = await middleTilesWithoutStreets(page);
+      check(middle.tiles > 0 && middle.bare === 0, `${middle.bare} of the ${middle.tiles} tiles in the middle of ${city.name} were left without streets after their file had arrived`);
+    });
+    await context.close();
+  }
+}
+
+/**
+ * Of the tiles of the offline map that reach into the middle of the map (a square of 320 pixels), how many are
+ * drawn, and how many of those show no streets at all. In the middle of a demo city every tile has some.
+ */
+function middleTilesWithoutStreets(scope) {
+  return scope.evaluate((wanted) => {
+    const map = document.querySelector('.map-canvas');
+    const view = map.getBoundingClientRect();
+    const x = view.left + view.width / 2;
+    const y = view.top + view.height / 2;
+    const found = { tiles: 0, bare: 0 };
+    for (const tile of map.querySelectorAll('canvas.leaflet-tile-loaded')) {
+      const box = tile.getBoundingClientRect();
+      if (Math.abs(box.width - 256) > 1 || box.right < x - 160 || box.left > x + 160 || box.bottom < y - 160 || box.top > y + 160) continue;
+      const pixels = tile.getContext('2d').getImageData(0, 0, tile.width, tile.height).data;
+      let streets = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (wanted.includes((pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2])) streets++;
+      }
+      found.tiles++;
+      // Fewer than one pixel in two hundred: a stray white dot is not a street.
+      if (streets * 200 < pixels.length / 4) found.bare++;
+    }
+    return found;
+  }, STREET_COLOURS);
 }
 
 /**
