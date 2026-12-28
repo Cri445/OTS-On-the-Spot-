@@ -31,6 +31,17 @@ const { chromium } = require('playwright');
 const { pinsOnMap } = require('./map-pins.cjs');
 const { FACES_FROM, GLOBE_STEP, WHOLE_EARTH_SHARE, WHOLE_WORLD, flatAtRest, flatFromFor, flatNow, globeAtRest, globeNow, globeZoomFor, groundAgrees, kmBetween, middleOf, placeOnFlat, placeSeenAt, radiusAtZoom, seenAt, seenOnFlat } = require('./globe-check.cjs');
 
+/**
+ * OTS's own table of what is asked in each money where a dollar is asked elsewhere, as the app has it (shared/money.ts):
+ * for telling which side of a price limit an activity priced in other money falls on.
+ */
+const { highestWithin } = (() => {
+  const source = require('esbuild').transformSync(fs.readFileSync(path.join(__dirname, '..', 'shared', 'money.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code;
+  const module = { exports: {} };
+  new Function('module', 'exports', source)(module, module.exports);
+  return module.exports;
+})();
+
 const [baseUrl, serverUrl] = process.argv.slice(2);
 if (!baseUrl) {
   console.error('Usage: node scripts/ui-check.cjs <staticDemoUrl> [realServerUrl]');
@@ -51,6 +62,8 @@ const LOOKED_UP = { display_name: '7 Geocoder Lane, Stubtown', address: { house_
 const FOUND = {
   'check zurich': [{ display_name: 'Lake promenade, Zürich, Switzerland', lat: '47.3662', lon: '8.5417', address: { country_code: 'ch' } }],
   'check tokyo': [{ display_name: 'Station square, Chiyoda, Tokyo, Japan', lat: '35.6812', lon: '139.7671', address: { country_code: 'jp' } }],
+  // And one in Iran, where a price runs to nine digits.
+  'check tehran': [{ display_name: 'Park gate, Tehran, Iran', lat: '35.6997', lon: '51.3380', address: { country_code: 'ir' } }],
 };
 // Far from every demo city, from the pin above and from every city the world's samples are put in (the nearest,
 // Ōsaka, is 230 km away): the middle of Kanazawa. A place with samples of the world would not offer to drop any.
@@ -75,6 +88,8 @@ const SAMPLES_PER_CITY = 20;
 const ONLY = process.env.UI_CHECK_ONLY || '';
 
 let failed = false;
+// While this is a promise, the address service does not name a pin until it settles: a slow service, made by hand.
+let namingWaits = null;
 const problems = [];
 
 function check(condition, message) {
@@ -114,14 +129,19 @@ async function openWindow(browser, size, label, { realServer = false, ...more } 
     }
   });
   await context.route(/\/\/tile\.openstreetmap\.org\//, (route) => route.fulfill({ status: 200, contentType: 'image/svg+xml', body: BLANK_TILE }));
-  await context.route(/\/\/nominatim\.openstreetmap\.org\//, (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      headers: { 'access-control-allow-origin': '*' },
-      body: JSON.stringify(route.request().url().includes('/reverse') ? LOOKED_UP : (FOUND[new URL(route.request().url()).searchParams.get('q')] ?? [])),
-    }),
-  );
+  await context.route(/\/\/nominatim\.openstreetmap\.org\//, async (route) => {
+    const naming = route.request().url().includes('/reverse');
+    if (naming && namingWaits) await namingWaits;
+    // The form may have stopped waiting for the name meanwhile.
+    await route
+      .fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'access-control-allow-origin': '*' },
+        body: JSON.stringify(naming ? LOOKED_UP : (FOUND[new URL(route.request().url()).searchParams.get('q')] ?? [])),
+      })
+      .catch(() => {});
+  });
   const page = await context.newPage();
   page.on('pageerror', (err) => problems.push(`${label}: page error: ${err.message}`));
   // With a real server the browser itself logs every refused request, and some checks provoke those on purpose.
@@ -1413,6 +1433,13 @@ async function demoVisit(browser, size) {
     check((await spaced(note)) === 'The price is now in Japanese yen, not Swiss francs: your pin is in Japan. Check the amount.', `after the move to Tokyo the form says "${await spaced(note)}"`);
     check((await spaced(proceed)) === 'Continue · ¥150', `in Tokyo a listing should cost ¥150, the button says "${await spaced(proceed)}"`);
     await insideScreen(page, note, 'the note about the currency');
+    // There is no half yen: the form says so beside the field at once, not only when it is sent, and the preview does not call it free.
+    const fix = page.locator('#price-fix');
+    check((await fix.count()) === 1 && (await spaced(fix)) === '12.5 cannot be a price in Japanese yen. Type a whole number, like 1800.', `with 12.5 beside JPY the form should say at once what to type, it says "${(await fix.count()) ? await spaced(fix) : 'nothing'}"`);
+    check((await price.getAttribute('aria-invalid')) === 'true' && (await price.getAttribute('aria-describedby')) === 'price-money price-fix', 'a price that cannot be yen should be marked as wrong, and described by what the form says about it');
+    if (await fix.count()) await insideScreen(page, fix, 'what to type instead of 12.5');
+    const previewed = (await page.locator('.summary .tag').allInnerTexts()).map((text) => text.trim());
+    check(previewed.includes('Price?') && !previewed.includes('Free'), `with a price that cannot be read the preview should ask for it, its tags say ${previewed.join(', ')}`);
 
     // Yen have no smaller unit, and their own limits.
     await page.getByLabel('Title', { exact: true }).fill(`Priced in yen ${stamp}`);
@@ -1426,6 +1453,7 @@ async function demoVisit(browser, size) {
     await price.fill('1800');
     // Typed again, the price has been looked at: the note goes back to saying where the pin is.
     check((await spaced(note)) === 'Your pin is in Japan, so guests pay in Japanese yen.' && (await note.getAttribute('role')) === null, `with the price typed again the form says "${await spaced(note)}"`);
+    check((await price.getAttribute('aria-invalid')) === null && (await price.getAttribute('aria-describedby')) === 'price-money' && (await page.locator('#price-fix').count()) === 0, 'a price typed again in yen should no longer be marked as wrong');
     check((await spaced(page.locator('.breakdown'))).includes('You get per guest ¥1,710'), `1,800 yen should pay the host ¥1,710, the form says "${await spaced(page.locator('.breakdown'))}"`);
 
     // The listing fee is charged in yen, and the activity is on the map in yen.
@@ -1454,6 +1482,161 @@ async function demoVisit(browser, size) {
     await v.go('/wallet');
     await page.locator('.entries li', { hasText: 'Listing fee' }).first().waitFor();
     check((await spaced(page.locator('.entries li', { hasText: `Priced in yen ${stamp}` }).locator('.entries__amount'))) === '−¥150', 'the wallet should list the listing fee as −¥150');
+  });
+
+  await step('host form: a price typed in one money is never sent in another before the host has looked at it', page, async () => {
+    await v.go('/wallet');
+    await page.getByRole('heading', { name: 'Wallet' }).waitFor();
+    await v.go('/host');
+    const code = page.locator('.moneyinput span');
+    const price = page.locator('.moneyinput input');
+    const note = page.locator('#price-money');
+    const changed = page.locator('.moneynote--changed');
+    const complaint = page.locator('.hostform').getByRole('alert');
+    const proceed = page.getByRole('button', { name: /^Continue/ });
+    const sheet = page.getByRole('dialog', { name: 'Put it on the map' });
+    const shows = (currency) => page.waitForFunction((want) => document.querySelector('.moneyinput span')?.textContent === want, currency);
+    const spaced = async (locator) => (await locator.innerText()).replace(/\s+/g, ' ').trim();
+    const title = `Carried over ${stamp}`;
+    await price.waitFor();
+    const startOver = page.getByRole('button', { name: 'Start over' });
+    if (await startOver.count()) await startOver.click();
+    await page.waitForFunction(() => !document.querySelector('.map-canvas--picker .pin-dot'));
+    await page.getByLabel('Title', { exact: true }).fill(title);
+    await page.getByRole('radio', { name: 'Party', exact: true }).click();
+    await page.getByRole('radio', { name: /Lively/ }).click();
+
+    // 200 francs, and then the pin goes to Japan. 200 is a price in yen too: about a hundredth of what was meant.
+    await v.pinAt('check zurich');
+    await shows('CHF');
+    await price.fill('200');
+    await v.pinAt('check tokyo');
+    await shows('JPY');
+    const keepIt = changed.getByRole('button', { name: 'Keep ¥200', exact: true });
+    const whatNow = page.locator('#price-fix');
+    await keepIt.waitFor();
+    // One look tells what happened to the price and what to do: the number as it was typed, the money it was typed
+    // for, and the two ways on. The field is described by all of it, and is not called wrong: 200 can be yen.
+    check((await spaced(note)) === 'The price is now in Japanese yen, not Swiss francs: your pin is in Japan. Check the amount.', `after the move to Tokyo the form says "${await spaced(note)}"`);
+    check((await spaced(whatNow)) === '200 was set in Swiss francs. Type the price in Japanese yen, or keep the number.', `under it the form should say what to do about the 200, it says "${await spaced(whatNow)}"`);
+    check((await price.getAttribute('aria-describedby')) === 'price-money price-fix' && (await price.getAttribute('aria-invalid')) === null, 'the price field should be described by the note and by what to do, and not be marked as wrong');
+    await insideScreen(page, changed, 'the note about the price that was typed in other money');
+    await insideScreen(page, keepIt, 'the button that keeps the number');
+    const noteBox = await changed.boundingBox();
+    const keepBox = await keepIt.boundingBox();
+    check(keepBox.x >= noteBox.x && keepBox.x + keepBox.width <= noteBox.x + noteBox.width + 0.5 && keepBox.height >= 32, `the button that keeps the number should lie inside the note and be big enough for a finger, it is ${Math.round(keepBox.width)} by ${Math.round(keepBox.height)} px`);
+    await proceed.click();
+    await complaint.filter({ hasText: 'The price was set in Swiss francs. Type it in Japanese yen, or press "Keep ¥200" under the price.' }).waitFor();
+    check((await sheet.count()) === 0, 'a price typed in francs got as far as the payment in yen without having been looked at');
+
+    // Free is free in any money: a price of nothing is not asked about, and neither is an empty one.
+    await price.fill('0');
+    check((await changed.count()) === 0, 'a price of 0 was typed: there is nothing to ask about');
+    await v.pinAt('check zurich');
+    await shows('CHF');
+    await v.pinAt('check tokyo');
+    await shows('JPY');
+    check((await changed.count()) === 0 && (await spaced(note)) === 'Your pin is in Japan, so guests pay in Japanese yen.', `with a price of 0 the move to Japan should ask nothing, the form says "${await spaced(note)}"`);
+    await v.pinAt('check zurich');
+    await shows('CHF');
+    await price.fill('200');
+    await v.pinAt('check tokyo');
+    await shows('JPY');
+    await keepIt.waitFor();
+
+    // Put away and brought back, the form still knows that the 200 were francs.
+    await v.go('/wallet');
+    await page.getByRole('heading', { name: 'Wallet' }).waitFor();
+    await v.go('/host');
+    await shows('JPY');
+    check((await price.inputValue()) === '200', `the draft should come back with 200 in the price, it has "${await price.inputValue()}"`);
+    await keepIt.waitFor();
+    check((await spaced(note)) === 'The price is now in Japanese yen, not Swiss francs: your pin is in Japan. Check the amount.', `brought back, the form says "${await spaced(note)}"`);
+    await proceed.click();
+    await complaint.filter({ hasText: 'The price was set in Swiss francs.' }).waitFor();
+    check((await sheet.count()) === 0, 'a draft with a price in francs went on to the payment in yen');
+
+    // Back where francs are paid, 200 is what was typed: nothing to ask. In Japan once more, it is asked again.
+    await noToasts(page);
+    await v.pinAt('check zurich');
+    await shows('CHF');
+    await toastSaying(page, 'Your pin is in Switzerland: prices here are in Swiss francs.').waitFor();
+    check((await changed.count()) === 0 && (await spaced(note)) === 'Your pin is in Switzerland, so guests pay in Swiss francs.', `back in Zürich the form says "${await spaced(note)}"`);
+    await noToasts(page);
+    await v.pinAt('check tokyo');
+    await shows('JPY');
+    await keepIt.waitFor();
+    // One press says that the number stays, and the form goes on.
+    await keepIt.click();
+    await page.waitForFunction(() => !document.querySelector('.moneynote--changed'));
+    check((await spaced(note)) === 'Your pin is in Japan, so guests pay in Japanese yen.' && (await complaint.count()) === 0, `with the number kept the form says "${await spaced(note)}"${(await complaint.count()) ? ' and still complains' : ''}`);
+    await proceed.click();
+    await sheet.getByRole('button', { name: 'Pay ¥150 & publish' }).waitFor();
+    await page.keyboard.press('Escape');
+    await sheet.waitFor({ state: 'detached' });
+
+    // The pin is put somewhere else and the address service is slow to name it: the form still shows yen when the
+    // host pays. The server finds francs there and takes nothing. The payment sheet must not stay open for another
+    // try with the same number: it closes on the form, which says what happened and asks about the price.
+    if (await page.getByRole('button', { name: 'Use my current location' }).count()) {
+      let named = () => {};
+      namingWaits = new Promise((resolve) => (named = resolve));
+      try {
+        await context.setGeolocation({ latitude: 47.3662, longitude: 8.5417 });
+        const asked = page.waitForRequest(/nominatim\.openstreetmap\.org\/reverse/);
+        await page.getByRole('button', { name: 'Use my current location' }).click();
+        await asked;
+        check((await code.innerText()) === 'JPY', 'while the new pin has no name yet the form should still show the money it had');
+        await proceed.click();
+        await sheet.getByRole('button', { name: 'Pay ¥150 & publish' }).click();
+        await sheet.waitFor({ state: 'detached' });
+        await complaint.filter({ hasText: 'This place pays in Swiss francs (CHF), not Japanese yen (JPY). Check the price, then send it again.' }).waitFor();
+        check(/\/host$/.test(v.here()), `refused for its money, the form should stay where it is, the address is "${v.here()}"`);
+      } finally {
+        named();
+        namingWaits = null;
+        await context.setGeolocation(NOWHERE);
+      }
+      // Named at last, the pin is in Switzerland, and the form asks about the 200 that were yen.
+      await shows('CHF');
+      await changed.getByRole('button', { name: 'Keep CHF 200', exact: true }).waitFor();
+      check((await spaced(note)) === 'The price is now in Swiss francs, not Japanese yen: your pin is in Switzerland. Check the amount.', `after the refusal the form says "${await spaced(note)}"`);
+      await proceed.click();
+      await complaint.filter({ hasText: 'The price was set in Japanese yen. Type it in Swiss francs, or press "Keep CHF 200" under the price.' }).waitFor();
+      check((await sheet.count()) === 0, 'after the refusal the same number went on to the payment in francs');
+      // Typed again in francs, it goes through, and the fee was taken once, in francs.
+      await price.fill('12.50');
+      await proceed.click();
+      await sheet.getByRole('button', { name: 'Pay CHF 1 & publish' }).click();
+      await page.getByRole('heading', { level: 1, name: title }).waitFor();
+      await v.go(`${v.here()}/edit`);
+      await shows('CHF');
+      check((await price.inputValue()) === '12.50', `the activity should cost CHF 12.50, its form opens with "${await price.inputValue()}" ${await code.innerText()}`);
+      // A saved price is held back the same way when its pin is moved abroad: nothing is saved until it has been set in yen.
+      await v.pinAt('check tokyo');
+      await shows('JPY');
+      check((await spaced(page.locator('#price-fix'))) === '12.50 cannot be a price in Japanese yen. Type a whole number, like 1800.', `with the pin of a saved activity moved to Japan the form says "${await spaced(page.locator('#price-fix'))}"`);
+      await page.getByRole('button', { name: 'Save changes' }).click();
+      await complaint.filter({ hasText: 'Enter the price as a whole number, like 1800.' }).waitFor();
+      await price.fill('12');
+      check((await changed.count()) === 0, 'with the price typed again in yen there is nothing left to ask');
+      await price.fill('12.50');
+      await v.pinAt('check zurich');
+      await shows('CHF');
+      await price.fill('200');
+      await v.pinAt('check tokyo');
+      await shows('JPY');
+      check((await spaced(page.locator('#price-fix'))) === '200 was set in Swiss francs. Type the price in Japanese yen, or keep the number.', `with CHF 200 on an edit moved to Japan the form says "${await spaced(page.locator('#price-fix'))}"`);
+      await page.getByRole('button', { name: 'Save changes' }).click();
+      await complaint.filter({ hasText: 'The price was set in Swiss francs. Type it in Japanese yen, or press "Keep ¥200" under the price.' }).waitFor();
+      check(/\/edit$/.test(v.here()), `an edit with a price in other money was sent: the address is "${v.here()}"`);
+      await v.go('/wallet');
+      await page.locator('.entries li', { hasText: 'Listing fee' }).first().waitFor();
+      const fees = await page.locator('.entries li', { hasText: title }).locator('.entries__amount').allInnerTexts();
+      check(fees.length === 1 && fees[0].replace(/\s+/g, ' ').trim() === '−CHF 1', `the listing fee should have been taken once, as −CHF 1; the wallet lists ${JSON.stringify(fees)}`);
+    } else {
+      await startOver.click();
+    }
   });
 
   // ---- The map and its list ----
@@ -1574,6 +1757,151 @@ async function demoVisit(browser, size) {
       await context.setGeolocation(NOWHERE);
       // Loaded anew, the map has no filter and no memory of Kanazawa.
       await afresh();
+    }
+  });
+
+  await step('money: on the globe the price filter is in the app\'s own money and says so, and a price in other money falls on the right side of it by the table', page, async () => {
+    const filters = page.getByRole('dialog', { name: 'Filters' });
+    const said = filters.locator('#price-in');
+    const picker = page.locator('.citypick select');
+    const BY_TABLE = "Prices in other money are compared by OTS's own table, not by the day's exchange rate.";
+    const spaced = async (locator) => (await locator.innerText()).replace(/\s+/g, ' ').trim();
+    const openFilters = async () => {
+      await page.getByRole('button', { name: /^Filters/ }).click();
+      await filters.waitFor();
+    };
+    const closeFilters = async () => {
+      await filters.getByRole('button', { name: /^Show / }).click();
+      await filters.waitFor({ state: 'detached' });
+    };
+    /** What the sheet says the limit is, and which money it says that is. */
+    const limitSaid = async () => {
+      await openFilters();
+      const answer = [await spaced(filters.getByRole('button', { name: /^Up to/ })), await spaced(said)];
+      check((await filters.getByLabel('Highest price').getAttribute('aria-describedby')) === 'price-in', 'the slider of the highest price should be described by the line that says which money it is in');
+      await fitsScreen(page, 'the filter sheet with a price limit');
+      await closeFilters();
+      return answer;
+    };
+    /** The globe at rest with the list of the world for this many activities beside it, and the activities it marks. */
+    const worldOf = async (count) => {
+      await page.waitForFunction(({ source, want }) => Number(new RegExp(source).exec(document.querySelector('.listhead h1')?.textContent ?? '')?.[1]) === want, { source: WORLD_HEADING.source, want: count }, { timeout: 15_000 }).catch(() => {});
+      const view = await globeAtRest(page);
+      return { heading: await page.locator('.listhead h1').textContent(), ids: view.marks.flatMap((mark) => mark.ids).sort((a, b) => a - b) };
+    };
+    try {
+      // Over Zürich the limit is an amount of francs, and the sheet says why.
+      await v.openMap();
+      await showMap();
+      await v.jumpTo('zurich');
+      await openFilters();
+      await filters.getByRole('button', { name: /^Up to/ }).click();
+      await filters.getByRole('button', { name: /^Up to CHF\s20$/ }).waitFor();
+      check((await spaced(said)) === `In Swiss francs, the money of the place the map is looking at. ${BY_TABLE}`, `over Zürich the sheet says of its price limit: "${await spaced(said)}"`);
+      await closeFilters();
+      await v.landed();
+
+      // The globe looks at no one place. Whatever the flat map showed last, the limit is in the app's own money there.
+      const world = (await page.evaluate(() => window.otsDemo.ask('/activities'))).activities;
+      const within = (usdCents) => world.filter((a) => a.priceCents <= highestWithin(usdCents, 'USD', a.currency));
+      const idsOf = (activities) => activities.map((a) => a.id).sort((a, b) => a - b);
+      const monies = (activities) => new Set(activities.filter((a) => a.priceCents > 0).map((a) => a.currency)).size;
+      await picker.selectOption(WHOLE_WORLD);
+      let shown = await worldOf(within(2000).length);
+      check(JSON.stringify(await limitSaid()) === JSON.stringify(['Up to $20', `In US dollars while the map shows the whole world. ${BY_TABLE}`]), `on the globe, come from Zürich, the sheet says ${JSON.stringify(await limitSaid())}`);
+      check(JSON.stringify(shown.ids) === JSON.stringify(idsOf(within(2000))), `with "Up to $20" the globe should mark the ${within(2000).length} of the world's ${world.length} activities that cost up to 20 dollars by the table; it marks ${shown.ids.length} ("${shown.heading}")`);
+
+      // Turned to the other side of the world it is the same limit in the same money.
+      await page.locator('.explore__map .globe').focus();
+      for (let turns = 0; turns < 8; turns++) await page.keyboard.press('Shift+ArrowRight');
+      await globeAtRest(page);
+      check((await limitSaid())[0] === 'Up to $20', `turning the globe changed the limit to "${(await limitSaid())[0]}"`);
+
+      // Ten dollars: what is dearer by the table goes, in whatever money it is priced, and what is not stays.
+      await openFilters();
+      await filters.getByLabel('Highest price').focus();
+      for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowLeft');
+      await filters.getByRole('button', { name: 'Up to $10', exact: true }).waitFor();
+      await closeFilters();
+      const cheap = within(1000);
+      const dear = world.filter((a) => !cheap.includes(a));
+      shown = await worldOf(cheap.length);
+      check(monies(cheap) >= 3 && monies(dear) >= 3, `the world should have prices on both sides of ten dollars in several monies: ${monies(cheap)} up to it, ${monies(dear)} above`);
+      check(JSON.stringify(shown.ids) === JSON.stringify(idsOf(cheap)), `with "Up to $10" the globe should mark the ${cheap.length} of the world's ${world.length} activities that cost up to 10 dollars by the table; it marks ${shown.ids.length} ("${shown.heading}")`);
+      const wrongSide = dear.filter((a) => shown.ids.includes(a.id));
+      check(wrongSide.length === 0, `"Up to $10" let through ${wrongSide.slice(0, 5).map((a) => `${a.priceCents} ${a.currency}`).join(', ')}`);
+
+      // Down on the flat map again it is the money of the place once more.
+      await picker.selectOption('zurich');
+      await flatAtRest(page);
+      await v.landed();
+      await openFilters();
+      await filters.getByRole('button', { name: /^Up to CHF\s10$/ }).waitFor();
+      check((await spaced(said)) === `In Swiss francs, the money of the place the map is looking at. ${BY_TABLE}`, `back over Zürich the sheet says of its price limit: "${await spaced(said)}"`);
+      await closeFilters();
+    } finally {
+      // Loaded anew, the map has no filter and is no globe: no other check gets this one's.
+      await page.reload();
+      await page.locator('.topbar__me').waitFor();
+      await v.openMap();
+    }
+  });
+
+  await step('money: the longest amount stands whole in the join box, and a long price under the title of its card, on the narrowest phones too', page, async () => {
+    // The dearest an activity can be where a dollar is a million rials, down to the last hundredth: eighteen characters.
+    const LONGEST = 'IRR 499,999,999.50';
+    const marked = `price ${stamp}`;
+    const box = (locator) => locator.evaluate((el) => (({ left, right, top, bottom, width }) => ({ left, right, top, bottom, width }))(el.getBoundingClientRect()));
+    const dear = await v.hostAt('check tehran', { title: `Long ${marked} in the park by the gate`, price: '499999999.50', currency: 'IRR' });
+    await v.host({ title: `Short ${marked}`, price: '5' });
+    const screens = v.phone ? [size.viewport, { width: 360, height: 740 }, { width: 320, height: 640 }] : [size.viewport];
+    try {
+      // Somebody who could join looks at it: the host has no price above the box.
+      await v.become('Maya');
+      for (const screen of screens) {
+        const at = `at ${screen.width} px`;
+        await page.setViewportSize(screen);
+        await v.go(dear);
+        const joinbox = page.locator('.joinbox');
+        const amount = joinbox.locator('.joinbox__price strong');
+        await amount.waitFor();
+        check((await amount.innerText()).replace(/\s/g, ' ') === LONGEST, `the join box should cost ${LONGEST}, it says "${await amount.innerText()}"`);
+        await onOneLine(amount, `${at} the price of the join box`);
+        const around = await box(joinbox);
+        const number = await box(amount);
+        const each = await box(joinbox.locator('.joinbox__price span'));
+        check(number.left >= around.left && number.right <= around.right - 12, `${at} the price runs out of its box: it ends at ${Math.round(number.right)} px, the box at ${Math.round(around.right)}`);
+        check(each.left >= number.right || each.top >= number.bottom - 4, `${at} "per person" lies on the price`);
+        check(each.left >= around.left && each.right <= around.right - 12, `${at} "per person" runs out of the box`);
+        await fitsScreen(page, `${at} the page of an activity with a long price`);
+
+        // Its card in a list: found by its name in the list of the world, with a cheap one beside it.
+        await v.go('/');
+        await page.getByLabel('Search activities').fill(marked);
+        await page.locator('.citypick select').selectOption(WHOLE_WORLD);
+        await page.waitForFunction((source) => new RegExp(source).exec(document.querySelector('.listhead h1')?.textContent ?? '')?.[1] === '2', WORLD_HEADING.source);
+        await showList();
+        const cardOf = (title) => page.locator('.explore__list .acard', { hasText: `${title} ${marked}` });
+        const long = { title: await box(cardOf('Long').locator('h3')), price: await box(cardOf('Long').locator('.price')), body: await box(cardOf('Long').locator('.acard__body')) };
+        await onOneLine(cardOf('Long').locator('.price'), `${at} the long price on its card`);
+        check(long.title.width >= Math.min(150, long.body.width) - 1, `${at} the long price leaves the title of its card ${Math.round(long.title.width)} px of ${Math.round(long.body.width)}`);
+        check(long.price.left >= long.body.left - 1 && long.price.right <= long.body.right + 1, `${at} the long price runs out of its card`);
+        check(long.price.top >= long.title.bottom - 1 || long.price.left >= long.title.right, `${at} the long price lies on the title of its card`);
+        // A short price stays where prices are: beside the title, at the right edge.
+        const short = { title: await box(cardOf('Short').locator('h3')), price: await box(cardOf('Short').locator('.price')), body: await box(cardOf('Short').locator('.acard__body')) };
+        check(Math.abs(short.price.top - short.title.top) < 6 && short.price.left >= short.title.right && Math.abs(short.price.right - short.body.right) < 2, `${at} a price of $5 should stand beside its title at the right edge of the card, it stands at ${Math.round(short.price.left)}, ${Math.round(short.price.top)} and the title at ${Math.round(short.title.left)}, ${Math.round(short.title.top)}`);
+        await fitsScreen(page, `${at} the list with a long price`);
+        // The map comes to rest before this screen is left: no flight is cut off half-way.
+        await page.getByLabel('Search activities').fill('');
+        await globeAtRest(page);
+      }
+    } finally {
+      await page.setViewportSize(size.viewport);
+      await v.become('Demo');
+      // Loaded anew, the map has no search and is no globe: no other check gets this one's.
+      await page.reload();
+      await page.locator('.topbar__me').waitFor();
+      await v.openMap();
     }
   });
 

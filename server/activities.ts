@@ -4,6 +4,7 @@ import type { ActivityInput, ActivitySummary, Security } from '../shared/types';
 import type { UserRow } from './auth';
 import { checkVenuePhotos, imageUrl } from './images';
 import { ceilingByCurrency, countryOfPin, currencyOf, currencySql, listingFeeCents, moneyAt, priceLimits, say } from './money';
+import { currencyName } from '../shared/money';
 import { HttpError, iso, nowIso, type Ctx } from './util';
 
 export interface ActivityRow {
@@ -236,9 +237,12 @@ function checkPrice(ctx: Ctx, priceCents: number, currency: string): void {
  * that is not the currency the pin is in, the amounts mean something else than what was on the screen:
  * nothing is charged or saved, and the form is told to ask again.
  */
+/** "Swiss francs (CHF)": a host reads the answer, and knows the money by its name before its code. */
+const named = (currency: string): string => `${currencyName(currency, 'en')} (${currency})`;
+
 function checkShown(shown: string | undefined, currency: string): void {
   if (shown !== undefined && shown !== currency) {
-    throw new HttpError(409, `This place pays in ${currency}, not ${shown}. Check the price, then send it again.`, 'currency_changed');
+    throw new HttpError(409, `This place pays in ${named(currency)}, not ${named(shown)}. Check the price, then send it again.`, 'currency_changed');
   }
 }
 
@@ -425,9 +429,10 @@ export function updateActivity(ctx: Ctx, host: UserRow, id: number, body: unknow
   const before = currencyOf(ctx, row);
   const placedAnew = changed('lat') || changed('lng') || next.country !== undefined;
   const currency = row.taken === 0 && placedAnew ? moneyAt(ctx, next.lat, next.lng, next.country).currency : before;
-  if (currency !== before && next.priceCents !== 0 && !sent.has('priceCents')) {
-    // 12 dollars are not 12 yen. An amount is never carried into another currency by itself.
-    throw new HttpError(409, `The pin is now in a place that pays in ${currency}, not ${before}. Set the price again in ${currency}.`, 'currency_changed');
+  if (currency !== before && next.priceCents !== 0 && (!sent.has('priceCents') || next.expectedCurrency === undefined)) {
+    // 12 dollars are not 12 yen. An amount is never carried into another currency by itself. A price that comes
+    // without the money it is meant in cannot be told from one that was carried over, and is not guessed at either.
+    throw new HttpError(409, `The pin is now in a place that pays in ${named(currency)}, not ${named(before)}. Set the price again in ${named(currency)}.`, 'currency_changed');
   }
   checkShown(next.expectedCurrency, currency);
   if (currency !== before || changed('priceCents')) checkPrice(ctx, next.priceCents, currency);

@@ -87,6 +87,8 @@ interface KeptDraft {
   addressIsAuto: boolean;
   /** The money the form had for the pin when it was put away, so it comes back in francs and not in dollars first. */
   money?: PinMoney | null;
+  /** The money the price was typed in, while the pin has since moved to a place with other money and the price has not been looked at again. */
+  priceTypedIn?: string | null;
   /** Whether photos the host had added or changed could not be kept. */
   photosLeftOut: boolean;
   /** A payment for it was sent off and no answer was seen. It may be on the map already, although the form is still here. */
@@ -103,11 +105,11 @@ const photoIds = (photos: Photo[]) => photos.map((p) => p.id).join();
 /** What an edit starts from. Changes typed earlier fit the activity only as long as this is the same. */
 const basisOf = (a: ActivityDetail) => JSON.stringify([{ ...draftFrom(a), photos: photoIds(a.photos) }, a.capacity - a.spotsLeft > 0]);
 
-function keptOf(d: Draft, customAge: boolean, addressIsAuto: boolean, money: PinMoney | null, original: ActivityDetail | null, maybeSent: boolean): KeptDraft {
+function keptOf(d: Draft, customAge: boolean, addressIsAuto: boolean, money: PinMoney | null, original: ActivityDetail | null, maybeSent: boolean, priceTypedIn: string | null): KeptDraft {
   const { photos, ...rest } = d;
   const carried = photos.every((p) => !p.url.startsWith('blob:'));
   const touched = original ? photoIds(photos) !== photoIds(original.photos) : photos.length > 0;
-  return { fields: carried ? d : rest, customAge, addressIsAuto, money, photosLeftOut: !carried && touched, maybeSent, basedOn: original ? basisOf(original) : undefined };
+  return { fields: carried ? d : rest, customAge, addressIsAuto, money, priceTypedIn, photosLeftOut: !carried && touched, maybeSent, basedOn: original ? basisOf(original) : undefined };
 }
 
 /** A form as one piece of text, to tell whether anything in it differs from what it started as. */
@@ -165,8 +167,9 @@ export function HostForm() {
   // ---- Which money: the currency follows the pin ----
   // What the server said about the pin last. Until it has, an edit is in the activity's currency and a new one in the app's.
   const [pinMoney, setPinMoney] = useState<PinMoney | null>(() => kept?.money ?? null);
-  // Set when the currency changes under a price that is already there, so the form can say so next to it.
-  const [currencyWas, setCurrencyWas] = useState<string | null>(null);
+  // The money a price was typed in, from when the currency changes under it until the host has looked at the price
+  // again: typed it anew, or said that the number stays. Until then the form says so next to it and sends nothing.
+  const [currencyWas, setCurrencyWas] = useState<string | null>(() => kept?.priceTypedIn ?? null);
   // Asked again when the server found the form showing the wrong money.
   const [placeAsked, setPlaceAsked] = useState(0);
   // While the address of a new pin is being looked up, the question about its money waits for the country that comes with it.
@@ -191,6 +194,7 @@ export function HostForm() {
         // An address that was saved is the host's own wording: moving the pin must not replace it.
         addressIsAuto.current = fits ? fits.addressIsAuto : !(activity.address ?? '').trim();
         setPinMoney(fits?.money ?? null);
+        setCurrencyWas(fits?.priceTypedIn ?? null);
         setKept(fits);
         setTouched(fits !== null);
       })
@@ -220,7 +224,12 @@ export function HostForm() {
         setPinMoney({ country: place.country, currency: place.currency });
         if (place.currency === before) return;
         // 12 dollars are not 12 yen: a price that is already typed has to be looked at again, and the form says so.
-        setCurrencyWas(hasPriceNow.current ? before : null);
+        // It was typed in the money the form showed then, however often the pin has moved since; back in a place
+        // with that money, it is what was typed.
+        setCurrencyWas((was) => {
+          const typedIn = hasPriceNow.current ? (was ?? before) : null;
+          return typedIn === place.currency ? null : typedIn;
+        });
         const where = place.country ? ` in ${countryName(place.country, 'en')}` : '';
         toast(`Your pin is${where}: prices here are in ${currencyName(place.currency, 'en')}.`, 'info');
       })
@@ -232,6 +241,22 @@ export function HostForm() {
   }, [placeQuery, placeAsked, toast]);
 
   const priceCents = parseAmount(d.price, currency);
+  // The price was typed in other money than the pin is in now, and has not been looked at since. Free is free in any money.
+  const priceTypedIn = hasPrice && priceCents !== 0 && currencyWas !== null && currencyWas !== currency ? currencyWas : null;
+
+  // The payment sheet names the listing fee, and stands for the price, in the money the form had when it opened.
+  // Should that change under it (the pin was still being named when Continue was pressed), the sheet closes on the
+  // form, which says what changed: nobody pays a fee that turned from yen into francs under their finger.
+  const payingIn = useRef(currency);
+  useEffect(() => {
+    if (!paying || payingIn.current === currency) {
+      payingIn.current = currency;
+      return;
+    }
+    setPaying(false);
+    setError(`This place pays in ${currencyName(currency, 'en')}, not ${currencyName(payingIn.current, 'en')}. Check the price, then continue.`);
+    payingIn.current = currency;
+  }, [paying, currency]);
   const priceLimits = { min: localAmount(config.minPriceCents, config.currency, currency), max: localAmount(config.maxPriceCents, config.currency, currency) };
   const listingFees = {
     standard: localAmount(config.listingFeeCents.standard, config.currency, currency),
@@ -307,9 +332,9 @@ export function HostForm() {
   const changed = touched && asText(d, customAge) !== asText(untyped, untyped.minAge !== null && !AGE_PRESETS.includes(untyped.minAge));
   useEffect(() => {
     if (!touched || sent.current) return;
-    if (changed) writeDraft(me, draftKey, keptOf(d, customAge, addressIsAuto.current, asksForMoney ? pinMoney : null, original, maybeSent.current));
+    if (changed) writeDraft(me, draftKey, keptOf(d, customAge, addressIsAuto.current, asksForMoney ? pinMoney : null, original, maybeSent.current, priceTypedIn));
     else dropDraft(me, draftKey);
-  }, [touched, changed, d, customAge, asksForMoney, pinMoney, original, me, draftKey]);
+  }, [touched, changed, d, customAge, asksForMoney, pinMoney, priceTypedIn, original, me, draftKey]);
 
   /** The form was sent: there is nothing left to keep, whatever is still on its way to the form. */
   function letGoOfDraft() {
@@ -350,6 +375,8 @@ export function HostForm() {
     if (d.address.trim().length < 3) return 'Add an address or a meeting point.';
     if (spotsTyped === null) return 'Say how many spots there are: a whole number from 1 to 500.';
     if (priceCents === null) return `Enter the price as ${priceExample(currency)}.`;
+    // An amount is never carried into other money by itself: 200 francs are not 200 yen.
+    if (priceTypedIn !== null) return `The price was set in ${currencyName(priceTypedIn, 'en')}. Type it in ${currencyName(currency, 'en')}, or press "Keep ${money(priceCents, currency)}" under the price.`;
     if (priceCents !== 0 && (priceCents < priceLimits.min || priceCents > priceLimits.max)) {
       return `Make it free, or charge between ${money(priceLimits.min, currency)} and ${money(priceLimits.max, currency)}.`;
     }
@@ -400,15 +427,20 @@ export function HostForm() {
     }
   }
 
-  /** The server found the pin in a country with other money than the form showed: ask it which, and show that. */
-  function askAgainIfMoneyChanged(err: unknown) {
-    if (err instanceof ApiError && err.code === 'currency_changed') setPlaceAsked((n) => n + 1);
+  /**
+   * The server found the pin in a country with other money than the form showed: ask it which, and show that.
+   * The answer puts the note about the change next to the price, and the price has to be looked at before it is sent again.
+   */
+  function askAgainIfMoneyChanged(err: unknown): boolean {
+    const changed = err instanceof ApiError && err.code === 'currency_changed';
+    if (changed) setPlaceAsked((n) => n + 1);
+    return changed;
   }
 
   async function publish(paymentMethod: string) {
     // From here until the answer is in, nobody can tell whether the activity is on the map. Should the page load anew
     // meanwhile, or the answer get lost on the way, the form comes back, and its note must not say it was never sent.
-    const keep = () => writeDraft(me, draftKey, keptOf(d, customAge, addressIsAuto.current, asksForMoney ? pinMoney : null, original, maybeSent.current));
+    const keep = () => writeDraft(me, draftKey, keptOf(d, customAge, addressIsAuto.current, asksForMoney ? pinMoney : null, original, maybeSent.current, priceTypedIn));
     maybeSent.current = true;
     keep();
     try {
@@ -422,7 +454,14 @@ export function HostForm() {
         maybeSent.current = false;
         keep();
       }
-      askAgainIfMoneyChanged(err);
+      if (askAgainIfMoneyChanged(err)) {
+        // The price and the fee on the payment sheet were in money this place does not pay in, and nothing was charged.
+        // Paying again from the sheet would send the same number as an amount of the other money. So the sheet closes
+        // on the form, which says what changed and has the host look at the price first.
+        setPaying(false);
+        setError(errorMessage(err));
+        return;
+      }
       throw err;
     }
   }
@@ -696,19 +735,45 @@ export function HostForm() {
                     }}
                     placeholder="0"
                     disabled={locked}
-                    aria-describedby="price-money"
+                    aria-describedby={priceTypedIn !== null ? 'price-money price-fix' : 'price-money'}
+                    aria-invalid={priceTypedIn !== null && priceCents === null ? true : undefined}
                   />
                 </div>
               </label>
             </div>
-            {currencyWas !== null && currencyWas !== currency ? (
-              <p id="price-money" className="moneynote moneynote--changed" role="status">
+            {priceTypedIn !== null ? (
+              <div className="moneynote moneynote--changed">
                 <Banknote size={16} aria-hidden />
-                <span>
-                  <strong>The price is now in {currencyName(currency, 'en')}</strong>, not {currencyName(currencyWas, 'en')}
-                  {pinCountry ? `: your pin is in ${pinCountry}` : ''}. Check the amount.
-                </span>
-              </p>
+                <div>
+                  <p id="price-money" role="status">
+                    <strong>The price is now in {currencyName(currency, 'en')}</strong>, not {currencyName(priceTypedIn, 'en')}
+                    {pinCountry ? `: your pin is in ${pinCountry}` : ''}. Check the amount.
+                  </p>
+                  {priceCents === null ? (
+                    // What was typed is no amount of this money at all: say so here and now, not only when the form is sent.
+                    <p id="price-fix">
+                      {d.price.trim()} cannot be a price in {currencyName(currency, 'en')}. Type {priceExample(currency)}.
+                    </p>
+                  ) : (
+                    // The number is a price in this money too, but hardly the one that was meant. What it was, and the two ways on.
+                    <>
+                      <p id="price-fix">
+                        {d.price.trim()} was set in {currencyName(priceTypedIn, 'en')}. Type the price in {currencyName(currency, 'en')}, or keep the number.
+                      </p>
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        onClick={() => {
+                          setCurrencyWas(null);
+                          setError(null);
+                        }}
+                      >
+                        Keep {money(priceCents, currency)}
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
             ) : (
               <p id="price-money" className="moneynote">
                 <Banknote size={16} aria-hidden />
@@ -805,7 +870,7 @@ export function HostForm() {
                 <span className="muted">{startValid ? `${dayLabel(start.toISOString())} ${formatTime(start.toISOString())} · ${durationLabel(d.durationMin)}` : 'Pick a time'}</span>
                 <div className="tags">
                   {d.vibe && <VibeChip vibe={d.vibe} />}
-                  <span className="tag">{priceCents ? money(priceCents, currency) : 'Free'}</span>
+                  <span className="tag">{priceCents === null ? 'Price?' : priceCents ? money(priceCents, currency) : 'Free'}</span>
                   <span className="tag">{plural(d.capacity, 'spot')}</span>
                   {d.minAge !== null && <span className="tag tag--age">{d.minAge}+</span>}
                 </div>

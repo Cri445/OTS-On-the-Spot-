@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { COUNTRY_SHAPES, SHAPES_ALPHABET } from '../../shared/country-shapes';
 import { countryAt, currencyAt, isNearCountry, placeAt } from '../../shared/currencies';
 import {
-  COUNTRIES, CURRENCIES, comparableAmount, countryName, currencyDecimals, currencyName, currencyOfCountry, formatMoney, formatMoneyExact, fromUsd, localAmount, parseAmount, plainAmount,
+  COUNTRIES, CURRENCIES, comparableAmount, countryName, currencyDecimals, currencyName, currencyOfCountry, formatMoney, formatMoneyExact, fromUsd, highestWithin, localAmount, parseAmount, plainAmount,
 } from '../../shared/money';
 
 // ------------------------------------------------- which country a point is in
@@ -228,6 +228,32 @@ test('currency: an amount in one currency is priced in another through the table
   assert.equal(comparableAmount(600, 'KWD', 'USD'), 200);
 });
 
+test('currency: the highest price within a limit is worked out exactly, in the largest numbers and the smallest', () => {
+  // Twenty dollars are 3,000 yen, twenty francs, six dinars and twenty million rials by the table.
+  assert.deepEqual([highestWithin(2000, 'USD', 'JPY'), highestWithin(3000, 'JPY', 'CHF'), highestWithin(6000, 'KWD', 'USD'), highestWithin(2000, 'USD', 'IRR')], [3000, 2000, 2000, 2_000_000_000]);
+  assert.deepEqual([highestWithin(2000, 'USD', 'USD'), highestWithin(3099, 'JPY', 'USD'), highestWithin(3100, 'JPY', 'USD')], [2000, 2066, 2066]);
+  // One hundredth of a rial short of twenty dollars is not twenty dollars, francs or pounds, nor 3,000 yen.
+  assert.deepEqual(['USD', 'CHF', 'GBP', 'JPY'].map((to) => highestWithin(2_000_000_000, 'IRR', to)), [2000, 2000, 2000, 3000]);
+  assert.deepEqual(['USD', 'CHF', 'GBP', 'JPY'].map((to) => highestWithin(1_999_999_999, 'IRR', to)), [1999, 1999, 1999, 2999]);
+  assert.deepEqual([highestWithin(149, 'JPY', 'USD'), highestWithin(150, 'JPY', 'USD'), highestWithin(1, 'KWD', 'IRR')], [99, 100, 333_333]);
+  // Against exact arithmetic on the table, for every pair of a handful of currencies and limits on and beside round ones.
+  const table: Record<string, [number, number]> = { USD: [10, 100], CHF: [10, 100], JPY: [1500, 1], KWD: [3, 1000], IRR: [10_000_000, 100], XOF: [6000, 1], BHD: [4, 1000], INR: [900, 100], AUD: [15, 100], ILS: [35, 100] };
+  for (const [from, [fromTenths, fromMinor]] of Object.entries(table)) {
+    for (const [to, [toTenths, toMinor]] of Object.entries(table)) {
+      for (const usd of [1, 13, 20, 99, 500]) {
+        const round = fromUsd(usd * 100, from);
+        for (const limit of [round - 1, round, round + 1]) {
+          const highest = BigInt(highestWithin(limit, from, to));
+          const within = (price: bigint) => price * BigInt(fromTenths * fromMinor) <= BigInt(limit) * BigInt(toTenths * toMinor);
+          assert.ok(within(highest) && !within(highest + 1n), `${limit} ${from} in ${to}: ${highest}`);
+        }
+      }
+    }
+  }
+  // What is no limit lets nothing through, and no number is too large to be one.
+  assert.deepEqual([highestWithin(-5, 'USD', 'JPY'), highestWithin(Number.NaN, 'USD', 'JPY'), highestWithin(20.9, 'USD', 'USD'), highestWithin(1e308, 'USD', 'IRR'), highestWithin(Infinity, 'USD', 'JPY')], [-1, -1, 20, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]);
+});
+
 test('currency: amounts are written with the decimals their currency has', () => {
   assert.deepEqual([currencyDecimals('USD'), currencyDecimals('JPY'), currencyDecimals('KWD'), currencyDecimals('XOF')], [2, 0, 3, 0]);
   assert.equal(formatMoney(1200, 'USD', 'en-US'), '$12');
@@ -241,6 +267,39 @@ test('currency: amounts are written with the decimals their currency has', () =>
   assert.equal(formatMoneyExact(1200, 'USD', 'en-US'), '$12.00');
   assert.equal(formatMoneyExact(1800, 'JPY', 'en-US'), '¥1,800');
   assert.deepEqual([plainAmount(1250, 'USD'), plainAmount(1800, 'JPY'), plainAmount(300, 'KWD')], ['12.50', '1800', '0.300']);
+});
+
+test('currency: no two currencies are written alike, in any language tried: the two CFA francs go by their codes', () => {
+  // What the eye tells apart of an amount: its sign, without the digits, the spaces and the marks between them.
+  const signIn = (currency: string, locale: string) =>
+    formatMoney(123_400, currency, locale)
+      .replace(/[\p{Nd}\p{Z}\p{Cf}.,'\u2019\u066b\u066c]/gu, '')
+      .toLowerCase();
+  // West and Central Africa were both "F CFA 5,000" and "FCFA 5,000" in most languages: two monies, one look.
+  const said = (cents: number, currency: string, locale: string) => formatMoney(cents, currency, locale).replace(/\s/g, ' ');
+  assert.deepEqual([said(5000, 'XOF', 'en-US'), said(5000, 'XAF', 'en-US')], ['XOF 5,000', 'XAF 5,000']);
+  assert.deepEqual([said(5000, 'XOF', 'fr-FR'), said(5000, 'XAF', 'fr-FR')], ['5 000 XOF', '5 000 XAF']);
+  assert.equal(formatMoneyExact(5000, 'XOF', 'en-US').replace(/\s/g, ' '), 'XOF 5,000');
+  // In words they always differed, and still do.
+  assert.deepEqual([currencyName('XOF', 'en'), currencyName('XAF', 'en')], ['West African CFA francs', 'Central African CFA francs']);
+  // The many dollars, pesos, francs, pounds and rupees keep the signs a reader of each language knows them by.
+  const kept = { USD: '$', CAD: 'CA$', AUD: 'A$', NZD: 'NZ$', HKD: 'HK$', MXN: 'MX$', XCD: 'EC$', TWD: 'NT$', ARS: 'ARS', CLP: 'CLP', COP: 'COP', CHF: 'CHF', CDF: 'CDF', XPF: 'CFPF', GBP: '£', EGP: 'EGP', INR: '₹', PKR: 'PKR', IDR: 'IDR' };
+  for (const [currency, sign] of Object.entries(kept)) assert.equal(signIn(currency, 'en-US'), sign.toLowerCase(), `${currency} in en-US`);
+  assert.deepEqual([said(1200, 'CAD', 'en-CA'), said(1200, 'USD', 'en-CA'), said(1200, 'AUD', 'en-AU'), said(1200, 'USD', 'en-AU')], ['$12', 'US$12', '$12', 'USD 12']);
+
+  // Every currency OTS prices in against every other, where the app's visitors read: nothing is written like anything else.
+  const LOCALES = [
+    'en-US', 'en-GB', 'en-CA', 'en-AU', 'en-NZ', 'en-SG', 'en-HK', 'en-ZA', 'en-NG', 'en-KE', 'en-IN', 'en-PK', 'en-PH', 'en-JM', 'en-GH', 'en-CM', 'es-ES', 'es-MX', 'es-AR', 'es-CO', 'es-CL',
+    'es-UY', 'es-DO', 'es-CU', 'es-US', 'fr-FR', 'fr-CH', 'fr-CA', 'fr-SN', 'fr-CI', 'fr-CM', 'fr-GA', 'fr-CD', 'fr-CG', 'fr-BI', 'fr-RW', 'fr-DJ', 'fr-KM', 'fr-GN', 'fr-PF', 'pt-BR', 'pt-PT',
+    'pt-GW', 'de-DE', 'de-CH', 'it-IT', 'nl-NL', 'sv-SE', 'nb-NO', 'da-DK', 'is-IS', 'pl-PL', 'tr-TR', 'ru-RU', 'ar-EG', 'ar-SA', 'ar-LB', 'ar-SD', 'fa-IR', 'ur-PK', 'hi-IN', 'bn-BD', 'ne-NP',
+    'si-LK', 'th-TH', 'vi-VN', 'id-ID', 'fil-PH', 'zh-CN', 'zh-TW', 'zh-HK', 'ja-JP', 'ko-KR', 'sw-KE', 'sw-CD', 'ha-NG', 'wo-SN', 'ln-CD',
+  ];
+  for (const locale of LOCALES) {
+    const bySign = new Map<string, string[]>();
+    for (const currency of CURRENCIES) bySign.set(signIn(currency, locale), [...(bySign.get(signIn(currency, locale)) ?? []), currency]);
+    const alike = [...bySign].filter(([, codes]) => codes.length > 1).map(([sign, codes]) => `${codes.join(' and ')} are both "${sign}"`);
+    assert.deepEqual(alike, [], `in ${locale}`);
+  }
 });
 
 test('currency: a currency and a country are named the way they stand in a sentence', () => {
@@ -263,4 +322,37 @@ test('currency: a typed price is read in the decimals its currency has', () => {
   assert.equal(parseAmount('0.305', 'KWD'), 305);
   assert.equal(parseAmount('twelve', 'USD'), null);
   assert.equal(parseAmount('-5', 'USD'), null);
+});
+
+test('currency: a typed price may set its thousands apart, and is refused where it could be read two ways', () => {
+  // A yen has nothing smaller, so a mark before three digits can only set thousands apart.
+  assert.deepEqual(['1,800', '1.800', '1 800', "1'800", '1\u00a0800', '1\u202f800'].map((typed) => parseAmount(typed, 'JPY')), [1800, 1800, 1800, 1800, 1800, 1800]);
+  assert.equal(parseAmount('15,000', 'KRW'), 15_000);
+  assert.equal(parseAmount('150.000', 'VND'), 150_000);
+  // Two different marks say which is which, and so does one mark used twice.
+  assert.equal(parseAmount('1,800.50', 'USD'), 180_050);
+  assert.equal(parseAmount('1.800,50', 'EUR'), 180_050);
+  assert.equal(parseAmount('1,800,000', 'IDR'), 180_000_000);
+  assert.equal(parseAmount("1'800.50", 'CHF'), 180_050);
+  assert.equal(parseAmount('1 234 567,89', 'EUR'), 123_456_789);
+  // Twelve dollars and a slip of the finger, or twelve thousand? Not guessed at. In dinars it is 1.8, as it always was.
+  assert.equal(parseAmount('1,800', 'USD'), null);
+  assert.equal(parseAmount('150.000', 'IDR'), null);
+  assert.equal(parseAmount('1,800', 'KWD'), 1800);
+  // A space is no decimal point, and marks that fit no way of writing a number are no amount.
+  for (const typed of ['12 50', '18,00', '1,8000', '1,,800', '1.800.50', '12..5', '.5', '1e3', '0x10', '$12', '12 yen']) {
+    assert.equal(parseAmount(typed, 'JPY'), null, `"${typed}" was read as yen`);
+  }
+  assert.equal(parseAmount('12 50', 'USD'), null);
+  // While somebody is still typing: "12." is twelve so far.
+  assert.equal(parseAmount('12.', 'USD'), 1200);
+  assert.equal(parseAmount('1800.', 'JPY'), 1800);
+});
+
+test('currency: a typed price may be in the digits of another keyboard', () => {
+  // The wide digits an East Asian keyboard types, and Arabic and Persian ones.
+  assert.equal(parseAmount('\uff11\uff18\uff10\uff10', 'JPY'), 1800);
+  assert.equal(parseAmount('\uff11\uff12\uff0e\uff15', 'USD'), 1250);
+  assert.equal(parseAmount('\u0661\u0662\u066b\u0665', 'EGP'), 1250);
+  assert.equal(parseAmount('\u06f1\u06f8\u06f0\u06f0', 'JPY'), 1800);
 });

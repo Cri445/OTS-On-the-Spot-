@@ -78,3 +78,20 @@
   background: var(--spot-wash);
   color: var(--text);
 }
+
+/* Under the sentence about the change: what to do about the price, and one press to say that the number stays. */
+.moneynote--changed > div {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.moneynote--changed p {
+  margin: 0;
+}
+
+.moneynote--changed .btn {
+  max-width: 100%;
+  margin-top: 2px;
+}

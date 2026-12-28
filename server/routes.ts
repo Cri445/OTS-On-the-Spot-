@@ -93,9 +93,11 @@ export function buildRouter(ctx: Ctx): Router {
   // price limits. The host form asks while the pin is being set. The outlines of the countries are kept here, on
   // the server, so the pages stay small. `country` is what the address search said; it is believed only near that country.
   r.get('/place', (req, res) => {
-    const lat = Number(req.query.lat);
-    const lng = Number(req.query.lng);
-    if (req.query.lat === undefined || req.query.lng === undefined || !(Math.abs(lat) <= 90) || !(Math.abs(lng) <= 180)) {
+    // Degrees as plain decimal numbers and nothing else: to Number(), "" and " " are 0 and "0x10" is 16.
+    const degrees = (said: unknown): number => (typeof said === 'string' && /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(said) ? Number(said) : NaN);
+    const lat = degrees(req.query.lat);
+    const lng = degrees(req.query.lng);
+    if (!(Math.abs(lat) <= 90) || !(Math.abs(lng) <= 180)) {
       throw new HttpError(400, 'Say where: a latitude and a longitude.', 'validation');
     }
     const said = typeof req.query.country === 'string' && /^[A-Za-z]{2}$/.test(req.query.country) ? req.query.country : undefined;

@@ -88,6 +88,8 @@ scenario('currency: a host whose screen showed other money than the pin is in pa
   const stale = await host.post('/activities', t.activity({ ...ZURICH, priceCents: 1200, expectedCurrency: 'USD' }));
   assert.deepEqual([stale.status, stale.body.error.code], [409, 'currency_changed']);
   assert.match(stale.body.error.message, /CHF/);
+  // Said in words a host knows, with the codes for whoever needs them.
+  assert.equal(stale.body.error.message, 'This place pays in Swiss francs (CHF), not US dollars (USD). Check the price, then send it again.');
   assert.deepEqual(charges(t), [], 'no listing fee was taken');
   assert.equal((await host.get('/hosting')).body.activities.length, 0);
 
@@ -134,6 +136,16 @@ scenario('place: the host form can ask what a pin will be charged in', async (t)
   for (const bad of ['', 'lat=47', 'lat=abc&lng=8', 'lat=91&lng=8', 'lat=47&lng=181']) {
     assert.equal((await anyone.get(`/place?${bad}`)).status, 400, bad);
   }
+  // Nothing, a blank and numbers in other notations are no degrees: none of them is taken for a place on the equator.
+  for (const bad of ['lat=&lng=', 'lat=%20&lng=%20', 'lat=47.385&lng=', 'lat=&lng=8.522', 'lat=0x10&lng=0b11', 'lat=0o17&lng=8', 'lat=47,385&lng=8,522', 'lat=%2047.385&lng=8.522', 'lat=Infinity&lng=8', 'lat=47&lat=48&lng=8', 'lat[]=47&lng=8', 'lat=4_7&lng=8', 'lat=47.3.8&lng=8']) {
+    const refused = await anyone.get(`/place?${bad}`);
+    assert.deepEqual([refused.status, refused.body.error?.code], [400, 'validation'], bad);
+  }
+  // Plain decimal numbers are, however they are written: the middle of a map is sent as "-0.00", a tiny one with an exponent.
+  assert.deepEqual(await place('lat=47.385&lng=8.522'), await place('lat=%2B47.3850&lng=8.522e0'));
+  assert.equal((await place('lat=-0.00&lng=-25')).currency, 'USD');
+  assert.equal((await place('lat=1e-7&lng=-25.')).country, null);
+  assert.equal((await place('lat=.5&lng=32.5')).country, 'UG');
 });
 
 // ------------------------------------------------------------ fees and limits
@@ -308,12 +320,25 @@ scenario('moving the pin: until someone has joined, another country means anothe
   const moved = await host.patch(`/activities/${id}`, { ...TOKYO, address: 'Tokyo Station' });
   assert.deepEqual([moved.status, moved.body.error.code], [409, 'currency_changed']);
   assert.match(moved.body.error.message, /JPY/);
+  assert.equal(moved.body.error.message, 'The pin is now in a place that pays in Japanese yen (JPY), not US dollars (USD). Set the price again in Japanese yen (JPY).');
   assert.deepEqual([await currency(), (await activityOf(host, id)).priceCents], ['USD', 1200], 'nothing was changed');
 
-  // With a price it moves, and the limits are those of the new currency.
-  const tooLittle = await host.patch(`/activities/${id}`, { ...TOKYO, address: 'Tokyo Station', priceCents: 120 });
+  // A price that does not say which money it is in cannot be told from the old one carried over: 1,200 could be
+  // the twelve dollars again. It is refused the same way, and so is one whose money is no currency code.
+  for (const unsaid of [{ priceCents: 1200 }, { priceCents: 1800 }, { priceCents: 1800, expectedCurrency: 'yen' }, { priceCents: 1800, expectedCurrency: null }]) {
+    const guessed = await host.patch(`/activities/${id}`, { ...TOKYO, address: 'Tokyo Station', ...unsaid });
+    assert.deepEqual([guessed.status, guessed.body.error?.code], [409, 'currency_changed'], JSON.stringify(unsaid));
+    assert.equal(guessed.body.error.message, 'The pin is now in a place that pays in Japanese yen (JPY), not US dollars (USD). Set the price again in Japanese yen (JPY).');
+    assert.deepEqual([await currency(), (await activityOf(host, id)).priceCents, (await activityOf(host, id)).lat], ['USD', 1200, NEW_YORK.lat], 'nothing was changed');
+  }
+  // Said in the money of the old place, it is the form that is out of date.
+  const stale = await host.patch(`/activities/${id}`, { ...TOKYO, address: 'Tokyo Station', priceCents: 1800, expectedCurrency: 'USD' });
+  assert.deepEqual([stale.status, stale.body.error.code], [409, 'currency_changed']);
+
+  // With a price in the money of the new place it moves, and the limits are those of the new currency.
+  const tooLittle = await host.patch(`/activities/${id}`, { ...TOKYO, address: 'Tokyo Station', priceCents: 120, expectedCurrency: 'JPY' });
   assert.deepEqual([tooLittle.status, tooLittle.body.error.message], [400, 'Make it free, or charge between ¥150 and ¥75,000.']);
-  const ok = await host.patch(`/activities/${id}`, { ...TOKYO, address: 'Tokyo Station', priceCents: 1800 });
+  const ok = await host.patch(`/activities/${id}`, { ...TOKYO, address: 'Tokyo Station', priceCents: 1800, expectedCurrency: 'JPY' });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
   assert.deepEqual([ok.body.activity.currency, ok.body.activity.priceCents], ['JPY', 1800]);
 
@@ -452,6 +477,9 @@ scenario('filter: "up to" an amount compares every activity in its own currency 
   assert.deepEqual(await upTo('maxPrice=3000&currency=JPY'), twenty);
   assert.deepEqual(await upTo('maxPrice=6000&currency=KWD'), twenty);
   assert.deepEqual(await upTo('maxPrice=2000'), twenty, 'without a currency, the one the server is set to');
+  // Twenty million rials are twenty dollars too. One hundredth of a rial less is less than twenty of anything.
+  assert.deepEqual(await upTo('maxPrice=2000000000&currency=IRR'), twenty);
+  assert.deepEqual(await upTo('maxPrice=1999999999&currency=IRR'), ['TK free']);
   assert.deepEqual(await upTo('maxPrice=3099&currency=JPY'), ['KW 6', 'NY 20', 'TK 3000', 'TK free', 'ZH 20', 'ZH 20.50']);
   assert.deepEqual(await upTo('maxPrice=3100&currency=JPY'), ['KW 6', 'NY 20', 'TK 3000', 'TK 3100', 'TK free', 'ZH 20', 'ZH 20.50']);
   assert.deepEqual(await upTo('maxPrice=100&currency=USD'), ['TK free']);
