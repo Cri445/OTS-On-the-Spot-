@@ -67,10 +67,14 @@
   color: var(--text);
 }
 
+/* It paints a light surface of its own, so it sets the dark ink back itself, wherever it stands
+   (see "Light surfaces" in styles.css). */
 .moneynote--changed {
+  --text: var(--ink);
+  --text-soft: var(--ink-soft);
+  --text-muted: var(--muted);
   padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm, 10px);
-  background: var(--card);
+  border-radius: var(--radius-sm);
+  background: var(--spot-wash);
   color: var(--text);
 }
