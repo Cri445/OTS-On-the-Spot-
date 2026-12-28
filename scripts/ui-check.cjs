@@ -1038,20 +1038,22 @@ async function globeSteps(browser, page, v, size) {
       check(view.marks.flatMap((mark) => mark.ids).length === found.length, `the search finds ${found.length} activities, the globe marks ${view.marks.flatMap((mark) => mark.ids).length}`);
       await ball.focus();
       const single = () => showing(view).find((mark) => mark.ids.length === 1 && mark.ids[0] === alone.id && seenAt(view, mark).facing > 0.3);
-      // The keyboard turns the globe towards it, wherever on Earth it is. Up or down first: a place far in the south
-      // never faces a globe that looks at the north, and how far one press turns sideways depends on how near a pole
-      // the globe looks. A press that carries the globe past the place is followed by smaller ones.
-      const fine = { lat: false, lng: false };
+      // Where the globe has not turned to it by itself, the keyboard turns it there, wherever on Earth it is. Up or
+      // down first: a place far in the south never faces a globe that looks at the north, and how far one press turns
+      // sideways depends on how near a pole the globe looks. A press that carries the globe past the place is followed
+      // by smaller ones; on a small screen even a small press is a long way, so once those have gone past it twice
+      // the place is as near the middle as the keys can bring it that way, and the other way has its turn.
+      const past = { lat: 0, lng: 0 };
       const before = { lat: 0, lng: 0 };
       for (let turns = 0; turns < 60 && !single(); turns++) {
         const up = alone.lat - view.lat;
         const sideways = ((alone.lng - view.lng + 540) % 360) - 180;
-        const axis = Math.abs(up) > 15 ? 'lat' : 'lng';
+        const axis = Math.abs(up) > 15 && past.lat < 3 ? 'lat' : 'lng';
         const want = axis === 'lat' ? up : sideways;
-        if (before[axis] && Math.sign(want) !== Math.sign(before[axis])) fine[axis] = true;
+        if (before[axis] && Math.sign(want) !== Math.sign(before[axis])) past[axis] += 1;
         before[axis] = want;
         const key = axis === 'lat' ? (want > 0 ? 'ArrowUp' : 'ArrowDown') : want > 0 ? 'ArrowRight' : 'ArrowLeft';
-        await page.keyboard.press(fine[axis] ? key : `Shift+${key}`);
+        await page.keyboard.press(past[axis] ? key : `Shift+${key}`);
         await page.waitForTimeout(80);
         view = await globeAtRest(page);
       }
@@ -2757,6 +2759,79 @@ async function demoVisit(browser, size) {
   });
 
   await globeSteps(browser, page, v, size);
+
+  // The buttons that zoom are on the laptop's map; on a phone two fingers zoom, and the map is taken down the same way.
+  if (!v.phone) await step('map: leaving the page in the middle of a zoom leaves no error behind', page, async () => {
+    await v.go('/');
+    await page.locator('.explore__map .leaflet-marker-icon').first().waitFor({ state: 'attached' });
+    const before = problems.length;
+    // The map animates a zoom for a quarter of a second. The visitor is gone before it is over.
+    for (const wait of [0, 60, 140]) {
+      await v.go('/');
+      await page.locator('.explore__map .leaflet-control-zoom-in').waitFor();
+      await page.waitForTimeout(400);
+      await page.locator('.explore__map .leaflet-control-zoom-in').click();
+      await page.waitForTimeout(wait);
+      await v.go('/wallet');
+      await page.getByRole('heading', { level: 1, name: 'Wallet' }).waitFor();
+      await page.waitForTimeout(500);
+    }
+    check(problems.length === before, `leaving the map during a zoom: ${problems.slice(before).join(' | ')}`);
+    await v.go('/');
+    // Loaded anew, the map is where every other check expects it.
+    await page.reload();
+    await page.locator('.topbar__me').waitFor();
+  });
+
+  if (!v.phone) {
+    await step('top bar: on a small laptop or a tablet on its side every link stays on one line and nothing is pushed out of the bar', page, async () => {
+      try {
+        for (const width of [861, 900, 960, 1024, 1081]) {
+          const at = `at ${width} px`;
+          await page.setViewportSize({ width, height: 700 });
+          await v.go('/tickets');
+          await page.locator('.topnav a').first().waitFor();
+          const seen = await page.evaluate(() => {
+            const box = (el) => (({ left, right, top, bottom }) => ({ left, right, top, bottom }))(el.getBoundingClientRect());
+            // The lines its words stand on: a picture beside the words is not a line of its own.
+            const lines = (el) => {
+              const rects = [];
+              const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+              for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                if (!node.textContent.trim()) continue;
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                rects.push(...[...range.getClientRects()].filter((r) => r.width > 0));
+              }
+              rects.sort((a, b) => a.top - b.top);
+              return rects.filter((r, i) => i === 0 || r.top - rects[i - 1].top > 0.6 * r.height).length;
+            };
+            const shown = (el) => getComputedStyle(el).display !== 'none' && el.getClientRects().length > 0;
+            const parts = [document.querySelector('.topbar .brand'), ...document.querySelectorAll('.topnav a'), ...document.querySelectorAll('.topbar__right > *')].filter(shown);
+            return {
+              bar: box(document.querySelector('.topbar')),
+              parts: parts.map((el) => ({ name: (el.getAttribute('aria-label') || el.textContent).trim().replace(/\s+/g, ' '), lines: lines(el), ...box(el) })),
+            };
+          });
+          const names = seen.parts.map((part) => part.name);
+          for (const wanted of ['Explore', 'My tickets', 'Hosting', 'Wallet', 'Demo guide']) check(names.includes(wanted), `${at} the top bar has no "${wanted}": ${names.join(', ')}`);
+          check(names.some((name) => /^Host( an activity)?$/.test(name)), `${at} the top bar has no way to host an activity: ${names.join(', ')}`);
+          for (const part of seen.parts) {
+            check(part.lines <= 1, `${at} "${part.name}" in the top bar is broken over ${part.lines} lines`);
+            check(part.left >= seen.bar.left + 8 && part.right <= seen.bar.right - 8, `${at} "${part.name}" runs out of the top bar (${Math.round(part.left)} to ${Math.round(part.right)} of ${Math.round(seen.bar.right)} px)`);
+          }
+          seen.parts.forEach((part, i) => {
+            const next = seen.parts[i + 1];
+            if (next) check(next.left >= part.right - 0.5, `${at} "${next.name}" lies on "${part.name}" in the top bar`);
+          });
+          await fitsScreen(page, `${at} the page under the top bar`);
+        }
+      } finally {
+        await page.setViewportSize(size.viewport);
+        await v.go('/');
+      }
+    });
+  }
 
   await step('filters: the sheet promises the number of activities the list then shows', page, async () => {
     await v.openMap();
