@@ -934,6 +934,10 @@ async function globeSteps(browser, page, v, size) {
     const mark = showing(view).find((candidate) => seenAt(view, candidate).facing > 0.5);
     check(mark, 'no mark faces the viewer squarely from any side');
     const note = page.locator('.globe__note');
+    // The pointer is put where no mark can be: in a corner of the map, beside the Earth. Wherever an earlier step
+    // left it, a world full of activities may have turned a mark under it.
+    await page.mouse.move(view.box.left + 3, view.box.top + view.box.height - 3);
+    await page.waitForTimeout(250);
     check(!(await note.isVisible()), 'a note about a mark shows although no mark is pointed at');
     await page.mouse.move(mark.x, mark.y);
     await note.waitFor();
@@ -955,15 +959,33 @@ async function globeSteps(browser, page, v, size) {
     let view = await wholeWorld();
     const listed = await listedByServer();
     const byId = new Map(listed.map((activity) => [activity.id, activity]));
-    // A mark for several activities that are near each other: a city.
+    // A mark for several activities. From far out it can stand for a whole region, wider than any flat map of this
+    // size holds: pressed, the globe comes closer and the mark falls apart into the marks of its places. A mark the
+    // flat map can hold takes the visitor down to it. Whatever world the demo made up, the nearest one is tried first.
     const reach = (mark) => Math.max(...mark.ids.map((id) => kmBetween(byId.get(id), mark)));
-    const city = showing(view).filter((mark) => mark.ids.length > 1 && seenAt(view, mark).facing > 0.5 && reach(mark) < 60)[0];
-    check(city, `no mark that faces stands for several activities of one city: ${showing(view).map((mark) => `${mark.name} (${reach(mark).toFixed(0)} km)`).join('; ')}`);
-    await page.mouse.click(city.x, city.y);
+    const several = (look) => showing(look).filter((mark) => mark.ids.length > 1 && seenAt(look, mark).facing > 0.5).sort((one, other) => reach(one) - reach(other))[0];
+    let pressed = several(view);
+    check(pressed, `no mark that faces stands for several activities: ${showing(view).map((mark) => `${mark.name} (${reach(mark).toFixed(0)} km)`).join('; ')}`);
+    for (let presses = 0; ; presses++) {
+      check(presses < 6, `pressing marks for several activities never arrived at the flat map, the last was ${pressed.name}`);
+      await page.mouse.click(pressed.x, pressed.y);
+      await page.waitForTimeout(900);
+      if (!(await globeNow(page))) break;
+      // Still the globe: it has come closer, and what the mark stood for is several marks now.
+      const closer = await globeAtRest(page);
+      check(closer.zoom > view.zoom + 0.2, `${pressed.name} is too wide for one flat map: pressed, the globe should come closer, it went from zoom ${view.zoom} to ${closer.zoom}`);
+      const parts = closer.marks.filter((mark) => mark.ids.some((id) => pressed.ids.includes(id)));
+      check(parts.length > 1, `${pressed.name} should fall apart into the marks of its places when the globe comes closer, it is still one mark`);
+      view = closer;
+      pressed = several(view);
+      check(pressed, `after coming closer no mark that faces stands for several activities: ${showing(view).map((mark) => mark.name).join('; ')}`);
+    }
+    const city = pressed;
     let flat = await flatAtRest(page);
     await v.landed();
     flat = await flatNow(page);
-    check(flat.zoom >= 10, `pressing ${city.name} should show its city from close up, the map is at zoom ${flat.zoom}`);
+    // One city is shown from close up; several places from as close as holds them all.
+    if (reach(city) < 60) check(flat.zoom >= 10, `pressing ${city.name} should show its city from close up, the map is at zoom ${flat.zoom}`);
     for (const id of city.ids) {
       const at = seenOnFlat(flat, byId.get(id));
       check(Math.abs(at.x) < flat.box.width / 2 && Math.abs(at.y) < flat.box.height / 2, `"${byId.get(id).title}" was in the mark that was pressed and is not in view on the flat map (${Math.round(at.x)}, ${Math.round(at.y)} from its middle)`);
@@ -971,7 +993,10 @@ async function globeSteps(browser, page, v, size) {
     const inView = await headingCount(AREA_HEADING);
     check(inView >= city.ids.length, `the mark stood for ${city.ids.length} activities, the list of the flat map counts ${inView} in view`);
     const seen = await pinsOnMap(page);
-    check(seen.pins.length >= city.ids.length && seen.hidden.length === 0, `after the dive the map has ${seen.pins.length} pins for ${city.ids.length} activities; hidden: ${seen.hidden.join('; ')}`);
+    // Every pin of what was pressed stands clear of the bars and the edge. A neighbour that was not in the mark may be cut by the edge.
+    const mine = city.ids.map((id) => `"${byId.get(id).title}"`);
+    const hidden = seen.hidden.filter((line) => mine.some((title) => line.startsWith(title)));
+    check(seen.pins.length >= city.ids.length && hidden.length === 0, `after the dive the map has ${seen.pins.length} pins for ${city.ids.length} activities; hidden: ${hidden.join('; ')}`);
 
     // One activity alone on the globe: its title is searched for, and the cities that have one of that name get a mark each.
     const alone = listed.find((activity) => listed.filter((other) => other.title === activity.title && kmBetween(other, activity) < 500).length === 1);

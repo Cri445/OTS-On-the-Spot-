@@ -133,6 +133,16 @@ async function openWindow(browser, { tilesUnreachable = false, firstTileFails = 
 const go = (page, appPath) => page.evaluate((to) => void (window.location.hash = to), appPath);
 
 const pins = (scope) => scope.locator('.leaflet-marker-icon');
+/** How many pins stand on the part of the world the map shows. The map also keeps the ones a little beyond its edge. */
+const pinsInView = (scope) =>
+  scope.locator('.explore__map').evaluate((map) => {
+    const edge = map.getBoundingClientRect();
+    const within = (pin) => {
+      const at = pin.getBoundingClientRect();
+      return at.left >= edge.left && at.left <= edge.right && at.top >= edge.top && at.top <= edge.bottom;
+    };
+    return [...map.querySelectorAll('.leaflet-marker-icon')].filter(within).length;
+  });
 const nav = (scope, name) => scope.locator('.topnav').getByRole('link', { name, exact: true });
 const stat = (scope, label) => scope.locator('.stat', { hasText: label }).locator('.stat__value');
 
@@ -1108,14 +1118,14 @@ async function offlineMapVisit(browser) {
       await flatAtRest(page);
       await sleep(700);
     }
-    check((await pins(page).count()) === 0, 'there are pins in the far south of the Pacific');
+    check((await pinsInView(page)) === 0, 'there are pins in the far south of the Pacific');
     const line = (await page.locator('.explore__list .empty p').first().textContent()).trim();
     check(/^\d+ activities elsewhere, the nearest [\d,]+ km from here\.$/.test(line), `the list should say how far the nearest activities are, it says "${line}"`);
     await staysResponsive(page, 'pressing "Take me there"', () => takeMeThere.click(), 2500);
     await page.locator('.acard').first().waitFor();
     // "There" is the nearest place with something on, seen from close up, with its pins on the map again.
     const there = await flatAtRest(page);
-    const back = await pins(page).count();
+    const back = await pinsInView(page);
     check(there.zoom >= 10 && back >= 1, `"Take me there" should end close to the nearest activities, it ended on zoom ${there.zoom} with ${back} pins`);
     const busy = await longestBusy();
     check(busy <= BUSY_MS, `the page was busy for ${busy} ms in one go on the way back to the activities`);
