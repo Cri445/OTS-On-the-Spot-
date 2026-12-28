@@ -3365,6 +3365,8 @@ textarea.input {
   gap: 8px;
 }
 
+/* What is over steps back as a past activity does in Hosting: a duller card and a softer title. Not see-through, as
+   it was: the galaxy and its triangles showed through and left the date with less than 4.5:1. */
 .pasttickets li {
   display: flex;
   align-items: center;
@@ -3372,8 +3374,7 @@ textarea.input {
   padding: 10px 14px;
   border: 1px solid var(--line);
   border-radius: 20px;
-  background: var(--card);
-  opacity: 0.8;
+  background: #f6f8fc;
 }
 
 .pasttickets div {
@@ -3384,6 +3385,7 @@ textarea.input {
 
 .pasttickets a {
   font-weight: 600;
+  color: var(--text-soft);
   text-decoration: none;
 }
 
