@@ -59,6 +59,7 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
 - A map of activities with price pins coloured by vibe — **calm** (bowling, board games), **lively** (parties, karaoke), **active** (tennis, football).
 - **The real world map**, always: OpenStreetMap while there is a connection, and a real map the app carries with it when there is none — every street of New York, Zürich, Berlin and London, and the true outline of the world everywhere else. Nothing on it is made up.
 - Filters that combine: vibe, category, tags, when, price, ID-verified only, and "room for my group of N".
+- **Prices in local money**: an activity is priced, paid for and refunded in the currency of the country its pin is in. Dollars in New York, francs in Zürich, euros in Berlin, pounds in London, yen in Tokyo, written the way each is written (no cents on a yen, three decimals on a Kuwaiti dinar). The price filter of the map is in the money of the place it is looking at.
 - Join in two taps: pick a payment method, get a ticket with a QR code and a door code.
 - **Party up**: start a group, share the invite link, and get in together. Either the whole group gets a spot or nobody is charged. The leader can pay for everyone, or everyone pays their own share while the spots are held for 10 minutes.
 - Full refund if you cancel more than 2 hours before the start, or if the host cancels.
@@ -73,11 +74,12 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
 - **Age limit**: 16+, 18+, 21+ or any age you set. It is checked against the date of birth on each guest's scanned ID, counted on the day of the activity — a 15-year-old can't get into a 16+ activity, alone or with a group.
 - Keep a home address private: the map shows the rough area, and guests get the exact address once they've joined.
 - Door list with check-in (tap a name, type the ticket code, or scan the ticket's QR with your phone camera) and a CSV download of who was there.
-- Wallet: earnings are pending until the activity ends, then can be paid out.
+- The price field follows the pin: move it across a border and the form says which money the price is in now. Once a guest has joined, place and price are locked, and so is the currency.
+- Wallet: earnings are pending until the activity ends, then can be paid out. Whoever hosts in two countries has a balance in each currency. They are never added up, and each is paid out by itself.
 
 **For the platform**
 
-- `/admin` shows OTS revenue: listing fees plus commission. Visible to the e-mails in `ADMIN_EMAILS`.
+- `/admin` shows OTS revenue: listing fees plus commission, one set of figures for every currency there is money in. Visible to the e-mails in `ADMIN_EMAILS`.
 
 **The look**
 
@@ -110,6 +112,18 @@ The places are real, the events are not, so no real business appears to host one
 A guest pays the price the host set. The host receives the price minus 5%; OTS keeps the 5%. Example: a $12.50 ticket pays the host $11.87 and OTS $0.63. Free activities cost guests nothing and earn no commission — the host still pays the listing fee.
 
 Every movement is written to a ledger (`ledger` table), so host balances and platform revenue are always the sum of their entries.
+
+### One currency per activity
+
+The currency of an activity is that of the country its pin is in. The server works it out by itself from the pin, with the outlines of all countries that it carries along ([`shared/currencies.ts`](shared/currencies.ts)); it needs no network for it, and it never takes a currency from a request. The listing fee, the tickets, the refunds, the 5% cut and the payout of that activity are all in that one currency. Amounts are whole numbers of its smallest unit (cents, pence, whole yen, fils), and the 5% is rounded in that unit: 5% of ¥1,850 is ¥93.
+
+Nothing is ever converted, and no two currencies are added up. A wallet, the hosting page and the revenue page show one set of figures for each currency.
+
+The fees above are written in `CURRENCY` (US dollars unless set otherwise). What they come to elsewhere is read off a table in [`shared/money.ts`](shared/money.ts) that gives OTS's own price for "one dollar" in every currency: 1 euro, 1 pound, 1 franc, 150 yen, 1,500 won, 1.50 Canadian dollars, 90 rupees. These are prices OTS has set, friendly round numbers, **not exchange rates**, and nothing looks a rate up. So a standard pin costs $1, €1, £1, CHF 1, ¥150 or ₹90, a featured one twice that, and the price limits (1 to 500 dollars) follow the same table: ¥150 to ¥75,000. `fromUsd(usdCents, currency)` does the sum. To change what OTS charges somewhere, change the line of that currency in the table.
+
+How exact is "the country its pin is in"? The outlines are [Natural Earth](https://www.naturalearthdata.com/)'s 1:10 million map (public domain, read through the `world-atlas` package), thinned to fit in the page: about 300 m along land borders, 500 m on coasts that face another country, coarser on open coasts. A point just off the drawn coast, on a pier or a small island, takes the nearest country within 30 km. That is right for every city centre tried, including Basel, Geneva, Strasbourg, Detroit and Windsor, San Diego and Tijuana, Singapore and Johor Bahru, Copenhagen and Malmö. Within about a kilometre of a border it can name the neighbour: the old town of Konstanz comes out Swiss. There the address search helps. When it names a country for the pin, the form sends that along, and the server believes it only if its own outlines put the pin in that country or within 10 km of it. Borders are drawn as Natural Earth draws them, which is how they are held on the ground, not a statement about any dispute. `node scripts/build-countries.cjs` rebuilds the outlines.
+
+A database from before currencies were kept needs nothing done to it: its rows have no currency written down and count as being in `CURRENCY`.
 
 ## Demo mode — what is simulated
 
@@ -174,7 +188,7 @@ Copy `.env.example` to `.env`. Everything is optional; the file lists the defaul
 
 - `DEMO_MODE` — on by default. A server in demo mode is for showing the app around, not for facing the public: anyone can become one of the demo people without a password, and the Demo login can open the revenue page. The demo people are put back the way they are defined each time someone becomes one and each time the server starts, so one visitor cannot change them for the next. What a visitor does as one of them (tickets, activities, photos) stays. Set it to `false` before real members sign up. On a database that was used in demo mode, the next start then puts the demo away: the Demo login and its published password stop working, anyone still logged in as a demo person is logged out, the sample activities that are still coming up are called off, and `demo@ots.app` no longer counts as an admin even if `ADMIN_EMAILS` lists it. Switching demo mode back on brings all of it back. What was bought and earned while the demo ran stays in the ledger and on the revenue page, so for clean books start real use on a new database file.
 - `MAP_CENTER_LAT`, `MAP_CENTER_LNG`, `MAP_ZOOM` — where the map opens.
-- `CURRENCY` — ISO code used for all prices.
+- `CURRENCY` — ISO code of the currency the fees and price limits below are written in (default `USD`). An activity is priced in the currency of the country its pin is in; this one is used where a pin lies in no country, and for everything a database held before currencies were kept. See "One currency per activity" above.
 - `ADMIN_EMAILS` — who can open `/admin`. Signing up does not prove who owns an address, so a listed address cannot be signed up with from the app. Sign up first and list your address afterwards, or set `ADMIN_SETUP_CODE` and send it along as `adminSetupCode` when creating that one account (`.env.example` shows the command).
 - `MIN_ACCOUNT_AGE` — the youngest age allowed on OTS (default 16). Hosts can set a higher limit per activity, never a lower one.
 - `TILE_URL` — map tiles. The default is OpenStreetMap's public tile server, which is fine for development but [not meant for heavy production use](https://operations.osmfoundation.org/policies/tiles/); switch to a tile provider before launch. Set it to `offline` to always use the offline map that ships with the app (`sketch`, its older name, still works). That map also takes over by itself wherever the tile server cannot be reached, also when that happens in the middle of a visit, and gives way again once the real tiles can be had: it shows the real world, with every street for some 9 km around the centres of New York, Zürich, Berlin and London, and coast, borders and city names everywhere else. Its data is from OpenStreetMap (© OpenStreetMap contributors, Open Database License), read through the Protomaps basemap, with outlines from Natural Earth; see [`src/lib/offline-map-data/SOURCES.md`](src/lib/offline-map-data/SOURCES.md).
@@ -185,11 +199,14 @@ Copy `.env.example` to `.env`. Everything is optional; the file lists the defaul
 
 ```
 shared/    Types, categories/vibes/tags and money maths used by both sides
+  money.ts        every country's currency, OTS's price per currency, writing and reading amounts
+  currencies.ts   which country a point lies in (country-shapes.ts holds the outlines, written by scripts/build-countries.cjs)
 server/    Express API + SQLite (Node's built-in driver)
   activities.ts   listing, filtering, creating, editing
   booking.ts      joining, tickets, refunds
   groups.ts       party up: holds, split payments, all-or-nothing confirmation
   hosting.ts      door list, check-in, wallet, payouts, admin figures
+  money.ts        the currency of a pin, and the fees and limits in it
   payments.ts     payment provider interface + demo provider
   identity.ts     ID verification interface + demo provider
   images.ts       profile pictures and venue photos
@@ -206,6 +223,7 @@ src/       React web app (Vite)
 demo/      The browser-only demo: runs server/ inside the page on an in-browser database
 scripts/   demo-smoke.cjs (drives the demo in a real browser), smoke.cjs (serves the built demo and runs the browser checks),
            serve-static.cjs, screenshots.cjs, single-file.cjs, build-offline-map.py (rebuilds the data of the offline map),
-           build-facets.cjs (draws the faint pyramids that lie over the brand's fades)
+           build-facets.cjs (draws the faint pyramids that lie over the brand's fades),
+           build-countries.cjs (thins the outlines of the countries for the currency look-up)
 docs/      README pictures
 ```
