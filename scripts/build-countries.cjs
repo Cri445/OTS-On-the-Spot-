@@ -297,7 +297,22 @@ for (const line of packed) {
   });
 }
 
-const text = Buffer.from(bytes).toString('base64');
+// As text: four bytes become five characters out of 85, a sixteenth shorter than base64. The characters are ones a
+// script and a page take as they are: no quote, no backslash, and no "<" that could end the script tag of the one-file demo.
+// The last group is filled up with zeros; the reader stops when it has every line, so they are never looked at.
+const ALPHABET = '#%()*+,-./0123456789:;=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_abcdefghijklmnopqrstuvwxyz{|}';
+if (ALPHABET.length !== 85 || new Set(ALPHABET).size !== 85) throw new Error('The alphabet needs 85 different characters.');
+while (bytes.length % 4) bytes.push(0);
+let text = '';
+for (let i = 0; i < bytes.length; i += 4) {
+  let group = ((bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3]) >>> 0;
+  let five = '';
+  for (let k = 0; k < 5; k++) {
+    five = ALPHABET[group % 85] + five;
+    group = Math.floor(group / 85);
+  }
+  text += five;
+}
 const points = packed.reduce((sum, line) => sum + line.length, 0);
 const out = path.join(ROOT, 'shared/country-shapes.ts');
 fs.writeFileSync(
@@ -307,7 +322,8 @@ fs.writeFileSync(
 // The outline of every country, from Natural Earth (public domain, naturalearthdata.com) by way of the
 // package world-atlas. ${countries.length} countries and territories, ${packed.length} lines, ${points} points. shared/currencies.ts reads it.
 
-/** Steps per degree, lines as differences from point to point, all as base64. The layout is in scripts/build-countries.cjs. */
+/** Steps per degree and lines as differences from point to point, as text: five characters of SHAPES_ALPHABET for four bytes. The layout is in scripts/build-countries.cjs. */
+export const SHAPES_ALPHABET = '${ALPHABET}';
 export const COUNTRY_SHAPES =
   '${text}';
 `,

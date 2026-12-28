@@ -169,10 +169,19 @@ export function parseAmount(text: string, currency: string): number | null {
   return Math.round(Number(typed) * minorPerMajor(currency));
 }
 
-/** "Swiss francs" where the reader's language has a word for it, and the code where it has none. */
+/**
+ * "Swiss francs", "Japanese yen", "euros": the name as it stands in a sentence ("guests pay in Swiss francs"), in the
+ * reader's language where it has a word for it, and the code where it has none.
+ */
 export function currencyName(currency: string, locale?: string): string {
   try {
-    return new Intl.DisplayNames(locale, { type: 'currency' }).of(currency) ?? currency;
+    const parts = new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: 'name' }).formatToParts(2);
+    const name = parts
+      .filter((part) => part.type === 'currency')
+      .map((part) => part.value)
+      .join(' ')
+      .trim();
+    return name || currency;
   } catch {
     return currency;
   }

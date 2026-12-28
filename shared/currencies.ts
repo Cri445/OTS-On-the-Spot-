@@ -12,11 +12,11 @@
  * that word for it as long as these outlines put the point in or near that
  * country (see `placeAt`).
  *
- * The outlines are some 250 kB, so only the server side imports this file.
+ * The outlines are some 310 kB of text, so only the server side imports this file.
  * The web app asks GET /api/place, and takes what it needs to write and
  * compare amounts from money.ts.
  */
-import { COUNTRY_SHAPES } from './country-shapes';
+import { COUNTRY_SHAPES, SHAPES_ALPHABET } from './country-shapes';
 import { currencyOfCountry } from './money';
 
 export * from './money';
@@ -56,13 +56,24 @@ interface Shapes {
 
 /** Unpack country-shapes.ts. The layout is written down where it is packed: scripts/build-countries.cjs. */
 function unpack(): Shapes {
-  const text = atob(COUNTRY_SHAPES);
+  // Five characters of the alphabet are four bytes.
+  const digit = new Uint8Array(128);
+  for (let i = 0; i < SHAPES_ALPHABET.length; i++) digit[SHAPES_ALPHABET.charCodeAt(i)] = i;
+  const bytes = new Uint8Array((COUNTRY_SHAPES.length / 5) * 4);
+  for (let i = 0, o = 0; i < COUNTRY_SHAPES.length; i += 5) {
+    let group = 0;
+    for (let k = 0; k < 5; k++) group = group * 85 + digit[COUNTRY_SHAPES.charCodeAt(i + k)];
+    bytes[o++] = group / 16777216;
+    bytes[o++] = group / 65536;
+    bytes[o++] = group / 256;
+    bytes[o++] = group;
+  }
   let at = 0;
   const next = (): number => {
     let value = 0;
     let scale = 1;
     for (;;) {
-      const byte = text.charCodeAt(at++);
+      const byte = bytes[at++];
       value += (byte & 0x7f) * scale;
       if (byte < 0x80) return value;
       scale *= 128;
@@ -76,7 +87,7 @@ function unpack(): Shapes {
   if (next() !== 1) throw new Error('country-shapes.ts is not in the layout this code reads.');
   const steps = next();
   const listed = Array.from({ length: next() }, () => {
-    const code = text.slice(at, at + 2);
+    const code = String.fromCharCode(bytes[at], bytes[at + 1]);
     at += 2;
     let index = 0;
     const own = Array.from({ length: next() }, (_, n) => (index = n === 0 ? next() : index + next()));

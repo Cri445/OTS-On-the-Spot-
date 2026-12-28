@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { COUNTRY_SHAPES } from '../../shared/country-shapes';
+import { COUNTRY_SHAPES, SHAPES_ALPHABET } from '../../shared/country-shapes';
 import { countryAt, currencyAt, isNearCountry, placeAt } from '../../shared/currencies';
 import {
-  COUNTRIES, CURRENCIES, comparableAmount, currencyDecimals, currencyOfCountry, formatMoney, formatMoneyExact, fromUsd, localAmount, parseAmount, plainAmount,
+  COUNTRIES, CURRENCIES, comparableAmount, countryName, currencyDecimals, currencyName, currencyOfCountry, formatMoney, formatMoneyExact, fromUsd, localAmount, parseAmount, plainAmount,
 } from '../../shared/money';
 
 // ------------------------------------------------- which country a point is in
@@ -172,6 +172,15 @@ test('currency: the outlines stay small enough to travel inside the one-file dem
   assert.ok(!/world-atlas|topojson/.test(lookup.replace(/\/\*[\s\S]*?\*\//g, '')));
 });
 
+test('currency: the outlines are written in characters a script inside a page takes as they are', () => {
+  // The one-file demo carries them between script tags, in a quoted string: nothing may end the string, the tag or a comment.
+  assert.equal(new Set(SHAPES_ALPHABET).size, 85);
+  assert.ok(!/['"`\\<&$\s]/.test(SHAPES_ALPHABET), 'a character of the alphabet would need escaping');
+  assert.equal(COUNTRY_SHAPES.length % 5, 0);
+  const strangers = new Set([...COUNTRY_SHAPES].filter((c) => !SHAPES_ALPHABET.includes(c)));
+  assert.deepEqual([...strangers], []);
+});
+
 // ------------------------------------------------------------ the money tables
 
 test('currency: every country has a currency, and every currency a price', () => {
@@ -232,6 +241,13 @@ test('currency: amounts are written with the decimals their currency has', () =>
   assert.equal(formatMoneyExact(1200, 'USD', 'en-US'), '$12.00');
   assert.equal(formatMoneyExact(1800, 'JPY', 'en-US'), '¥1,800');
   assert.deepEqual([plainAmount(1250, 'USD'), plainAmount(1800, 'JPY'), plainAmount(300, 'KWD')], ['12.50', '1800', '0.300']);
+});
+
+test('currency: a currency and a country are named the way they stand in a sentence', () => {
+  assert.deepEqual(['USD', 'CHF', 'JPY', 'EUR', 'GBP'].map((c) => currencyName(c, 'en')), ['US dollars', 'Swiss francs', 'Japanese yen', 'euros', 'British pounds']);
+  assert.deepEqual(['CH', 'JP', 'US'].map((c) => countryName(c, 'en')), ['Switzerland', 'Japan', 'United States']);
+  // A code nobody has a word for is named by itself.
+  assert.equal(currencyName('not a code', 'en'), 'not a code');
 });
 
 test('currency: a typed price is read in the decimals its currency has', () => {
