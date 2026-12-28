@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { angleBetween, boxAround, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomOfRadius } from '../../src/lib/globe-math';
+import { angleBetween, boxAround, depthOf, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomAtDepth, zoomOfRadius } from '../../src/lib/globe-math';
 import { countryAt, placeName, theWorld } from '../../src/lib/globe-world';
 
 /*
@@ -336,6 +336,32 @@ test('globe: at the hand-over the place under the pointer is the same on both ma
   const middle = flatWith(BERLIN, 0, 0, 4);
   close(middle.lat, BERLIN.lat, 1e-9, 'the latitude of a hand-over about the middle');
   close(middle.lng, BERLIN.lng, 1e-9, 'the longitude of a hand-over about the middle');
+});
+
+// ---- A map that changes its size ----
+
+test('globe: on a map of another size it is as far in as it was, so the whole Earth fits again and the hand-over stays the hand-over', () => {
+  const ends = (width: number, height: number, lat: number) => ({ whole: wholeEarthZoom(width, height), ceiling: globeViewOf({ lat, lng: 0, zoom: flatFrom(width, height) }).zoom });
+  // A phone that is turned, a window that is made narrow, and one that is made as large as a monitor.
+  for (const [from, to] of [[[390, 730], [844, 276]], [[838, 716], [458, 516]], [[838, 716], [1478, 996]], [[360, 626], [360, 626]]]) {
+    for (const lat of [0, 40.7, -33.9, 64]) {
+      const [before, after] = [ends(from[0], from[1], lat), ends(to[0], to[1], lat)];
+      const refit = (zoom: number) => zoomAtDepth(depthOf(zoom, before.whole, before.ceiling), after.whole, after.ceiling);
+      close(refit(before.whole), after.whole, 1e-9, `the whole Earth on a map of ${from} seen on one of ${to}`);
+      close(radiusAt(refit(before.whole)), 0.42 * Math.min(to[0], to[1]), 1e-6, `the radius of a whole Earth on a map of ${to}`);
+      close(refit(before.ceiling), after.ceiling, 1e-9, `the hand-over on a map of ${from} seen on one of ${to}`);
+      // In between it stays in between, and what was closer stays closer.
+      let last = -Infinity;
+      for (let share = 0; share <= 1; share += 0.125) {
+        const zoom = refit(before.whole + share * (before.ceiling - before.whole));
+        assert.ok(zoom >= after.whole - 1e-9 && zoom <= after.ceiling + 1e-9 && zoom > last, `a globe ${share} of the way in is at zoom ${zoom} on a map of ${to}, between ${after.whole} and ${after.ceiling}`);
+        last = zoom;
+      }
+    }
+  }
+  // On a map of the same size nothing changes.
+  const same = ends(838, 716, 52.5);
+  close(zoomAtDepth(depthOf(2.9, same.whole, same.ceiling), same.whole, same.ceiling), 2.9, 1e-12, 'a globe on a map that kept its size');
 });
 
 // ---- The stars around the Earth ----

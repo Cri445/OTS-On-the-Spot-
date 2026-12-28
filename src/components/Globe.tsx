@@ -5,7 +5,7 @@ import type { ActivitySummary, DemoCity } from '../../shared/types';
 import { useApp } from '../app-context';
 import { plural, type LatLng } from '../lib/format';
 import { paintGlobe, paintStars } from '../lib/globe-draw';
-import { BEHIND, easeOut, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, turnedTo, viewBetween, wholeEarthZoom, wrapLng, type FlatView, type GlobeView } from '../lib/globe-math';
+import { BEHIND, depthOf, easeOut, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomAtDepth, type FlatView, type GlobeView } from '../lib/globe-math';
 import { placeName } from '../lib/globe-world';
 import { cx } from './ui';
 import './globe.css';
@@ -238,12 +238,9 @@ class Engine {
     this.open(opening);
     this.observer = new ResizeObserver(() => {
       if (this.gone) return;
+      const before = { whole: this.whole, floor: this.floor };
       this.measure();
-      if (!this.flight) {
-        this.view.zoom = Math.max(this.view.zoom, this.whole);
-        // On a smaller map the flat map takes over further out: the globe may be closer than it goes now.
-        if (this.view.zoom > this.ceiling() + 0.02) return this.leave({ flat: flatViewOf(this.view), focus: null });
-      }
+      if (before.whole !== this.whole || before.floor !== this.floor) this.refit(before);
       this.dirty();
     });
     this.observer.observe(root);
@@ -288,6 +285,25 @@ class Engine {
     this.root.dataset.flatFrom = String(this.floor);
   }
 
+  /**
+   * The map has a new size: a window was resized, or a phone turned. The globe stays turned as it is and as far in
+   * as it was between the whole Earth and the flat map's scale, so a whole Earth fits its new box and is not
+   * cropped by a smaller one. It follows the box at once, as everything else on the page does. A flight that is
+   * under way goes on to where it was going, in the new size.
+   */
+  private refit(before: { whole: number; floor: number }): void {
+    const fitted = (at: GlobeView): number => {
+      const ceilingBefore = globeViewOf({ lat: at.lat, lng: 0, zoom: before.floor }).zoom;
+      return zoomAtDepth(depthOf(at.zoom, before.whole, ceilingBefore), this.whole, this.ceiling(at.lat));
+    };
+    if (this.pinch) this.pinch.zoom = fitted({ ...this.view, zoom: this.pinch.zoom });
+    if (this.flight) {
+      this.flight.from.zoom = fitted(this.flight.from);
+      this.flight.to.zoom = fitted(this.flight.to);
+    }
+    this.view.zoom = fitted(this.view);
+  }
+
   /** The stars around the Earth. They are painted when the map has a new size and at no other time: nothing about them moves. */
   private paintSky(): void {
     const { width, height } = this;
@@ -309,7 +325,9 @@ class Engine {
 
   private open(opening: GlobeOpening): void {
     if (opening.kind === 'back') {
-      this.view = { ...opening.view, zoom: clamp(opening.view.zoom, this.whole, this.ceiling(opening.view.lat)) };
+      const { lat, lng, zoom, depth } = opening.view;
+      // As far in as it was left, which on a map of another size is another zoom.
+      this.view = { lat, lng, zoom: clamp(depth === undefined ? zoom : zoomAtDepth(depth, this.whole, this.ceiling(lat)), this.whole, this.ceiling(lat)) };
       return;
     }
     const start = globeViewOf(opening.from);
@@ -384,7 +402,7 @@ class Engine {
 
   private rest(): void {
     this.root.dataset.rest = 'true';
-    this.told.onRest({ ...this.view });
+    this.told.onRest({ ...this.view, depth: depthOf(this.view.zoom, this.whole, this.ceiling()) });
   }
 
   private draw(): void {

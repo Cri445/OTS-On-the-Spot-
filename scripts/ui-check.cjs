@@ -1230,6 +1230,75 @@ async function globeSteps(browser, page, v, size) {
     }
   });
 
+  await step('globe: when the window changes its size or the phone is turned, the whole Earth fits its new box, turned as it was, and half-way in it stays half-way in', page, async () => {
+    const turned = { width: size.viewport.height, height: size.viewport.width };
+    const others = v.phone ? [turned, { width: 360, height: 740 }, { width: 740, height: 360 }] : [{ width: 900, height: 600 }, { width: 1920, height: 1080 }, { width: 700, height: 800 }];
+    /** The globe once its box has the size that goes with a size of window, and it has come to rest there. */
+    const resized = async (screen) => {
+      const before = (await globeNow(page)).box;
+      await page.setViewportSize(screen);
+      await page.waitForFunction(
+        ([width, height]) => {
+          const box = document.querySelector('.explore__map .globe')?.getBoundingClientRect();
+          return box && (box.width !== width || box.height !== height);
+        },
+        [before.width, before.height],
+      );
+      return globeAtRest(page);
+    };
+    const inBox = (view) => view.x - view.radius >= view.box.left - 0.5 && view.x + view.radius <= view.box.left + view.box.width + 0.5 && view.y - view.radius >= view.box.top - 0.5 && view.y + view.radius <= view.box.top + view.box.height + 0.5;
+    try {
+      await overHome();
+      let view = await wholeWorld();
+      const first = view;
+      for (const screen of [...others, size.viewport]) {
+        view = await resized(screen);
+        const on = `after the window became ${screen.width}x${screen.height}`;
+        const whole = (WHOLE_EARTH_SHARE / 2) * Math.min(view.box.width, view.box.height);
+        check(Math.abs(view.radius - whole) < 1.5, `${on} the Earth has a radius of ${view.radius} px in a box of ${Math.round(view.box.width)}x${Math.round(view.box.height)}: the whole Earth there is ${whole.toFixed(1)}`);
+        check(inBox(view), `${on} the Earth is cropped by its box`);
+        check(Math.abs(view.lat - first.lat) < 0.01 && Math.abs(wrapLng(view.lng - first.lng)) < 0.01, `${on} the globe looks at ${view.lat}, ${view.lng}; before it looked at ${first.lat}, ${first.lng}`);
+        check(view.flatFrom === flatFromFor(view.box.width, view.box.height), `${on} the flat map would take over at zoom ${view.flatFrom}, a map of that size hands over at ${flatFromFor(view.box.width, view.box.height)}`);
+        if (screen.width > 860) check((await page.locator('.globe__zoomout').getAttribute('aria-disabled')) === 'true', `${on} the zoom-out button does not say it has run out, with the whole Earth in view`);
+        await fitsScreen(page, `the globe ${on}`);
+      }
+      check(Math.abs(view.zoom - first.zoom) < 0.01, `back at the first size the globe is at zoom ${view.zoom}, it was at ${first.zoom}`);
+
+      // Half-way in: as far in as it was, between the whole Earth and the flat map's scale, and never handed to the flat map by a resize.
+      await ball.focus();
+      await page.keyboard.press('=');
+      await page.keyboard.press('=');
+      await page.waitForTimeout(300);
+      view = await globeAtRest(page);
+      const depthOf = (seen) => {
+        const whole = Math.log2((2 * Math.PI * (WHOLE_EARTH_SHARE / 2) * Math.min(seen.box.width, seen.box.height)) / 256);
+        return (seen.zoom - whole) / (globeZoomFor(seen.flatFrom, seen.lat) - whole);
+      };
+      const depth = depthOf(view);
+      check(depth > 0.2 && depth < 0.9, `two steps in from the whole Earth the globe is ${depth.toFixed(2)} of the way to the flat map: this check needs it in between`);
+      for (const screen of [...others, size.viewport]) {
+        const next = await resized(screen);
+        const on = `half-way in, after the window became ${screen.width}x${screen.height}`;
+        check(Math.abs(depthOf(next) - depth) < 0.02, `${on} the globe is ${depthOf(next).toFixed(2)} of the way in, it was ${depth.toFixed(2)}`);
+        check(Math.abs(next.lat - view.lat) < 0.01 && Math.abs(wrapLng(next.lng - view.lng)) < 0.01, `${on} the globe looks at ${next.lat}, ${next.lng}; before it looked at ${view.lat}, ${view.lng}`);
+        const flat = await flatNow(page);
+        check(flat.hidden && flat.inert, `${on} the flat map is up`);
+      }
+
+      // Left with the whole Earth in view for an activity, and back in a window of another size: the whole Earth again.
+      await wholeWorld();
+      if (v.phone) await page.locator('.viewtoggle').click();
+      await page.locator('.explore__list .acard').first().click();
+      await page.locator('.detail__head h1').waitFor();
+      await page.setViewportSize(others[0]);
+      await page.goBack();
+      const again = await globeAtRest(page);
+      check(Math.abs(again.radius - (WHOLE_EARTH_SHARE / 2) * Math.min(again.box.width, again.box.height)) < 1.5 && inBox(again), `back from an activity in a window of ${others[0].width}x${others[0].height} the Earth has a radius of ${again.radius} px in a box of ${Math.round(again.box.width)}x${Math.round(again.box.height)}`);
+    } finally {
+      await page.setViewportSize(size.viewport);
+    }
+  });
+
   {
     // A visitor who has asked their system for less motion, in a window of their own; and beside it the same moves with motion, to show the check can tell.
     const calm = await openWindow(browser, size, `${size.name}, reduced motion`, { reducedMotion: 'reduce' });

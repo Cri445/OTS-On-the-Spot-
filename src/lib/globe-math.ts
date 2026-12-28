@@ -22,6 +22,8 @@ export interface GlobeView {
   lat: number;
   lng: number;
   zoom: number;
+  /** How far in it was when it came to rest, by `depthOf`. A view that is kept for later says with this what it showed, whatever size the map has by then. */
+  depth?: number;
 }
 
 /** A view of the flat map: the place in its middle and Leaflet's zoom. */
@@ -95,6 +97,16 @@ export function flatFrom(width: number, height: number): number {
 export function wholeEarthZoom(width: number, height: number): number {
   return zoomOfRadius(Math.max(60, (WHOLE_EARTH_SHARE * Math.min(width, height)) / 2));
 }
+
+/**
+ * How far in a globe is: 0 with the whole Earth in view, 1 at the scale at which the flat map takes over, and
+ * evenly in between. When the map changes its size both ends move, and a globe that keeps its depth shows as
+ * much of the Earth in its new box as it did in the old one: a whole Earth is whole again, and never cropped.
+ */
+export const depthOf = (zoom: number, whole: number, ceiling: number): number => (zoom - whole) / Math.max(0.01, ceiling - whole);
+
+/** The zoom of a globe that is so far in, by `depthOf`, on a map with these two ends. */
+export const zoomAtDepth = (depth: number, whole: number, ceiling: number): number => whole + depth * Math.max(0.01, ceiling - whole);
 
 /** A point on the unit sphere: x through 0°N 0°E, y through 0°N 90°E, z through the north pole. */
 type Vector = [number, number, number];
