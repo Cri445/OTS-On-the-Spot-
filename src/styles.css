@@ -25,8 +25,8 @@
   --royal: #1c47b3;
   --navy: #0a1650;
 
-  /* The fade itself, in the three strengths the interface uses. */
-  --grad-brand: linear-gradient(135deg, #daf0ff 0%, #a8dcff 16%, #4a97f3 40%, #1d49b6 64%, #0a1856 85%, #050a28 100%);
+  /* The fade itself: the whole of it, which nothing wears at present, and the three strengths the interface uses. */
+  --grad-brand: linear-gradient(100deg, #daf0ff 0%, #a8dcff 16%, #4a97f3 40%, #1d49b6 64%, #0a1856 85%, #050a28 100%);
   --grad-accent: linear-gradient(100deg, #eaf7ff 0%, #c4e8ff 46%, #9dd6ff 100%); /* the light end is the logo's own */
   --grad-action: linear-gradient(100deg, #2a6ad9 0%, #1c4fc0 42%, #0b1a5c 100%); /* white text reads on all of it */
   --grad-deep: linear-gradient(100deg, #17389a 0%, #0b1a5c 46%, #050a28 100%);
