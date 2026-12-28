@@ -376,7 +376,7 @@ export function HostForm() {
     if (spotsTyped === null) return 'Say how many spots there are: a whole number from 1 to 500.';
     if (priceCents === null) return `Enter the price as ${priceExample(currency)}.`;
     // An amount is never carried into other money by itself: 200 francs are not 200 yen.
-    if (priceTypedIn !== null) return `The price was typed in ${currencyName(priceTypedIn, 'en')}. Type it in ${currencyName(currency, 'en')}, or press "Keep ${money(priceCents, currency)}" under the price.`;
+    if (priceTypedIn !== null) return `The price was set in ${currencyName(priceTypedIn, 'en')}. Type it in ${currencyName(currency, 'en')}, or press "Keep ${money(priceCents, currency)}" under the price.`;
     if (priceCents !== 0 && (priceCents < priceLimits.min || priceCents > priceLimits.max)) {
       return `Make it free, or charge between ${money(priceLimits.min, currency)} and ${money(priceLimits.max, currency)}.`;
     }
@@ -758,7 +758,7 @@ export function HostForm() {
                     // The number is a price in this money too, but hardly the one that was meant. What it was, and the two ways on.
                     <>
                       <p id="price-fix">
-                        You typed {d.price.trim()} for {currencyName(priceTypedIn, 'en')}. Type the price in {currencyName(currency, 'en')}, or keep the number.
+                        {d.price.trim()} was set in {currencyName(priceTypedIn, 'en')}. Type the price in {currencyName(currency, 'en')}, or keep the number.
                       </p>
                       <button
                         type="button"

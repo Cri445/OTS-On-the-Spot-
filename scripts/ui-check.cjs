@@ -1518,7 +1518,7 @@ async function demoVisit(browser, size) {
     // One look tells what happened to the price and what to do: the number as it was typed, the money it was typed
     // for, and the two ways on. The field is described by all of it, and is not called wrong: 200 can be yen.
     check((await spaced(note)) === 'The price is now in Japanese yen, not Swiss francs: your pin is in Japan. Check the amount.', `after the move to Tokyo the form says "${await spaced(note)}"`);
-    check((await spaced(whatNow)) === 'You typed 200 for Swiss francs. Type the price in Japanese yen, or keep the number.', `under it the form should say what to do about the 200, it says "${await spaced(whatNow)}"`);
+    check((await spaced(whatNow)) === '200 was set in Swiss francs. Type the price in Japanese yen, or keep the number.', `under it the form should say what to do about the 200, it says "${await spaced(whatNow)}"`);
     check((await price.getAttribute('aria-describedby')) === 'price-money price-fix' && (await price.getAttribute('aria-invalid')) === null, 'the price field should be described by the note and by what to do, and not be marked as wrong');
     await insideScreen(page, changed, 'the note about the price that was typed in other money');
     await insideScreen(page, keepIt, 'the button that keeps the number');
@@ -1526,7 +1526,7 @@ async function demoVisit(browser, size) {
     const keepBox = await keepIt.boundingBox();
     check(keepBox.x >= noteBox.x && keepBox.x + keepBox.width <= noteBox.x + noteBox.width + 0.5 && keepBox.height >= 32, `the button that keeps the number should lie inside the note and be big enough for a finger, it is ${Math.round(keepBox.width)} by ${Math.round(keepBox.height)} px`);
     await proceed.click();
-    await complaint.filter({ hasText: 'The price was typed in Swiss francs. Type it in Japanese yen, or press "Keep ¥200" under the price.' }).waitFor();
+    await complaint.filter({ hasText: 'The price was set in Swiss francs. Type it in Japanese yen, or press "Keep ¥200" under the price.' }).waitFor();
     check((await sheet.count()) === 0, 'a price typed in francs got as far as the payment in yen without having been looked at');
 
     // Free is free in any money: a price of nothing is not asked about, and neither is an empty one.
@@ -1553,7 +1553,7 @@ async function demoVisit(browser, size) {
     await keepIt.waitFor();
     check((await spaced(note)) === 'The price is now in Japanese yen, not Swiss francs: your pin is in Japan. Check the amount.', `brought back, the form says "${await spaced(note)}"`);
     await proceed.click();
-    await complaint.filter({ hasText: 'The price was typed in Swiss francs.' }).waitFor();
+    await complaint.filter({ hasText: 'The price was set in Swiss francs.' }).waitFor();
     check((await sheet.count()) === 0, 'a draft with a price in francs went on to the payment in yen');
 
     // Back where francs are paid, 200 is what was typed: nothing to ask. In Japan once more, it is asked again.
@@ -1602,7 +1602,7 @@ async function demoVisit(browser, size) {
       await changed.getByRole('button', { name: 'Keep CHF 200', exact: true }).waitFor();
       check((await spaced(note)) === 'The price is now in Swiss francs, not Japanese yen: your pin is in Switzerland. Check the amount.', `after the refusal the form says "${await spaced(note)}"`);
       await proceed.click();
-      await complaint.filter({ hasText: 'The price was typed in Japanese yen. Type it in Swiss francs, or press "Keep CHF 200" under the price.' }).waitFor();
+      await complaint.filter({ hasText: 'The price was set in Japanese yen. Type it in Swiss francs, or press "Keep CHF 200" under the price.' }).waitFor();
       check((await sheet.count()) === 0, 'after the refusal the same number went on to the payment in francs');
       // Typed again in francs, it goes through, and the fee was taken once, in francs.
       await price.fill('12.50');
@@ -1612,6 +1612,24 @@ async function demoVisit(browser, size) {
       await v.go(`${v.here()}/edit`);
       await shows('CHF');
       check((await price.inputValue()) === '12.50', `the activity should cost CHF 12.50, its form opens with "${await price.inputValue()}" ${await code.innerText()}`);
+      // A saved price is held back the same way when its pin is moved abroad: nothing is saved until it has been set in yen.
+      await v.pinAt('check tokyo');
+      await shows('JPY');
+      check((await spaced(page.locator('#price-fix'))) === '12.50 cannot be a price in Japanese yen. Type a whole number, like 1800.', `with the pin of a saved activity moved to Japan the form says "${await spaced(page.locator('#price-fix'))}"`);
+      await page.getByRole('button', { name: 'Save changes' }).click();
+      await complaint.filter({ hasText: 'Enter the price as a whole number, like 1800.' }).waitFor();
+      await price.fill('12');
+      check((await changed.count()) === 0, 'with the price typed again in yen there is nothing left to ask');
+      await price.fill('12.50');
+      await v.pinAt('check zurich');
+      await shows('CHF');
+      await price.fill('200');
+      await v.pinAt('check tokyo');
+      await shows('JPY');
+      check((await spaced(page.locator('#price-fix'))) === '200 was set in Swiss francs. Type the price in Japanese yen, or keep the number.', `with CHF 200 on an edit moved to Japan the form says "${await spaced(page.locator('#price-fix'))}"`);
+      await page.getByRole('button', { name: 'Save changes' }).click();
+      await complaint.filter({ hasText: 'The price was set in Swiss francs. Type it in Japanese yen, or press "Keep ¥200" under the price.' }).waitFor();
+      check(/\/edit$/.test(v.here()), `an edit with a price in other money was sent: the address is "${v.here()}"`);
       await v.go('/wallet');
       await page.locator('.entries li', { hasText: 'Listing fee' }).first().waitFor();
       const fees = await page.locator('.entries li', { hasText: title }).locator('.entries__amount').allInnerTexts();
