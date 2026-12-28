@@ -3,6 +3,7 @@ import type { Security, TicketDTO } from '../shared/types';
 import type { UserRow } from './auth';
 import { addLedger, getActivityView, PENDING_TTL_MS, toSummary, type ActivityRow, type ActivityView } from './activities';
 import { ageOn } from './identity';
+import { currencyOf } from './money';
 import { HttpError, iso, nowIso, randomCode, type Ctx } from './util';
 
 export interface TicketRow {
@@ -14,6 +15,8 @@ export interface TicketRow {
   code: string;
   price_cents: number;
   fee_cents: number;
+  /** The currency the ticket was sold in: the activity's at that moment. Null on a row from before currencies were kept. */
+  currency: string | null;
   status: string;
   checked_in_at: string | null;
   created_at: string;
@@ -24,6 +27,7 @@ interface PaymentRow {
   id: number;
   user_id: number;
   amount_cents: number;
+  currency: string | null;
   provider_ref: string;
 }
 
@@ -57,9 +61,10 @@ export function isTooYoung(a: Pick<ActivityRow, 'min_age' | 'starts_at' | 'utc_o
   return ageOn(user.birth_date, localStart) < a.min_age;
 }
 
-/** What the guest's screen showed when they pressed Pay: the price for one person and the guest rules. */
+/** What the guest's screen showed when they pressed Pay: the price for one person, its currency and the guest rules. */
 export interface ExpectedTerms {
   priceCents: number;
+  currency?: string;
   security?: Security;
   minAge?: number | null;
 }
@@ -69,10 +74,12 @@ export interface ExpectedTerms {
  * a guest opened the page. The guest agreed to what they saw, so a payment that comes with those
  * terms is stopped when they no longer hold. Callers inside the server that pass nothing are not checked.
  */
-export function assertTermsUnchanged(a: ActivityRow, expected: ExpectedTerms | undefined): void {
+export function assertTermsUnchanged(ctx: Ctx, a: ActivityRow, expected: ExpectedTerms | undefined): void {
   if (!expected) return;
   const same =
     expected.priceCents === a.price_cents &&
+    // A pin moved across a border keeps the number and changes what it is a number of.
+    (expected.currency === undefined || expected.currency === currencyOf(ctx, a)) &&
     (expected.security === undefined || expected.security === a.security) &&
     (expected.minAge === undefined || expected.minAge === a.min_age);
   if (!same) throw new HttpError(409, 'The host changed the price or the guest rules. Have another look before you pay.', 'terms_changed');
@@ -92,18 +99,20 @@ export function insertTicket(ctx: Ctx, a: ActivityRow, userId: number, status: '
   // A crashed checkout may have left an expired placeholder behind; clear it so the unique index doesn't block a retry.
   ctx.db.run(`DELETE FROM tickets WHERE activity_id = ? AND user_id = ? AND status = 'pending' AND created_at <= ?`, a.id, userId, pendingCutoff(ctx));
   return ctx.db.run(
-    `INSERT INTO tickets (activity_id, user_id, group_id, payment_id, code, price_cents, fee_cents, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    a.id, userId, groupId, paymentId, randomCode(8), a.price_cents, commissionCents(a.price_cents, ctx.config.commissionBps), status, nowIso(ctx),
+    `INSERT INTO tickets (activity_id, user_id, group_id, payment_id, code, price_cents, fee_cents, currency, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    a.id, userId, groupId, paymentId, randomCode(8), a.price_cents, commissionCents(a.price_cents, ctx.config.commissionBps), currencyOf(ctx, a), status, nowIso(ctx),
   ).lastId;
 }
 
-/** Book the sale: the host earns the price minus the platform's cut, the platform earns the cut. */
+/** Book the sale: the host earns the price minus the platform's cut, the platform earns the cut. Both in the activity's currency. */
 function recordSale(ctx: Ctx, a: ActivityRow, ticketId: number): void {
   if (a.price_cents === 0) return;
+  const currency = currencyOf(ctx, a);
+  // The cut is rounded in the smallest unit of the currency: to the cent, or to the yen.
   const fee = commissionCents(a.price_cents, ctx.config.commissionBps);
-  addLedger(ctx, { userId: a.host_id, kind: 'earning', amountCents: a.price_cents - fee, affectsBalance: true, activityId: a.id, ticketId, memo: `Ticket sold · ${a.title}` });
-  addLedger(ctx, { userId: null, kind: 'commission', amountCents: fee, activityId: a.id, ticketId, memo: `Commission · ${a.title}` });
+  addLedger(ctx, { userId: a.host_id, kind: 'earning', amountCents: a.price_cents - fee, currency, affectsBalance: true, activityId: a.id, ticketId, memo: `Ticket sold · ${a.title}` });
+  addLedger(ctx, { userId: null, kind: 'commission', amountCents: fee, currency, activityId: a.id, ticketId, memo: `Commission · ${a.title}` });
 }
 
 /** Create a confirmed ticket. Callers must already have checked the rules and taken the money. Call inside a transaction. */
@@ -140,6 +149,7 @@ interface ChargeToReturn {
   userId: number;
   purpose: 'ticket' | 'group_total';
   amountCents: number;
+  currency: string;
   ref: string;
   activityId: number;
   groupId?: number | null;
@@ -148,9 +158,9 @@ interface ChargeToReturn {
 /** Write down money that has to go back to its payer. The housekeeping keeps trying until it has been sent. */
 function noteOwed(ctx: Ctx, c: ChargeToReturn): number {
   return ctx.db.run(
-    `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, group_id, created_at)
-     VALUES (?, ?, ?, 'refund_owed', ?, ?, ?, ?, ?)`,
-    c.userId, c.purpose, c.amountCents, ctx.payments.name, c.ref, c.activityId, c.groupId ?? null, nowIso(ctx),
+    `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, group_id, created_at, currency)
+     VALUES (?, ?, ?, 'refund_owed', ?, ?, ?, ?, ?, ?)`,
+    c.userId, c.purpose, c.amountCents, ctx.payments.name, c.ref, c.activityId, c.groupId ?? null, nowIso(ctx), c.currency,
   ).lastId;
 }
 
@@ -175,7 +185,7 @@ export async function retryOwedCharges(ctx: Ctx): Promise<void> {
 export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, method: string, expected?: ExpectedTerms): Promise<number> {
   const { a, ticketId, code } = ctx.db.tx(() => {
     const a = getActivityView(ctx, activityId, user.id);
-    assertTermsUnchanged(a, expected);
+    assertTermsUnchanged(ctx, a, expected);
     assertCanJoin(ctx, a, user);
     const inGroup = ctx.db.get(
       `SELECT 1 FROM group_members gm JOIN groups g ON g.id = gm.group_id
@@ -193,8 +203,9 @@ export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, meth
   });
   if (a.price_cents === 0) return ticketId;
 
+  const currency = currencyOf(ctx, a);
   const release = () => ctx.db.run(`DELETE FROM tickets WHERE id = ? AND code = ? AND status = 'pending'`, ticketId, code);
-  const charge = await ctx.payments.authorize({ amountCents: a.price_cents, currency: ctx.config.currency, method, description: `OTS: ${a.title}` });
+  const charge = await ctx.payments.authorize({ amountCents: a.price_cents, currency, method, description: `OTS: ${a.title}` });
   if (!charge.ok) {
     release();
     throw new HttpError(402, charge.message, 'payment_declined');
@@ -208,7 +219,7 @@ export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, meth
   // From here on the money has been taken. No ticket means no money: this sends it back in full.
   const giveBack = (): Promise<string> => {
     release();
-    return returnCharge(ctx, { userId: user.id, purpose: 'ticket', amountCents: a.price_cents, ref: charge.ref, activityId: a.id });
+    return returnCharge(ctx, { userId: user.id, purpose: 'ticket', amountCents: a.price_cents, currency, ref: charge.ref, activityId: a.id });
   };
 
   // The payment took a moment, and things can have changed meanwhile. Look again before handing out the ticket.
@@ -222,12 +233,12 @@ export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, meth
     if (!held || held.created_at <= pendingCutoff(ctx)) return 'The payment took too long, so your spot was no longer held.';
 
     const paymentId = ctx.db.run(
-      `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, created_at)
-       VALUES (?, 'ticket', ?, 'captured', ?, ?, ?, ?)`,
-      user.id, a.price_cents, ctx.payments.name, charge.ref, a.id, nowIso(ctx),
+      `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, created_at, currency)
+       VALUES (?, 'ticket', ?, 'captured', ?, ?, ?, ?, ?)`,
+      user.id, a.price_cents, ctx.payments.name, charge.ref, a.id, nowIso(ctx), currency,
     ).lastId;
     ctx.db.run(`UPDATE tickets SET status = 'active', payment_id = ? WHERE id = ?`, paymentId, ticketId);
-    addLedger(ctx, { userId: user.id, kind: 'ticket', amountCents: -a.price_cents, activityId: a.id, ticketId, memo: `Ticket · ${a.title}` });
+    addLedger(ctx, { userId: user.id, kind: 'ticket', amountCents: -a.price_cents, currency, activityId: a.id, ticketId, memo: `Ticket · ${a.title}` });
     recordSale(ctx, a, ticketId);
     return null;
   };
@@ -243,11 +254,12 @@ export async function joinSolo(ctx: Ctx, user: UserRow, activityId: number, meth
   return ticketId;
 }
 
-/** Undo what recordSale booked: the host's earning and the platform's cut. Call inside a transaction. */
+/** Undo what recordSale booked: the host's earning and the platform's cut, in the currency the ticket was sold in. Call inside a transaction. */
 function reverseSale(ctx: Ctx, t: TicketRow, a: ActivityRow): void {
   const host = t.price_cents - t.fee_cents;
-  addLedger(ctx, { userId: a.host_id, kind: 'earning_reversal', amountCents: -host, affectsBalance: true, activityId: a.id, ticketId: t.id, memo: `Ticket refunded · ${a.title}` });
-  addLedger(ctx, { userId: null, kind: 'commission_reversal', amountCents: -t.fee_cents, activityId: a.id, ticketId: t.id, memo: `Commission returned · ${a.title}` });
+  const currency = currencyOf(ctx, t);
+  addLedger(ctx, { userId: a.host_id, kind: 'earning_reversal', amountCents: -host, currency, affectsBalance: true, activityId: a.id, ticketId: t.id, memo: `Ticket refunded · ${a.title}` });
+  addLedger(ctx, { userId: null, kind: 'commission_reversal', amountCents: -t.fee_cents, currency, activityId: a.id, ticketId: t.id, memo: `Commission returned · ${a.title}` });
 }
 
 /**
@@ -266,10 +278,12 @@ export async function refundTicket(ctx: Ctx, t: TicketRow, a: ActivityRow): Prom
     return;
   }
 
-  const payment = ctx.db.get<PaymentRow>('SELECT id, user_id, amount_cents, provider_ref FROM payments WHERE id = ?', t.payment_id)!;
+  const payment = ctx.db.get<PaymentRow>('SELECT id, user_id, amount_cents, currency, provider_ref FROM payments WHERE id = ?', t.payment_id)!;
+  // A refund goes back in the currency the money came in.
+  const currency = currencyOf(ctx, payment);
   const bookRefund = () => {
     ctx.db.run('UPDATE payments SET refunded_cents = refunded_cents + ? WHERE id = ?', t.price_cents, payment.id);
-    addLedger(ctx, { userId: payment.user_id, kind: 'refund', amountCents: t.price_cents, activityId: a.id, ticketId: t.id, memo: `Refund · ${a.title}` });
+    addLedger(ctx, { userId: payment.user_id, kind: 'refund', amountCents: t.price_cents, currency, activityId: a.id, ticketId: t.id, memo: `Refund · ${a.title}` });
     reverseSale(ctx, t, a);
   };
   // After a refund that failed: make the ticket live again, so the refund can be asked for once more.
@@ -293,7 +307,7 @@ export async function refundTicket(ctx: Ctx, t: TicketRow, a: ActivityRow): Prom
     // The ticket can't come back, so it stays cancelled and its money is written down as owed. It is still sent.
     ctx.db.tx(() => {
       bookRefund();
-      noteOwed(ctx, { userId: payment.user_id, purpose: 'ticket', amountCents: t.price_cents, ref: payment.provider_ref, activityId: a.id, groupId: t.group_id });
+      noteOwed(ctx, { userId: payment.user_id, purpose: 'ticket', amountCents: t.price_cents, currency, ref: payment.provider_ref, activityId: a.id, groupId: t.group_id });
     });
     return;
   }
@@ -337,11 +351,12 @@ export function toTicketDTO(ctx: Ctx, t: TicketRow, a: ActivityView, viewerId: n
     code: t.code,
     status: t.status === 'active' ? 'active' : 'cancelled',
     priceCents: t.price_cents,
+    currency: currencyOf(ctx, t),
     checkedInAt: t.checked_in_at,
     createdAt: t.created_at,
     groupCode,
     refundable: isRefundable(ctx, t, a),
-    activity: toSummary(a, viewerId),
+    activity: toSummary(ctx, a, viewerId),
   };
 }
 

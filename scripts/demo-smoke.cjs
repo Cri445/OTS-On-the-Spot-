@@ -30,6 +30,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { pinsOnMap } = require('./map-pins.cjs');
+const { WHOLE_EARTH_SHARE, WHOLE_WORLD, flatAtRest, flatFromFor, flatNow, globeAtRest, globeNow, groundAgrees } = require('./globe-check.cjs');
 
 const [baseUrl, memoryUrl, singleFileUrl] = process.argv.slice(2);
 if (!baseUrl) {
@@ -132,6 +133,16 @@ async function openWindow(browser, { tilesUnreachable = false, firstTileFails = 
 const go = (page, appPath) => page.evaluate((to) => void (window.location.hash = to), appPath);
 
 const pins = (scope) => scope.locator('.leaflet-marker-icon');
+/** How many pins stand on the part of the world the map shows. The map also keeps the ones a little beyond its edge. */
+const pinsInView = (scope) =>
+  scope.locator('.explore__map').evaluate((map) => {
+    const edge = map.getBoundingClientRect();
+    const within = (pin) => {
+      const at = pin.getBoundingClientRect();
+      return at.left >= edge.left && at.left <= edge.right && at.top >= edge.top && at.top <= edge.bottom;
+    };
+    return [...map.querySelectorAll('.leaflet-marker-icon')].filter(within).length;
+  });
 const nav = (scope, name) => scope.locator('.topnav').getByRole('link', { name, exact: true });
 const stat = (scope, label) => scope.locator('.stat', { hasText: label }).locator('.stat__value');
 
@@ -927,7 +938,8 @@ async function offlineMapVisit(browser) {
   });
 
   await step('offline map: jumping between the demo cities keeps the page answering', page, async () => {
-    const offered = await jump.locator('option:not([disabled])').evaluateAll((options) => options.map((option) => option.value));
+    // The last entry of the picker is the whole world: that is the globe, which has steps of its own below.
+    const offered = (await jump.locator('option:not([disabled])').evaluateAll((options) => options.map((option) => option.value))).filter((value) => value !== WHOLE_WORLD);
     check(offered.length >= 2, 'expected several demo cities to jump between');
     // Round the world and back home, so every leg is flown, the long ones included.
     for (const city of [...offered, offered[0]]) {
@@ -1038,46 +1050,103 @@ async function offlineMapVisit(browser) {
     await longestBusy();
   });
 
-  await step('offline map: zooming all the way out keeps the page answering', page, async () => {
-    const zoomOut = page.locator('.leaflet-control-zoom-out');
+  const globeUp = () => page.locator('.explore__map .globe:not(.is-leaving)').count();
+
+  await step('offline map: zooming all the way out keeps the page answering, through the hand-over to the globe and on to the whole Earth', page, async () => {
+    // The zoom-out button of the flat map as far as the flat map goes, then the one of the globe that takes over from it.
+    const zoomOut = () => page.locator('.explore__map .globe:not(.is-leaving) .globe__zoomout, .explore__map .map-canvas:not(.is-under-globe) .leaflet-control-zoom-out').first();
+    const ranOut = () => zoomOut().evaluate((button) => button.classList.contains('leaflet-disabled') || button.getAttribute('aria-disabled') === 'true');
+    const box = (await flatNow(page)).box;
+    const floor = flatFromFor(box.width, box.height);
     let clicks = 0;
-    while (!(await zoomOut.evaluate((button) => button.classList.contains('leaflet-disabled')))) {
-      check(++clicks <= 25, 'the zoom-out button never ran out');
-      await staysResponsive(page, `zooming out ${clicks} times`, () => zoomOut.click(), 700);
+    let onFlat = 0;
+    while (!(await ranOut())) {
+      check(++clicks <= 25, 'the zoom-out buttons never ran out');
+      if (!(await globeUp())) {
+        onFlat = clicks;
+        const flat = await flatNow(page);
+        check(flat.zoom > floor - 0.01, `the flat map is at zoom ${flat.zoom}: below zoom ${floor} the globe should have taken over`);
+        if (Math.abs(flat.zoom - floor) < 0.01) {
+          // The furthest the flat map goes. From this far away there is no street to be seen anywhere: the same count that found them in the cities finds none.
+          let view = null;
+          for (const until = Date.now() + 15_000; Date.now() < until && !(view && view.drawn); await sleep(100)) view = await mapView(page);
+          const share = await shareOfColours(page, STREET_COLOURS);
+          check(share < STREET_SHARE / 4, `expected no streets on the map of a continent, but ${(share * 100).toFixed(1)}% of it has their colour`);
+        }
+      }
+      await staysResponsive(page, `zooming out ${clicks} times`, () => zoomOut().click(), 700);
       const busy = await longestBusy();
       check(busy <= BUSY_MS, `the page was busy for ${busy} ms in one go while zooming out ${clicks} times`);
     }
     check(clicks >= 8, `expected to zoom out at least 8 times from the opening view, managed ${clicks}`);
-    // From this far away there is no street to be seen anywhere: the same count that found them in the cities finds none.
-    const share = await shareOfColours(page, STREET_COLOURS);
-    check(share < STREET_SHARE / 4, `expected no streets on the map of the whole world, but ${(share * 100).toFixed(1)}% of it has their colour`);
+    check(onFlat >= 6 && clicks - onFlat >= 2, `expected the flat map to take most of the way out and the globe the rest, it was ${onFlat} and ${clicks - onFlat} presses`);
+    // As far out as it goes: the whole Earth, drawn from the map of the world that came with the app.
+    const view = await globeAtRest(page);
+    const whole = (WHOLE_EARTH_SHARE / 2) * Math.min(view.box.width, view.box.height);
+    check(Math.abs(view.radius - whole) < 1.5, `as far out as it goes the globe has a radius of ${view.radius} px, the whole Earth on this map is ${whole.toFixed(1)}`);
+    const ground = await groundAgrees(page, view);
+    check(ground.wrong.length === 0 && ground.land >= 1 && ground.water >= 1, `the globe should show the Earth (${ground.land} places on land and ${ground.water} at sea were looked at): ${ground.wrong.join('; ')}`);
+    check(view.marks.some((mark) => mark.shows), 'no activity is marked on the side of the globe that faces');
+    check(/Natural Earth/.test(await page.locator('.globe__credit').innerText()), 'the globe does not say where its map of the world comes from');
   });
 
   await step('offline map: "Take me there" brings the pins back', page, async () => {
-    // Drag the map sideways until no pin is left in view; the list then offers the way back.
-    const box = await page.locator('.map-canvas').first().boundingBox();
-    const takeMeThere = page.getByRole('button', { name: 'Take me there' });
-    for (let drags = 0; drags < 4 && !(await takeMeThere.isVisible()); drags++) {
-      await page.mouse.move(box.x + box.width * 0.15, box.y + box.height / 2);
-      await page.mouse.down();
-      await page.mouse.move(box.x + box.width * 0.9, box.y + box.height / 2, { steps: 8 });
-      await page.mouse.up();
-      await sleep(500);
+    // The globe is turned to the far south of the Pacific, where nothing is on, and zoomed in there until the flat
+    // map takes over and then until no pin is left in view: the list offers the way to the nearest place then.
+    await page.locator('.explore__map .globe').focus();
+    const south = (view) => view.lat < -52 && view.lat > -66;
+    const west = (view) => view.lng < -105 && view.lng > -150;
+    let view = await globeAtRest(page);
+    for (let presses = 0; presses < 40 && !(south(view) && west(view)); presses++) {
+      await page.keyboard.press(!south(view) ? (view.lat > -59 ? 'ArrowDown' : 'ArrowUp') : view.lng > -127 ? 'ArrowLeft' : 'ArrowRight');
+      await sleep(80);
+      view = await globeAtRest(page);
     }
+    check(south(view) && west(view), `the arrow keys never brought the globe over the South Pacific: it looks at ${view.lat}, ${view.lng}`);
+    for (let presses = 0; await globeUp(); presses++) {
+      check(presses < 10, 'the plus key never brought the flat map back');
+      await staysResponsive(page, 'zooming the globe in', () => page.keyboard.press('='), 500);
+    }
+    const flat = await flatAtRest(page);
+    check(Math.abs(flat.lat - view.lat) < 2 && Math.abs(flat.lng - view.lng) < 2, `the flat map took over at ${flat.lat.toFixed(1)}, ${flat.lng.toFixed(1)}, the globe was looking at ${view.lat}, ${view.lng}`);
+    // From where the flat map takes over, half an ocean is in view and with it the nearest coasts. Closer in there is only water.
+    const takeMeThere = page.getByRole('button', { name: 'Take me there' });
+    const zoomIn = page.locator('.explore__map .leaflet-control-zoom-in');
+    for (let presses = 0; !(await takeMeThere.isVisible()); presses++) {
+      check(presses < 6, 'zooming in on the far south of the Pacific never emptied the map');
+      await staysResponsive(page, 'zooming the flat map in', () => zoomIn.click(), 500);
+      await flatAtRest(page);
+      await sleep(700);
+    }
+    check((await pinsInView(page)) === 0, 'there are pins in the far south of the Pacific');
+    const line = (await page.locator('.explore__list .empty p').first().textContent()).trim();
+    check(/^\d+ activities elsewhere, the nearest [\d,]+ km from here\.$/.test(line), `the list should say how far the nearest activities are, it says "${line}"`);
     await staysResponsive(page, 'pressing "Take me there"', () => takeMeThere.click(), 2500);
     await page.locator('.acard').first().waitFor();
-    await longestBusy();
+    // "There" is the nearest place with something on, seen from close up, with its pins on the map again.
+    const there = await flatAtRest(page);
+    const back = await pinsInView(page);
+    check(there.zoom >= 10 && back >= 1, `"Take me there" should end close to the nearest activities, it ended on zoom ${there.zoom} with ${back} pins`);
+    const busy = await longestBusy();
+    check(busy <= BUSY_MS, `the page was busy for ${busy} ms in one go on the way back to the activities`);
   });
 
-  await step('offline map: zooming all the way in keeps the page answering', page, async () => {
-    const zoomIn = page.locator('.leaflet-control-zoom-in');
+  await step('offline map: zooming all the way in keeps the page answering, from the whole Earth through the hand-over down to the streets', page, async () => {
+    const zoomIn = () => page.locator('.explore__map .globe:not(.is-leaving) .globe__zoomin, .explore__map .map-canvas:not(.is-under-globe) .leaflet-control-zoom-in').first();
+    await page.locator('.citypick select').selectOption(WHOLE_WORLD);
+    await globeAtRest(page);
+    await longestBusy();
     let clicks = 0;
-    while (!(await zoomIn.evaluate((button) => button.classList.contains('leaflet-disabled')))) {
-      check(++clicks <= 25, 'the zoom-in button never ran out');
-      await staysResponsive(page, `zooming in ${clicks} times`, () => zoomIn.click(), 500);
+    let onGlobe = 0;
+    while (!(await zoomIn().evaluate((button) => button.classList.contains('leaflet-disabled')))) {
+      check(++clicks <= 30, 'the zoom-in buttons never ran out');
+      if (await globeUp()) onGlobe = clicks;
+      await staysResponsive(page, `zooming in ${clicks} times`, () => zoomIn().click(), 500);
       const busy = await longestBusy();
       check(busy <= BUSY_MS, `the page was busy for ${busy} ms in one go while zooming in ${clicks} times`);
     }
+    check(onGlobe >= 2, `expected the globe to take the first presses on the way in, it took ${onGlobe}`);
+    check((await globeNow(page)) === null, 'the globe is still up after zooming all the way in');
     const view = await mapView(page);
     check(view && view.zoom >= 18, `expected to get as close as zoom 18, got to ${view && view.zoom}`);
   });
@@ -1101,6 +1170,48 @@ async function offlineMapVisit(browser) {
       check(share >= STREET_SHARE, `expected streets on the opening view of the one-file demo, but only ${(share * 100).toFixed(1)}% of it has their colour`);
       const fetched = asked.filter((url) => url !== singleFileUrl && !/^(data|blob|about):/.test(url) && !OUTSIDE_WORLD.test(new URL(url).hostname));
       check(fetched.length === 0, `the one-file demo should need nothing but itself, it asked for ${fetched.join(', ')}`);
+    });
+
+    await step('the one-file demo knows which country a pin is in: Zürich is priced in francs, with nothing to ask', page, async () => {
+      // The outlines of the countries travel inside the file. In the frame of the step above nothing else can be reached.
+      const app = page.frameLocator('iframe');
+      await app.locator('.citypick select').selectOption('zurich');
+      const inFrancs = (prices) => prices.length >= 5 && prices.every((price) => /^CHF\s\d+(\.\d\d)?$/.test(price));
+      let prices = [];
+      for (const until = Date.now() + 20_000; Date.now() < until && !inFrancs(prices); await sleep(200)) {
+        prices = (await app.locator('.explore__map .pin__price').allTextContents()).map((price) => price.trim()).filter((price) => price !== 'Free');
+      }
+      check(inFrancs(prices), `the pins of Zürich should be priced in francs, the map has ${prices.join(', ') || 'none'}`);
+    });
+
+    await step('globe: the one-file demo has the Earth inside it, also in a sandboxed frame, and asks for nothing to draw it', page, async () => {
+      // The frame of the step before: nothing can be fetched or stored in there, and the tiles of the real map are out of reach.
+      const asked = [];
+      page.on('request', (request) => asked.push(request.url()));
+      const app = page.frameLocator('iframe');
+      await app.locator('.citypick select').selectOption(WHOLE_WORLD);
+      const view = await globeAtRest(app);
+      const whole = (WHOLE_EARTH_SHARE / 2) * Math.min(view.box.width, view.box.height);
+      check(Math.abs(view.radius - whole) < 1.5, `"The whole world" shows a globe with a radius of ${view.radius} px, the whole Earth in this frame is ${whole.toFixed(1)}`);
+      const ground = await groundAgrees(app, view);
+      check(ground.wrong.length === 0 && ground.land >= 1 && ground.water >= 1, `the globe in the frame should show the Earth (${ground.land} places on land and ${ground.water} at sea were looked at): ${ground.wrong.join('; ')}`);
+      check(view.marks.some((mark) => mark.shows), 'no activity is marked on the side of the globe that faces');
+      await app.locator('.listhead h1', { hasText: /^\d+ activit(y|ies) around the world$/ }).waitFor();
+      // The keyboard turns it in there too, and zooming in brings the flat map back.
+      await app.locator('.explore__map .globe').focus();
+      await page.keyboard.press('ArrowRight');
+      await sleep(100);
+      const turned = await globeAtRest(app);
+      check(turned.lng !== view.lng, 'the right arrow did not turn the globe in the frame');
+      for (let presses = 0; await app.locator('.explore__map .globe:not(.is-leaving)').count(); presses++) {
+        check(presses < 10, 'the plus key never brought the flat map back in the frame');
+        await page.keyboard.press('=');
+        await sleep(450);
+      }
+      const flat = await flatAtRest(app);
+      check(Math.abs(flat.zoom - turned.flatFrom) < 0.01, `in the frame the flat map took over at zoom ${flat.zoom}, it should at ${turned.flatFrom}`);
+      const fetched = asked.filter((url) => url !== singleFileUrl && !/^(data|blob|about):/.test(url) && !OUTSIDE_WORLD.test(new URL(url).hostname));
+      check(fetched.length === 0, `the globe of the one-file demo should need nothing but the file, it asked for ${fetched.join(', ')}`);
     });
   }
 
@@ -1829,6 +1940,36 @@ async function keptCopyVisit(browser) {
     await page.locator('.leaflet-control-attribution', { hasText: 'Offline map' }).waitFor();
   });
 
+  await step('kept copy: with every connection cut, zooming far out still brings the globe, with the Earth drawn on it and the activities marked', page, async () => {
+    await page.locator('.explore__map .map-canvas').focus();
+    for (let presses = 0; !(await page.locator('.explore__map .globe:not(.is-leaving)').count()); presses++) {
+      check(presses < 25, 'the minus key never brought the globe');
+      await page.keyboard.press('-');
+      await sleep(350);
+    }
+    // On to the whole Earth.
+    for (let presses = 0; presses < 6; presses++) {
+      await page.keyboard.press('-');
+      await sleep(150);
+    }
+    const view = await globeAtRest(page);
+    const whole = (WHOLE_EARTH_SHARE / 2) * Math.min(view.box.width, view.box.height);
+    check(Math.abs(view.radius - whole) < 1.5, `as far out as it goes the globe has a radius of ${view.radius} px, the whole Earth on this map is ${whole.toFixed(1)}`);
+    const ground = await groundAgrees(page, view);
+    check(ground.wrong.length === 0 && ground.land >= 1 && ground.water >= 1, `without a connection the globe should still show the Earth (${ground.land} places on land and ${ground.water} at sea were looked at): ${ground.wrong.join('; ')}`);
+    const marked = view.marks.reduce((sum, mark) => sum + mark.ids.length, 0);
+    const listed = Number(/^(\d+) activit(?:y|ies) around the world$/.exec(await page.locator('.listhead h1').innerText())?.[1]);
+    check(listed > 0 && marked === listed && view.marks.some((mark) => mark.shows), `the list of the world has ${listed} activities, the globe marks ${marked}`);
+    // And back down to the flat map, which is the offline one.
+    for (let presses = 0; await page.locator('.explore__map .globe:not(.is-leaving)').count(); presses++) {
+      check(presses < 10, 'the plus key never brought the flat map back');
+      await page.keyboard.press('=');
+      await sleep(450);
+    }
+    await flatAtRest(page);
+    await page.locator('.map-canvas .leaflet-control-attribution', { hasText: 'Offline map' }).first().waitFor();
+  });
+
   await step('kept copy: a window opened while cut off starts too, on the screen its address names', page, async () => {
     const second = watch(await context.newPage(), { tilesUnreachable: true });
     await second.goto(`${baseUrl}?offline-copy#/tickets`);
@@ -1846,9 +1987,179 @@ async function keptCopyVisit(browser) {
   await context.close();
 }
 
+/** How many sample activities each demo city has (SAMPLES in server/demo.ts). */
+const SAMPLES_PER_DEMO_CITY = 21;
+/** The continents people live on, as the table of cities names them. */
+const CONTINENTS = { AF: 'Africa', AS: 'Asia', EU: 'Europe', NA: 'North America', SA: 'South America', OC: 'Oceania' };
+
+/**
+ * The cities sample activities are made up in, read from the table the server uses. Longest names first, so
+ * that an activity in San Salvador is not taken for one in Salvador.
+ */
+function worldCities() {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'server', 'demo-world-cities.ts'), 'utf8');
+  const rows = [...source.matchAll(/\{ name: '((?:[^'\\]|\\.)+)', country: '([A-Z]{2})', continent: '([A-Z]{2})', lat: -?[\d.]+, lng: -?[\d.]+ \}/g)];
+  return rows.map(([, name, country, continent]) => ({ name: name.replace(/\\(.)/g, '$1'), country, continent })).sort((a, b) => b.name.length - a.name.length);
+}
+
+/** The city of the world an activity says it is in, going by its title: "Chess in a park in Lagos, all levels". */
+function cityInTitle(title, cities) {
+  const letter = /\p{L}/u;
+  return cities.find(({ name }) => {
+    const at = title.indexOf(name);
+    // A word of its own: Cali, not California.
+    return at >= 0 && !letter.test(title[at - 1] ?? ' ') && !letter.test(title[at + name.length] ?? ' ');
+  });
+}
+
+/**
+ * Sample activities all over the world: a new demo has them on every continent, next to the four demo cities,
+ * and a demo that is started over gets a different set.
+ */
+async function worldVisit(browser) {
+  console.log('\nSample activities all over the world');
+  const { context, page } = await openWindow(browser);
+  const cities = worldCities();
+  const demo = demoCities();
+  const heading = page.locator('.listhead h1');
+  const jump = page.locator('.citypick select');
+
+  /**
+   * Show the whole world and read everything that is on in it. Seen from that far the map is a globe: its marks
+   * say which activities they stand for and the list says how many there are. What each is called, and what it
+   * costs in which money, is asked of the app.
+   */
+  const pinsOfTheWorld = async () => {
+    await jump.selectOption(WHOLE_WORLD);
+    // Wait until the globe has marked the world and the list has counted it, and the count stays.
+    let marked = [];
+    let globe = null;
+    for (let same = 0, tries = 0; same < 3; tries++) {
+      check(tries < 40, `the globe never settled on the whole world: ${marked.length} activities marked, "${await heading.textContent()}"`);
+      await sleep(500);
+      globe = await globeNow(page);
+      const now = globe ? globe.marks.flatMap((mark) => mark.ids) : [];
+      const listed = Number(/^(\d+) activit(?:y|ies) around the world$/.exec(await heading.textContent())?.[1]);
+      same = globe && now.length > 0 && now.length === marked.length && listed === now.length ? same + 1 : 0;
+      marked = now;
+    }
+    check(new Set(marked).size === marked.length, 'an activity is marked twice on the globe');
+    const { activities } = await page.evaluate(() => window.otsDemo.ask('/activities'));
+    const known = new Map(activities.map((a) => [a.id, a]));
+    check(activities.length === marked.length && marked.every((id) => known.has(id)), `the globe marks ${marked.length} activities and the app has ${activities.length}`);
+    const all = marked.map((id) => known.get(id));
+    const world = all.map((a) => ({ title: a.title, currency: a.currency, priceCents: a.priceCents, city: cityInTitle(a.title, cities) })).filter((pin) => pin.city);
+    return { world, others: all.map((a) => a.title).filter((title) => !cityInTitle(title, cities)), marks: globe.marks };
+  };
+
+  /** What a world has to be, wherever it came from. */
+  const checkWorld = ({ world, others }, what) => {
+    check(world.length >= 150 && world.length <= 200, `${what} should have 150 to 200 sample activities in the cities of the world, it has ${world.length}`);
+    const perCity = new Map();
+    for (const pin of world) perCity.set(pin.city.name, (perCity.get(pin.city.name) ?? 0) + 1);
+    const crowded = [...perCity].filter(([, count]) => count > 3);
+    check(crowded.length === 0, `a city should have one to three activities, but: ${crowded.map(([name, count]) => `${name} ${count}`).join(', ')}`);
+    for (const [id, name] of Object.entries(CONTINENTS)) {
+      const here = [...perCity.keys()].filter((city) => cities.find((c) => c.name === city).continent === id);
+      check(here.length >= 5, `${what} should have activities all over ${name}, it has them in ${here.length} cities: ${here.join(', ')}`);
+    }
+    // The four demo cities keep the full set each: every sample once in every city.
+    check(others.length === demo.length * SAMPLES_PER_DEMO_CITY, `next to the world, the ${demo.length} demo cities should have ${demo.length * SAMPLES_PER_DEMO_CITY} activities, there are ${others.length}`);
+    const perTitle = new Map();
+    for (const title of others) perTitle.set(title, (perTitle.get(title) ?? 0) + 1);
+    const uneven = [...perTitle].filter(([, count]) => count !== demo.length);
+    check(perTitle.size === SAMPLES_PER_DEMO_CITY && uneven.length === 0, `every sample should be in each demo city once, but: ${uneven.map(([title, count]) => `"${title}" ${count} times`).join(', ') || `${perTitle.size} different ones`}`);
+  };
+
+  let first = null;
+  await step('world: a new demo has sample activities in cities on every continent', page, async () => {
+    await page.goto(baseUrl);
+    await waitForMap(page);
+    await page.locator('.topbar__me').waitFor();
+    check((await pins(page).count()) === SAMPLES_PER_DEMO_CITY, `the map should open on its own city with ${SAMPLES_PER_DEMO_CITY} activities, it shows ${await pins(page).count()}`);
+    first = await pinsOfTheWorld();
+    checkWorld(first, 'a new demo');
+    // Seen from this far, neighbours stand together under one mark with their number on it.
+    const together = first.marks.filter((mark) => mark.ids.length > 1);
+    check(together.length >= 4 && first.marks.length < first.world.length + first.others.length, `from this far out neighbours should share a mark, ${together.length} of the ${first.marks.length} marks stand for more than one activity`);
+    check(together.every((mark) => mark.number === String(mark.ids.length)), 'a mark for several activities should carry their number');
+    // Every one is priced in the money of its country: many currencies, none of them a stranger to its city, and round amounts.
+    const paid = first.world.filter((pin) => pin.priceCents > 0);
+    const currencies = new Set(paid.map((pin) => pin.currency));
+    check(currencies.size >= 25, `the world should be priced in the money of each country, it has ${currencies.size} currencies: ${[...currencies].join(' ')}`);
+    const inYen = first.world.filter((pin) => pin.city.country === 'JP');
+    const inDollars = first.world.filter((pin) => pin.city.country === 'US');
+    check(inYen.every((pin) => pin.currency === 'JPY') && inDollars.every((pin) => pin.currency === 'USD'), 'an activity in Japan should be in yen and one in the United States in dollars');
+    // The list of the world writes them so: among its first cards are prices that are not in dollars.
+    const written = (await page.locator('.explore__list .acard .price').allTextContents()).map((price) => price.trim()).filter((price) => price && price !== 'Free');
+    check(written.some((price) => !/^\$\d/.test(price)), `the list of the world should show prices in local money, its first cards say ${written.join(', ') || 'nothing'}`);
+  });
+
+  await step('world: each demo city still shows its own activities and nothing else', page, async () => {
+    for (const city of demo) {
+      await jump.selectOption(city.id);
+      await page.waitForFunction((count) => document.querySelector('.listhead h1')?.textContent.startsWith(`${count} activities`), SAMPLES_PER_DEMO_CITY);
+      await sleep(600);
+      const titles = await pins(page).evaluateAll((anchors) => anchors.map((anchor) => anchor.title));
+      const strangers = titles.filter((title) => cityInTitle(title, cities));
+      check(titles.length === SAMPLES_PER_DEMO_CITY && strangers.length === 0, `${city.name} should have its ${SAMPLES_PER_DEMO_CITY} activities around it, it has ${titles.length}${strangers.length ? `, among them "${strangers[0]}"` : ''}`);
+    }
+  });
+
+  await step('world: "Take me there" leads to an activity far away, which gives its meeting point to guests only', page, async () => {
+    // One that is free and open to anyone, so that joining takes a single press.
+    const chosen = first.world.find((pin) => /^(Chess in a park|Book swap|Dog walk meet-up|Litter pick and lemonade) in /.test(pin.title));
+    check(chosen, 'expected a free activity for everyone somewhere in the world');
+    await page.getByLabel('Search activities').fill(chosen.title);
+    // The map is still over a demo city, and what was searched for is on another continent or at least in another town.
+    const empty = page.locator('.explore__list .empty', { hasText: 'Nothing in this part of the map' });
+    await empty.waitFor();
+    const line = (await empty.locator('p').first().textContent()).trim();
+    check(/^1 activity elsewhere, [\d,.]+ k?m from here\.$/.test(line), `the list should say how far the one match is, it says "${line}"`);
+    await empty.getByRole('button', { name: 'Take me there' }).click();
+    const card = page.locator('.explore__list .acard', { hasText: chosen.title });
+    await card.waitFor();
+    check((await pins(page).count()) === 1, 'the map should show the one activity that was searched for');
+    check(await page.locator('.leaflet-marker-icon .pin.is-approx').count(), 'the pin should be drawn as a rough area');
+    await card.click();
+    await page.getByRole('heading', { level: 1, name: chosen.title }).waitFor();
+    const where = page.locator('.facts div', { hasText: 'Where' }).locator('dd');
+    const before = (await where.innerText()).replace(/\s+/g, ' ');
+    check(/Exact address after you join/.test(before) && /rough area/.test(before), `a stranger should not be told the meeting point, the page says "${before}"`);
+    check(/free/i.test(await page.locator('.joinbox').innerText()), 'this one should be free');
+    await page.getByRole('button', { name: 'Join for free' }).click();
+    await page.getByRole('dialog', { name: 'Join for free' }).getByRole('button', { name: 'Confirm my spot' }).click();
+    await page.locator('.joinbox--in').waitFor();
+    const after = (await where.innerText()).replace(/\s+/g, ' ').trim();
+    check(after === `Sample meeting point near the centre of ${chosen.city.name}`, `a guest should be given the meeting point, and one that claims no more than it knows: "${after}"`);
+    // Back at the map, with the search put away for whoever comes next.
+    await nav(page, 'Explore').click();
+    await page.getByLabel('Search activities').fill('');
+    await waitForMap(page);
+  });
+
+  await step('world: starting the demo over brings a different world', page, async () => {
+    await Promise.all([page.waitForEvent('load'), page.evaluate(() => void window.otsDemo.reset())]);
+    await page.locator('.topbar__me').waitFor({ timeout: 30_000 });
+    await waitForMap(page);
+    const second = await pinsOfTheWorld();
+    checkWorld(second, 'a demo that was started over');
+    const before = new Set(first.world.map((pin) => pin.title));
+    const again = second.world.filter((pin) => before.has(pin.title)).length;
+    check(again < second.world.length / 4, `a demo that is started over should get a world of its own, but ${again} of its ${second.world.length} activities were in the last one too`);
+    const citiesBefore = new Set(first.world.map((pin) => pin.city.name));
+    const citiesNow = new Set(second.world.map((pin) => pin.city.name));
+    const newCities = [...citiesNow].filter((name) => !citiesBefore.has(name)).length;
+    check(newCities >= 10, `a different world is in other cities too, but only ${newCities} of its ${citiesNow.size} cities are new`);
+  });
+
+  await context.close();
+}
+
 /** Every visit, by the name SMOKE_ONLY knows it under. Each starts with a browser window of its own. */
 const VISITS = {
   full: fullVisit,
+  world: worldVisit,
   offline: offlineMapVisit,
   'map-data-hiccup': mapDataHiccupVisit,
   'tile-hiccup': tileHiccupVisit,

@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { createApp } from '../app';
@@ -128,4 +129,20 @@ export async function hostActivity(t: TestApp, overrides: Record<string, unknown
   const res = await host.post('/activities', t.activity(overrides));
   if (res.status !== 201) throw new Error(`could not create activity: ${JSON.stringify(res.body)}`);
   return { host, id: res.body.id };
+}
+
+/**
+ * A wallet that holds money in one currency, as most tests read it: the
+ * figures of that currency next to the entries. Fails when the wallet holds
+ * another currency, or more than one.
+ */
+export function inOneCurrency(wallet: any, currency = 'USD'): any {
+  assert.deepEqual(wallet.balances.map((b: any) => b.currency), [currency], 'the wallet holds this one currency');
+  return { ...wallet.balances[0], entries: wallet.entries };
+}
+
+/** The same for the revenue page: the money figures of its one currency next to the counts. */
+export function revenueIn(stats: any, currency = 'USD'): any {
+  assert.deepEqual(stats.money.map((m: any) => m.currency), [currency], 'the revenue page shows this one currency');
+  return { ...stats, ...stats.money[0] };
 }

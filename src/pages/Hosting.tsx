@@ -4,6 +4,7 @@ import type { HostingItem, WalletDTO } from '../../shared/types';
 import { api } from '../api';
 import { useApp } from '../app-context';
 import { whenLine } from '../components/ActivityCard';
+import { Amounts } from '../components/money';
 import { CategoryIcon, Empty, LoadState, Stat, cx } from '../components/ui';
 import { phaseOf, plural } from '../lib/format';
 import { useLoad, useNow } from '../lib/use-load';
@@ -56,7 +57,7 @@ export function Hosting() {
               </span>
             )}
             <span>
-              <strong>{a.netCents ? money(a.netCents) : a.priceCents ? money(0) : 'Free'}</strong>
+              <strong>{a.netCents ? money(a.netCents, a.currency) : a.priceCents ? money(0, a.currency) : 'Free'}</strong>
               {a.priceCents > 0 && ' earned'}
             </span>
           </div>
@@ -86,8 +87,9 @@ export function Hosting() {
 
       <div className="stats">
         <Stat label="On the map" value={current.length} hint={plural(guests, 'guest')} />
-        <Stat label="Earned so far" value={money(wallet.earnedCents)} hint={`after OTS's ${config.commissionBps / 100}%`} />
-        <Stat label="Ready to pay out" value={money(wallet.availableCents)} hint={<Link to="/wallet">Go to wallet</Link>} tone="spot" />
+        {/* A host with activities in two countries has earned two amounts, one in each money. They stand one below the other. */}
+        <Stat label="Earned so far" value={<Amounts sets={wallet.balances} of={(b) => b.earnedCents} />} hint={`after OTS's ${config.commissionBps / 100}%`} />
+        <Stat label="Ready to pay out" value={<Amounts sets={wallet.balances} of={(b) => b.availableCents} />} hint={<Link to="/wallet">Go to wallet</Link>} tone="spot" />
       </div>
 
       {items.length === 0 ? (

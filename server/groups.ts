@@ -2,6 +2,7 @@ import type { GroupDTO, GroupListItem, GroupStatus, PayMode } from '../shared/ty
 import { toPublicUser, type UserRow } from './auth';
 import { addLedger, getActivityView, toSummary, type ActivityView } from './activities';
 import { assertActivityOpen, assertTermsUnchanged, hasLiveTicket, isTooYoung, issueTicket, returnCharge, type ExpectedTerms } from './booking';
+import { currencyOf } from './money';
 import { HttpError, iso, nowIso, randomCode, type Ctx } from './util';
 
 /*
@@ -129,7 +130,7 @@ export async function getGroup(ctx: Ctx, viewer: UserRow, code: string): Promise
     status: g.status,
     payMode: g.pay_mode,
     holdExpiresAt: g.hold_expires_at,
-    activity: toSummary(a, viewer.id),
+    activity: toSummary(ctx, a, viewer.id),
     members: members.map((m) => ({
       user: toPublicUser(m),
       isLeader: m.id === g.leader_id,
@@ -139,6 +140,7 @@ export async function getGroup(ctx: Ctx, viewer: UserRow, code: string): Promise
     blockers: showsReasons ? blockersFor(ctx, a, members) : [],
     shareCents: a.price_cents,
     totalCents: a.price_cents * members.length,
+    currency: currencyOf(ctx, a),
     viewer: { isMember: Boolean(me), isLeader: g.leader_id === viewer.id, paid: Boolean(me?.payment_id) || (Boolean(me) && g.status === 'confirmed') },
   };
 }
@@ -216,11 +218,11 @@ export async function releaseGroupHold(ctx: Ctx, leader: UserRow, code: string):
 
 /**
  * A card was charged for held spots, which took a moment. Is the activity still on, and still at the
- * price the charge was worked out for? If not, the charge buys nothing and has to go back.
+ * price, in the currency, the charge was worked out for? If not, the charge buys nothing and has to go back.
  */
 function stillAsCharged(ctx: Ctx, a: ActivityView): boolean {
   const now = getActivityView(ctx, a.id);
-  return now.status === 'active' && now.ends_at > nowIso(ctx) && now.price_cents === a.price_cents;
+  return now.status === 'active' && now.ends_at > nowIso(ctx) && now.price_cents === a.price_cents && currencyOf(ctx, now) === currencyOf(ctx, a);
 }
 
 /** Issue a ticket to every member and close the group. Call inside a transaction. */
@@ -244,7 +246,7 @@ export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode
     if (g.leader_id !== leader.id) throw new HttpError(403, 'Only the group leader can lock in the spots.', 'forbidden');
     if (g.status !== 'open') throw new HttpError(409, g.status === 'holding' ? 'Your spots are already being held.' : 'This group is already closed.', 'closed');
     const a = getActivityView(ctx, g.activity_id, leader.id);
-    assertTermsUnchanged(a, expected);
+    assertTermsUnchanged(ctx, a, expected);
     const members = membersOf(ctx, g.id);
     const blockers = blockersFor(ctx, a, members);
     if (blockers.length) throw new HttpError(409, blockers[0], 'not_ready');
@@ -273,7 +275,8 @@ export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode
   // Leader covers everyone: one charge for the whole group while the spots are held.
   const { g, a, members } = step;
   const total = a.price_cents * members.length;
-  const charge = await ctx.payments.authorize({ amountCents: total, currency: ctx.config.currency, method, description: `OTS: ${members.length} × ${a.title}` });
+  const currency = currencyOf(ctx, a);
+  const charge = await ctx.payments.authorize({ amountCents: total, currency, method, description: `OTS: ${members.length} × ${a.title}` });
   if (!charge.ok) {
     await releaseHold(ctx, g.id);
     throw new HttpError(402, charge.message, 'payment_declined');
@@ -296,19 +299,19 @@ export async function lockGroup(ctx: Ctx, leader: UserRow, code: string, payMode
     const forThisPayment = fresh.pay_mode === 'leader' && going.length === members.length;
     if (!forThisPayment || !stillAsCharged(ctx, a)) return false;
     const paymentId = ctx.db.run(
-      `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, group_id, created_at)
-       VALUES (?, 'group_total', ?, 'captured', ?, ?, ?, ?, ?)`,
-      leader.id, total, ctx.payments.name, charge.ref, a.id, g.id, nowIso(ctx),
+      `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, group_id, created_at, currency)
+       VALUES (?, 'group_total', ?, 'captured', ?, ?, ?, ?, ?, ?)`,
+      leader.id, total, ctx.payments.name, charge.ref, a.id, g.id, nowIso(ctx), currency,
     ).lastId;
     ctx.db.run('UPDATE group_members SET payment_id = ? WHERE group_id = ?', paymentId, g.id);
-    addLedger(ctx, { userId: leader.id, kind: 'ticket', amountCents: -total, activityId: a.id, memo: `${members.length} tickets · ${a.title}` });
+    addLedger(ctx, { userId: leader.id, kind: 'ticket', amountCents: -total, currency, activityId: a.id, memo: `${members.length} tickets · ${a.title}` });
     confirmGroup(ctx, fresh, a, going, () => paymentId);
     return true;
   };
   // Nobody gets in, so nobody pays: give the spots back and return the leader's money.
   const giveBack = async (): Promise<string> => {
     await releaseHold(ctx, g.id);
-    return returnCharge(ctx, { userId: leader.id, purpose: 'group_total', amountCents: total, ref: charge.ref, activityId: a.id, groupId: g.id });
+    return returnCharge(ctx, { userId: leader.id, purpose: 'group_total', amountCents: total, currency, ref: charge.ref, activityId: a.id, groupId: g.id });
   };
   let confirmed: boolean;
   try {
@@ -336,11 +339,12 @@ export async function payShare(ctx: Ctx, user: UserRow, code: string, method: st
     if (me.payment_id !== null) throw new HttpError(409, "You've already paid your share.", 'already_paid');
     const a = getActivityView(ctx, g.activity_id, user.id);
     // The hold may have lapsed and been taken again at a new price while this member's screen still showed the old share.
-    assertTermsUnchanged(a, expected);
+    assertTermsUnchanged(ctx, a, expected);
     return { g, a };
   });
 
-  const charge = await ctx.payments.authorize({ amountCents: a.price_cents, currency: ctx.config.currency, method, description: `OTS: ${a.title}` });
+  const currency = currencyOf(ctx, a);
+  const charge = await ctx.payments.authorize({ amountCents: a.price_cents, currency, method, description: `OTS: ${a.title}` });
   if (!charge.ok) throw new HttpError(402, charge.message, 'payment_declined');
 
   const settle = () => {
@@ -354,9 +358,9 @@ export async function payShare(ctx: Ctx, user: UserRow, code: string, method: st
     if (!me || me.payment_id !== null) return { state: 'duplicate' as const, refs: [] };
 
     const paymentId = ctx.db.run(
-      `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, group_id, created_at)
-       VALUES (?, 'group_share', ?, 'authorized', ?, ?, ?, ?, ?)`,
-      user.id, a.price_cents, ctx.payments.name, charge.ref, a.id, g.id, nowIso(ctx),
+      `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, group_id, created_at, currency)
+       VALUES (?, 'group_share', ?, 'authorized', ?, ?, ?, ?, ?, ?)`,
+      user.id, a.price_cents, ctx.payments.name, charge.ref, a.id, g.id, nowIso(ctx), currency,
     ).lastId;
     ctx.db.run('UPDATE group_members SET payment_id = ? WHERE group_id = ? AND user_id = ?', paymentId, g.id, user.id);
     me.payment_id = paymentId;
@@ -365,7 +369,7 @@ export async function payShare(ctx: Ctx, user: UserRow, code: string, method: st
     // Everyone is covered: take all the shares and hand out the tickets in one go.
     const pays = ctx.db.all<{ id: number; user_id: number; provider_ref: string }>(`SELECT id, user_id, provider_ref FROM payments WHERE group_id = ? AND status = 'authorized'`, g.id);
     ctx.db.run(`UPDATE payments SET status = 'captured' WHERE group_id = ? AND status = 'authorized'`, g.id);
-    for (const m of members) addLedger(ctx, { userId: m.id, kind: 'ticket', amountCents: -a.price_cents, activityId: a.id, memo: `Ticket · ${a.title}` });
+    for (const m of members) addLedger(ctx, { userId: m.id, kind: 'ticket', amountCents: -a.price_cents, currency, activityId: a.id, memo: `Ticket · ${a.title}` });
     confirmGroup(ctx, fresh, a, members, (m) => m.payment_id);
     return { state: 'confirmed' as const, refs: pays.map((p) => p.provider_ref) };
   };
@@ -412,7 +416,7 @@ export function listMyGroups(ctx: Ctx, user: UserRow): GroupListItem[] {
     status: g.status,
     size: g.size,
     isLeader: g.leader_id === user.id,
-    activity: toSummary(getActivityView(ctx, g.activity_id, user.id), user.id),
+    activity: toSummary(ctx, getActivityView(ctx, g.activity_id, user.id), user.id),
   }));
 }
 

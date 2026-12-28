@@ -22,8 +22,12 @@ interface AppState {
   setUser: (user: Me | null) => void;
   logout: () => Promise<void>;
   toast: (text: string, kind?: ToastKind) => void;
-  /** Format an amount of cents in the app's currency. */
-  money: (cents: number) => string;
+  /**
+   * Write an amount, given in the smallest unit of its currency, the way that currency is written: "$12",
+   * "CHF 12", "¥1,800". The currency always has to be said: an activity is priced in the money of the
+   * country its pin is in, and no two amounts on a screen need be in the same one.
+   */
+  money: (cents: number, currency: string) => string;
   /** Play the opening animation again. */
   playIntro: () => void;
   /** Changes whenever every screen should load its data afresh (the demo's clock was moved). */
@@ -148,7 +152,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AppState | null>(
     () =>
       config
-        ? { config, user, setUser, logout, toast, money: (cents) => formatMoney(cents, config.currency), playIntro, epoch, refreshAll, demoGuideOpen, setDemoGuideOpen }
+        ? { config, user, setUser, logout, toast, money: formatMoney, playIntro, epoch, refreshAll, demoGuideOpen, setDemoGuideOpen }
         : null,
     [config, user, setUser, logout, toast, playIntro, epoch, refreshAll, demoGuideOpen],
   );
