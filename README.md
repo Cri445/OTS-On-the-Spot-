@@ -92,6 +92,7 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
 - On the first visit of a session the O arrives in five pieces from random spots across the screen and locks together. The demo guide can replay it.
 - The colours are one fade, from baby blue into the darkest navy. Every page lies on its dark end, a galaxy of deep blues, with light cards floating on it.
 - Every fade runs from light on the left to dark on the right, and a field of triangles carries it, the way a newspaper prints a grey: specks where the fade is bright, growing until they all but touch where it is dark. The same field lies on the logo, whose O is a dial: its colours run round the ring from the lightest blue to a deep one, each fading into the next.
+- The field and the dial are drawn by `scripts/build-halftone.cjs`. It writes `src/halftone.css`, `src/lib/brand-art.ts` and the marked parts of `public/favicon.svg` and `docs/ots-logo.svg`: to change them, change a number in the script and run it again (`node scripts/build-halftone.cjs`) rather than editing those files. The field comes as strips with more or fewer triangles across, and each thing wears the one that suits its width: the page and the bars across it (`--tri-page`, which changes with the width of the window), banners and cards (`--tri-md`), buttons as wide as their card (`--tri-btn-wide`), buttons as wide as their words (`--tri-btn`), and pills, pins and tiles (`--tri-sm`). The bars of a phone count their triangles from the top of the screen, as the page does, so the field runs on unbroken from the page into each bar.
 
 ## The demo guide
 
@@ -230,8 +231,12 @@ src/       React web app (Vite)
   components/     map, cards, checkout sheet, ID verification, demo guide, logo and opening animation
   lib/            formatting, the offline map and its data, small helpers
 demo/      The browser-only demo: runs server/ inside the page on an in-browser database
-scripts/   demo-smoke.cjs (drives the demo in a real browser), smoke.cjs (serves the built demo and runs the browser checks),
-           serve-static.cjs, screenshots.cjs, single-file.cjs, build-offline-map.py (rebuilds the data of the offline map),
+scripts/   smoke.cjs (serves the built demo and runs the two browser checks against it), demo-smoke.cjs (goes through
+           the demo the way a visitor does), ui-check.cjs (looks at every screen on a laptop and on a phone, and at the
+           look itself: light on the left, dark on the right), globe-check.cjs and map-pins.cjs (what the two checks
+           share), notices-check.cjs (against a running server: the app says what is simulated),
+           serve-static.cjs, screenshots.cjs (takes the README's pictures), single-file.cjs,
+           copy-photos.cjs (part of `npm run build`), build-offline-map.py (rebuilds the data of the offline map),
            build-halftone.cjs (draws the field of triangles that carries the brand's fades, and the dial of the logo),
            build-countries.cjs (thins the outlines of the countries for the currency look-up),
            build-world-cities.cjs (picks the cities for the sample activities all over the world)
