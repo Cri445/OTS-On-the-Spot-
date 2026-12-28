@@ -129,9 +129,12 @@ const PAGE = [
   { upTo: 2000, columns: 40 },
   { upTo: Infinity, columns: 54 },
 ];
-// Things inside a page are narrower: banners and cards; buttons, which are wide but low; and pills, pins and tiles.
+// Things inside a page are narrower: banners and cards; buttons as wide as their card, which are wide but low, and
+// buttons only as wide as their words; and pills, pins and tiles. Each gets the strip that leaves its triangles
+// some 9 to 30 pixels wide: smaller ones are dust, larger ones no longer read as a field on so small a thing.
 const MEDIUM = 12;
-const BUTTON = 14;
+const WIDE_BUTTON = 14;
+const BUTTON = 8;
 const SMALL = 6;
 
 const root = path.join(__dirname, '..');
@@ -142,6 +145,7 @@ const css =
   `/* ${note} */\n\n:root {\n` +
   `  /* The field of triangles as strips: small on the left, large on the right, repeating downwards. */\n` +
   `  --tri-md-img: ${asUrl(picture(strip(MEDIUM), INK, ON_DARK))};\n` +
+  `  --tri-btn-wide-img: ${asUrl(picture(strip(WIDE_BUTTON, { rows: 2 }), INK, ON_DARK))};\n` +
   `  --tri-btn-img: ${asUrl(picture(strip(BUTTON, { rows: 2 }), INK, ON_DARK))};\n` +
   `  --tri-sm-img: ${asUrl(picture(strip(SMALL), INK, ON_DARK))};\n` +
   `  /* The same for light fades. */\n` +
@@ -251,4 +255,4 @@ drawInto(
     .concat([`<g class="whole">${wedges(DIAL.ice)}<path fill="url(#mark-halftone)" d="${ringPiece(50, 50, RING.outer, RING.inner, RING.from, RING.to)}"/></g>`]),
 );
 
-console.log(`Halftone written: ${css.length} bytes of CSS, strips of ${[...PAGE.map((p) => p.columns), MEDIUM, BUTTON, SMALL].join(', ')} columns.`);
+console.log(`Halftone written: ${css.length} bytes of CSS, strips of ${[...PAGE.map((p) => p.columns), MEDIUM, WIDE_BUTTON, BUTTON, SMALL].join(', ')} columns.`);

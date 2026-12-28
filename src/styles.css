@@ -38,9 +38,12 @@
     linear-gradient(96deg, #122c80 0%, #0b1a5c 34%, #070c2e 66%, #050a28 100%);
 
   /* The field of triangles, as wide as whatever it lies on: for the page and the bars across it, for cards and
-     banners, for buttons and pills. The "sky" ones are for light fades. */
+     banners, for buttons as wide as their card and for buttons as wide as their words, for pills, pins and tiles.
+     The "sky" ones are for light fades. A strip has a fixed number of triangles across, so a thing takes the one
+     that leaves its triangles some 9 to 30 pixels wide (scripts/build-halftone.cjs counts them). */
   --tri-page: var(--tri-page-img) 0 0 / 100% auto repeat-y;
   --tri-md: var(--tri-md-img) 0 0 / 100% auto repeat-y;
+  --tri-btn-wide: var(--tri-btn-wide-img) 0 0 / 100% auto repeat-y;
   --tri-btn: var(--tri-btn-img) 0 0 / 100% auto repeat-y;
   --tri-sm: var(--tri-sm-img) 0 0 / 100% auto repeat-y;
   --tri-md-sky: var(--tri-md-sky-img) 0 0 / 100% auto repeat-y;
@@ -493,6 +496,12 @@ small {
   background: var(--tri-btn), var(--grad-action) border-box;
   color: #fff;
   box-shadow: 0 6px 16px rgba(28, 71, 179, 0.28);
+}
+
+/* A button as wide as its card has room for more triangles across than one as wide as its words: with the same strip
+   on both, the triangles of the one would be dust or those of the other as tall as the button. */
+.btn--primary.btn--block {
+  background: var(--tri-btn-wide), var(--grad-action) border-box;
 }
 
 .btn--primary:hover:not(:disabled) {
