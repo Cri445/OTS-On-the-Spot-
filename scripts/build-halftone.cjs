@@ -253,12 +253,17 @@ drawInto('public/favicon.svg', 'dial', [`<g transform="translate(12 12) scale(0.
 
 // The README's banner, 1200 units wide: the field at full strength over the whole of it, and the dial in five pieces
 // that fly together. Once they have met, the ring in one piece takes their place.
-const FLIGHTS = ['--x:-150px;--y:-70px;--r:-160deg', '--x:120px;--y:-95px;--r:200deg', '--x:210px;--y:40px;--r:-230deg', '--x:-60px;--y:120px;--r:150deg', '--x:-230px;--y:60px;--r:260deg'];
+//
+// Where each piece starts, measured from its place in the ring, and how far it is turned there. All five start
+// inside the picture, the light ones over the mid blue and the deep ones over the navy; none over the baby blue at
+// the far left, where no blue of the dial stands out.
+const FLIGHTS = ['--x:-110px;--y:-45px;--r:-160deg', '--x:-78px;--y:36px;--r:200deg', '--x:118px;--y:-90px;--r:-230deg', '--x:369px;--y:-52px;--r:150deg', '--x:230px;--y:109px;--r:260deg'];
 drawInto('docs/ots-logo.svg', 'halftone', [pattern('sky-halftone', strip(26), 1200, INK, 0.82), ...PAINTS]);
-drawInto(
-  'docs/ots-logo.svg',
-  'dial',
-  PIECES.map((d, i) => `<g style="${FLIGHTS[i]};animation-delay:${(i * 0.07).toFixed(2)}s">${painted(d)}</g>`).concat([`<g class="whole">${painted(WHOLE)}</g>`]),
-);
+drawInto('docs/ots-logo.svg', 'dial', [
+  '<g class="pieces">',
+  ...PIECES.map((d, i) => `  <g style="${FLIGHTS[i]};animation-delay:${(i * 0.07).toFixed(2)}s">${painted(d)}</g>`),
+  '</g>',
+  `<g class="whole">${painted(WHOLE)}</g>`,
+]);
 
 console.log(`Halftone written: ${css.length} bytes of CSS, strips of ${[...PAGE.map((p) => p.columns), MEDIUM, BUTTON, SMALL].join(', ')} columns.`);

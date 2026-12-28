@@ -1,19 +1,27 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 380" role="img" aria-label="OTS — On the Spot">
   <title>OTS — On the Spot</title>
   <style>
-    .o > g { transform-origin: 50px 50px; animation: fly 10s cubic-bezier(.75,0,.15,1) infinite both; }
-    .o > .whole { animation: whole 10s linear infinite both; }
+    .pieces { visibility: hidden; animation: pieces 10s step-end infinite; }
+    .pieces > g { transform-origin: 50px 50px; animation: fly 10s cubic-bezier(.75,0,.15,1) infinite both; }
+    .whole { animation: whole 10s linear infinite both; }
     .rest { animation: rest 10s ease-out infinite both; }
-    .tag { font: 600 30px ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #c9dcf7; letter-spacing: .02em; animation: rest 10s ease-out infinite both; }
+    .tag { font: 600 30px ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #e3edfd; letter-spacing: .02em; animation: rest 10s ease-out infinite both; }
     @keyframes fly {
       0% { opacity: 0; transform: translate(var(--x), var(--y)) rotate(var(--r)) scale(.5); }
       5%, 9% { opacity: 1; transform: translate(var(--x), var(--y)) rotate(var(--r)) scale(1.1); }
-      20%, 94% { opacity: 1; transform: none; }
-      100% { opacity: 0; transform: none; }
+      20%, 24% { opacity: 1; transform: none; }
+      25%, 100% { opacity: 0; transform: none; }
+    }
+    /* The last piece sets off 0.28 s after the first and lands at 2.28 s. At 2.4 s the ring in one piece takes the
+       place of all five at once: left underneath, their outlines would thicken its own. Without movement, and
+       wherever the picture is shown as a still, only the whole ring is drawn. */
+    @keyframes pieces {
+      0% { visibility: visible; }
+      24%, 100% { visibility: hidden; }
     }
     @keyframes whole {
-      0%, 20% { opacity: 0; }
-      21%, 94% { opacity: 1; }
+      0% { opacity: 0; animation-timing-function: step-end; }
+      24%, 94% { opacity: 1; }
       100% { opacity: 0; }
     }
     @keyframes rest {
@@ -21,7 +29,7 @@
       25%, 94% { opacity: 1; transform: none; }
       100% { opacity: 0; transform: none; }
     }
-    @media (prefers-reduced-motion: reduce) { .o > g, .o > .whole, .rest, .tag { animation: none; } }
+    @media (prefers-reduced-motion: reduce) { .pieces, .pieces > g, .whole, .rest, .tag { animation: none; } }
   </style>
   <defs>
     <!-- The brand in one picture: baby blue on the left, fading into the darkest navy on the right. -->
@@ -46,14 +54,16 @@
   <g transform="translate(346 86) scale(1.85)">
     <!-- The O is a dial: its colours run round the ring, and its five pieces fly together. Each is painted with the
          same fan of colours and the same field of triangles, so nothing changes colour when the ring in one piece
-         comes to lie over them once the last has landed; it is there so that no seam shows. -->
+         takes their place once the last has landed; it is there so that no seam shows. -->
     <g class="o">
       <!-- dial: made by scripts/build-halftone.cjs -->
-      <g style="--x:-150px;--y:-70px;--r:-160deg;animation-delay:0.00s"><path fill="url(#dial) #7fcdff" d="M32.90 96.98A50 50 0 0 1 0.43 56.53L22.24 53.65A28 28 0 0 0 40.42 76.31Z"/><path fill="url(#dial-halftone) none" d="M32.90 96.98A50 50 0 0 1 0.43 56.53L22.24 53.65A28 28 0 0 0 40.42 76.31Z"/></g>
-      <g style="--x:120px;--y:-95px;--r:200deg;animation-delay:0.07s"><path fill="url(#dial) #7fcdff" d="M0.49 56.96A50 50 0 0 1 23.88 7.37L35.37 26.13A28 28 0 0 0 22.27 53.90Z"/><path fill="url(#dial-halftone) none" d="M0.49 56.96A50 50 0 0 1 23.88 7.37L35.37 26.13A28 28 0 0 0 22.27 53.90Z"/></g>
-      <g style="--x:210px;--y:40px;--r:-230deg;animation-delay:0.14s"><path fill="url(#dial) #7fcdff" d="M23.50 7.60A50 50 0 0 1 73.09 5.65L62.93 25.16A28 28 0 0 0 35.16 26.25Z"/><path fill="url(#dial-halftone) none" d="M23.50 7.60A50 50 0 0 1 73.09 5.65L62.93 25.16A28 28 0 0 0 35.16 26.25Z"/></g>
-      <g style="--x:-60px;--y:120px;--r:150deg;animation-delay:0.21s"><path fill="url(#dial) #7fcdff" d="M72.70 5.45A50 50 0 0 1 99.77 54.79L77.87 52.68A28 28 0 0 0 62.71 25.05Z"/><path fill="url(#dial-halftone) none" d="M72.70 5.45A50 50 0 0 1 99.77 54.79L77.87 52.68A28 28 0 0 0 62.71 25.05Z"/></g>
-      <g style="--x:-230px;--y:60px;--r:260deg;animation-delay:0.28s"><path fill="url(#dial) #7fcdff" d="M99.81 54.36A50 50 0 0 1 67.10 96.98L59.58 76.31A28 28 0 0 0 77.89 52.44Z"/><path fill="url(#dial-halftone) none" d="M99.81 54.36A50 50 0 0 1 67.10 96.98L59.58 76.31A28 28 0 0 0 77.89 52.44Z"/></g>
+      <g class="pieces">
+        <g style="--x:-110px;--y:-45px;--r:-160deg;animation-delay:0.00s"><path fill="url(#dial) #7fcdff" d="M32.90 96.98A50 50 0 0 1 0.43 56.53L22.24 53.65A28 28 0 0 0 40.42 76.31Z"/><path fill="url(#dial-halftone) none" d="M32.90 96.98A50 50 0 0 1 0.43 56.53L22.24 53.65A28 28 0 0 0 40.42 76.31Z"/></g>
+        <g style="--x:-78px;--y:36px;--r:200deg;animation-delay:0.07s"><path fill="url(#dial) #7fcdff" d="M0.49 56.96A50 50 0 0 1 23.88 7.37L35.37 26.13A28 28 0 0 0 22.27 53.90Z"/><path fill="url(#dial-halftone) none" d="M0.49 56.96A50 50 0 0 1 23.88 7.37L35.37 26.13A28 28 0 0 0 22.27 53.90Z"/></g>
+        <g style="--x:118px;--y:-90px;--r:-230deg;animation-delay:0.14s"><path fill="url(#dial) #7fcdff" d="M23.50 7.60A50 50 0 0 1 73.09 5.65L62.93 25.16A28 28 0 0 0 35.16 26.25Z"/><path fill="url(#dial-halftone) none" d="M23.50 7.60A50 50 0 0 1 73.09 5.65L62.93 25.16A28 28 0 0 0 35.16 26.25Z"/></g>
+        <g style="--x:369px;--y:-52px;--r:150deg;animation-delay:0.21s"><path fill="url(#dial) #7fcdff" d="M72.70 5.45A50 50 0 0 1 99.77 54.79L77.87 52.68A28 28 0 0 0 62.71 25.05Z"/><path fill="url(#dial-halftone) none" d="M72.70 5.45A50 50 0 0 1 99.77 54.79L77.87 52.68A28 28 0 0 0 62.71 25.05Z"/></g>
+        <g style="--x:230px;--y:109px;--r:260deg;animation-delay:0.28s"><path fill="url(#dial) #7fcdff" d="M99.81 54.36A50 50 0 0 1 67.10 96.98L59.58 76.31A28 28 0 0 0 77.89 52.44Z"/><path fill="url(#dial-halftone) none" d="M99.81 54.36A50 50 0 0 1 67.10 96.98L59.58 76.31A28 28 0 0 0 77.89 52.44Z"/></g>
+      </g>
       <g class="whole"><path fill="url(#dial) #7fcdff" d="M32.90 96.98A50 50 0 1 1 67.10 96.98L59.58 76.31A28 28 0 1 0 40.42 76.31Z"/><path fill="url(#dial-halftone) none" d="M32.90 96.98A50 50 0 1 1 67.10 96.98L59.58 76.31A28 28 0 1 0 40.42 76.31Z"/></g>
       <!-- /dial -->
     </g>
