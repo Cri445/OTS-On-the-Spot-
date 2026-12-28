@@ -59,7 +59,7 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
 - A map of activities with price pins coloured by vibe — **calm** (bowling, board games), **lively** (parties, karaoke), **active** (tennis, football).
 - **The real world map**, always: OpenStreetMap while there is a connection, and a real map the app carries with it when there is none — every street of New York, Zürich, Berlin and London, and the true outline of the world everywhere else. Nothing on it is made up.
 - Filters that combine: vibe, category, tags, when, price, ID-verified only, and "room for my group of N".
-- **Prices in local money**: an activity is priced, paid for and refunded in the currency of the country its pin is in. Dollars in New York, francs in Zürich, euros in Berlin, pounds in London, yen in Tokyo, written the way each is written (no cents on a yen, three decimals on a Kuwaiti dinar). The price filter of the map is in the money of the place it is looking at.
+- **Prices in local money**: an activity is priced, paid for and refunded in the currency of the country its pin is in. Dollars in New York, francs in Zürich, euros in Berlin, pounds in London, yen in Tokyo, written the way each is written (no cents on a yen, three decimals on a Kuwaiti dinar). The price filter of the map is in the money of the place it is looking at, and on the globe, which looks at no one place, in the app's own (`CURRENCY`); the filter sheet says which. The two CFA francs, which nearly every language writes alike, go by their codes (XOF, XAF).
 - Join in two taps: pick a payment method, get a ticket with a QR code and a door code.
 - **Party up**: start a group, share the invite link, and get in together. Either the whole group gets a spot or nobody is charged. The leader can pay for everyone, or everyone pays their own share while the spots are held for 10 minutes.
 - Full refund if you cancel more than 2 hours before the start, or if the host cancels.
@@ -74,7 +74,7 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
 - **Age limit**: 16+, 18+, 21+ or any age you set. It is checked against the date of birth on each guest's scanned ID, counted on the day of the activity — a 15-year-old can't get into a 16+ activity, alone or with a group.
 - Keep a home address private: the map shows the rough area, and guests get the exact address once they've joined.
 - Door list with check-in (tap a name, type the ticket code, or scan the ticket's QR with your phone camera) and a CSV download of who was there.
-- The price field follows the pin: move it across a border and the form says which money the price is in now. Once a guest has joined, place and price are locked, and so is the currency.
+- The price field follows the pin: move it across a border and the form says which money the price is in now, and sends nothing until the price has been typed again or kept with one press: 200 francs never become 200 yen by themselves. Once a guest has joined, place and price are locked, and so is the currency.
 - Wallet: earnings are pending until the activity ends, then can be paid out. Whoever hosts in two countries has a balance in each currency. They are never added up, and each is paid out by itself.
 
 **For the platform**
