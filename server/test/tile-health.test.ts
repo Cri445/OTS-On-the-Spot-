@@ -68,3 +68,34 @@ test('map tiles: only a view with every tile in it counts as whole, and each mov
   assert.equal(settles('LLLF', health), 'patchy');
   assert.equal(settles('LLLL', health), 'whole', 'the failure of the move before is not held against this one');
 });
+
+test('map tiles: a tile that is never answered counts as one that failed, so one of them alone is a hiccup', () => {
+  // Nineteen arrive, nothing is ever heard of the twentieth.
+  const health = new TileHealth();
+  assert.equal(givesUpAt('L'.repeat(19), health), -1);
+  assert.equal(health.tilesSilent(1), false);
+  assert.equal(health.settled(), 'patchy', 'a map with one hole in it, as after one tile that failed');
+  // Nothing is awaited any more: no tiles, no verdict.
+  assert.equal(health.tilesSilent(0), false);
+
+  // A tile server that says nothing at all, from the start and in the middle of a visit.
+  assert.equal(new TileHealth().tilesSilent(1), false);
+  assert.equal(new TileHealth().tilesSilent(2), true);
+  assert.equal(new TileHealth().tilesSilent(20), true);
+  const visit = new TileHealth();
+  assert.equal(settles('L'.repeat(20), visit), 'whole');
+  assert.equal(visit.tilesSilent(2), false);
+  assert.equal(visit.settled(), 'lost', 'a small move that asked for two tiles and heard of neither');
+  assert.equal(settles('L'.repeat(20), visit), 'whole');
+  assert.equal(visit.tilesSilent(3), true);
+
+  // Silent tiles and failed ones add up, and an arrival in between starts the count again.
+  const mixed = new TileHealth();
+  assert.equal(givesUpAt('LLF', mixed), -1);
+  assert.equal(mixed.tilesSilent(1), false);
+  assert.equal(mixed.tilesSilent(1), true);
+  const broken = new TileHealth();
+  assert.equal(givesUpAt('LLF', broken), -1);
+  assert.equal(broken.tilesSilent(1), false);
+  assert.equal(givesUpAt('LFF', broken), -1);
+});
