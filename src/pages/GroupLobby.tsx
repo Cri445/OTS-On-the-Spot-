@@ -147,7 +147,7 @@ export function GroupLobby() {
 
   // Locking in is agreeing to a price and to guest rules. The server is told which ones this screen showed,
   // and refuses if the host has changed them since; the lobby then shows the new ones.
-  const expected = { priceCents: a.priceCents, security: a.security, minAge: a.minAge };
+  const expected = { priceCents: a.priceCents, currency: a.currency, security: a.security, minAge: a.minAge };
   const termsChanged = (err: unknown) => err instanceof ApiError && err.code === 'terms_changed';
 
   async function lock(payMode?: PayMode) {
@@ -240,7 +240,7 @@ export function GroupLobby() {
           </p>
         ) : (
           <button className="btn btn--primary btn--block btn--lg" onClick={() => setSheet('share')}>
-            Pay my share · {money(group.shareCents)}
+            Pay my share · {money(group.shareCents, group.currency)}
           </button>
         )}
         {viewer.isLeader && (
@@ -273,12 +273,12 @@ export function GroupLobby() {
             <button className="payoption" onClick={() => lock('split')} disabled={!ready || busy !== null}>
               <strong>Everyone pays their own</strong>
               <span>
-                {money(group.shareCents)} each. Spots are held for {config.groupHoldMinutes} minutes while everyone pays.
+                {money(group.shareCents, group.currency)} each. Spots are held for {config.groupHoldMinutes} minutes while everyone pays.
               </span>
             </button>
             <button className="payoption" onClick={() => setSheet('leader')} disabled={!ready || busy !== null}>
               <strong>I'll pay for everyone</strong>
-              <span>{money(group.totalCents)} on your card. Everyone's in straight away.</span>
+              <span>{money(group.totalCents, group.currency)} on your card. Everyone's in straight away.</span>
             </button>
           </div>
         )}
@@ -292,7 +292,7 @@ export function GroupLobby() {
       <div className="lobby__action">
         <h2>Waiting for {leader?.displayName}</h2>
         <p className="muted">
-          {leader?.displayName} locks in the spots once everyone's here.{free ? '' : ` Your share will be ${money(group.shareCents)} unless they cover the group.`}
+          {leader?.displayName} locks in the spots once everyone's here.{free ? '' : ` Your share will be ${money(group.shareCents, group.currency)} unless they cover the group.`}
         </p>
         {me?.issues.includes('Needs to verify ID') && (
           <button className="btn btn--primary btn--block" onClick={() => setSheet('verify')}>
@@ -320,7 +320,7 @@ export function GroupLobby() {
             <span className="eyebrow">Partying up for</span>
             <h1>{a.title}</h1>
             <p className="muted">
-              {whenLine(a, now).text} · {free ? 'Free' : `${money(a.priceCents)} each`} · {plural(a.spotsLeft, 'spot')} left
+              {whenLine(a, now).text} · {free ? 'Free' : `${money(a.priceCents, a.currency)} each`} · {plural(a.spotsLeft, 'spot')} left
             </p>
           </div>
         </Link>
@@ -426,12 +426,19 @@ export function GroupLobby() {
       </div>
 
       {sheet === 'leader' && (
-        <PaymentSheet title="Pay for the group" lines={members.map((m) => ({ label: `1 spot · ${m.user.displayName}`, cents: group.shareCents }))} onPay={payForAll} onClose={() => setSheet(null)} />
+        <PaymentSheet
+          title="Pay for the group"
+          lines={members.map((m) => ({ label: `1 spot · ${m.user.displayName}`, cents: group.shareCents }))}
+          currency={group.currency}
+          onPay={payForAll}
+          onClose={() => setSheet(null)}
+        />
       )}
       {sheet === 'share' && (
         <PaymentSheet
           title="Pay your share"
           lines={[{ label: `1 spot · ${a.title}`, cents: group.shareCents }]}
+          currency={group.currency}
           note={<p>Your card is only charged once everyone in the group has paid.</p>}
           onPay={payShare}
           onClose={() => setSheet(null)}

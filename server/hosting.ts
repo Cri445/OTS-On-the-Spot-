@@ -1,9 +1,10 @@
-import type { ActivityDetail, AdminStats, Attendee, HostingItem, LedgerEntry, PublicProfile, WalletDTO } from '../shared/types';
+import type { ActivityDetail, AdminMoney, AdminStats, Attendee, HostingItem, LedgerEntry, PublicProfile, WalletBalance, WalletDTO } from '../shared/types';
 import { toPublicUser, type UserRow } from './auth';
 import { addLedger, getActivityView, toSummary, type ActivityView } from './activities';
 import { isTooYoung, refundTicket, retryOwedCharges, toTicketDTO, type TicketRow } from './booking';
 import { imageUrl } from './images';
 import { closeGroupsOf, viewerGroup } from './groups';
+import { currencyOf, currencySql, say } from './money';
 import { HttpError, iso, nowIso, type Ctx } from './util';
 
 export function getActivityDetail(ctx: Ctx, id: number, viewer?: UserRow): ActivityDetail {
@@ -19,7 +20,7 @@ export function getActivityDetail(ctx: Ctx, id: number, viewer?: UserRow): Activ
   );
   const seesNames = isHost || Boolean(ticketRow);
   return {
-    ...toSummary(a, viewer?.id),
+    ...toSummary(ctx, a, viewer?.id),
     description: a.description,
     hideExact: Boolean(a.hide_exact),
     goingCount: going.length,
@@ -112,6 +113,7 @@ export function listAttendees(ctx: Ctx, host: UserRow, id: number): Attendee[] {
     legalName: a.security === 'verified' ? r.legal_name : null,
     groupCode: r.group_code,
     priceCents: r.price_cents,
+    currency: currencyOf(ctx, r),
     checkedInAt: r.checked_in_at,
     joinedAt: r.created_at,
   }));
@@ -149,7 +151,7 @@ export function getPublicProfile(ctx: Ctx, userId: number, viewerId?: number): P
     user: toPublicUser(user),
     bio: user.bio,
     memberSince: user.created_at,
-    activities: ids.map(({ id }) => toSummary(getActivityView(ctx, id, viewerId), viewerId)),
+    activities: ids.map(({ id }) => toSummary(ctx, getActivityView(ctx, id, viewerId), viewerId)),
   };
 }
 
@@ -162,7 +164,8 @@ export function listHosting(ctx: Ctx, host: UserRow): HostingItem[] {
        FROM tickets WHERE activity_id = ? AND status = 'active'`,
       id,
     )!;
-    return { ...toSummary(a, host.id), sold: s.sold, checkedIn: s.checked, grossCents: s.gross, netCents: s.gross - s.fees };
+    // Every live ticket of an activity is in the activity's currency: place and price are locked from the first one on.
+    return { ...toSummary(ctx, a, host.id), sold: s.sold, checkedIn: s.checked, grossCents: s.gross, netCents: s.gross - s.fees };
   });
 }
 
@@ -170,16 +173,18 @@ interface LedgerRow {
   id: number;
   kind: string;
   amount_cents: number;
+  currency: string | null;
   affects_balance: number;
   memo: string;
   activity_id: number | null;
   created_at: string;
 }
 
-const toEntry = (r: LedgerRow): LedgerEntry => ({
+const toEntry = (ctx: Ctx, r: LedgerRow): LedgerEntry => ({
   id: r.id,
   kind: r.kind,
   amountCents: r.amount_cents,
+  currency: currencyOf(ctx, r),
   affectsBalance: Boolean(r.affects_balance),
   memo: r.memo,
   activityId: r.activity_id,
@@ -187,33 +192,50 @@ const toEntry = (r: LedgerRow): LedgerEntry => ({
 });
 
 /**
- * A host's money. Earnings are "available" only once their activity has taken
- * place. Until it ends they stay "pending", because guests can still be
- * refunded. The earnings of a cancelled activity are never paid out: each is
- * taken back when its ticket is refunded, and one whose refund is still owed
- * stays pending until then.
+ * A host's money, one set of figures for each currency they have listed or
+ * earned in: francs and dollars are never added up. What they paid as a guest
+ * is in the entries only. Earnings are "available" only once
+ * their activity has taken place. Until it ends they stay "pending", because
+ * guests can still be refunded. The earnings of a cancelled activity are never
+ * paid out: each is taken back when its ticket is refunded, and one whose
+ * refund is still owed stays pending until then.
  */
 export function getWallet(ctx: Ctx, user: UserRow): WalletDTO {
-  const sum = (sql: string, ...params: (string | number)[]) => ctx.db.get<{ n: number }>(sql, ...params)!.n;
-  const balance = sum('SELECT COALESCE(SUM(amount_cents), 0) AS n FROM ledger WHERE user_id = ? AND affects_balance = 1', user.id);
-  const pending = sum(
-    `SELECT COALESCE(SUM(l.amount_cents), 0) AS n FROM ledger l JOIN activities a ON a.id = l.activity_id
-     WHERE l.user_id = ? AND l.kind IN ('earning', 'earning_reversal') AND NOT (a.status = 'active' AND a.ends_at <= ?)`,
-    user.id, nowIso(ctx),
+  const rows = ctx.db.all<{ currency: string; balance: number; pending: number; earned: number; paid_out: number }>(
+    `SELECT ${currencySql('l')} AS currency,
+       SUM(CASE WHEN l.affects_balance = 1 THEN l.amount_cents ELSE 0 END) AS balance,
+       SUM(CASE WHEN l.kind IN ('earning', 'earning_reversal') AND NOT (a.status = 'active' AND a.ends_at <= ?) THEN l.amount_cents ELSE 0 END) AS pending,
+       SUM(CASE WHEN l.kind IN ('earning', 'earning_reversal') THEN l.amount_cents ELSE 0 END) AS earned,
+       -SUM(CASE WHEN l.kind = 'payout' THEN l.amount_cents ELSE 0 END) AS paid_out
+     FROM ledger l LEFT JOIN activities a ON a.id = l.activity_id
+     WHERE l.user_id = ? AND (l.affects_balance = 1 OR l.kind IN ('earning', 'earning_reversal', 'payout', 'listing_fee'))
+     GROUP BY 1 ORDER BY MAX(l.id) DESC`,
+    ctx.config.currency, nowIso(ctx), user.id,
   );
-  const earned = sum(`SELECT COALESCE(SUM(amount_cents), 0) AS n FROM ledger WHERE user_id = ? AND kind IN ('earning', 'earning_reversal')`, user.id);
-  const paidOut = -sum(`SELECT COALESCE(SUM(amount_cents), 0) AS n FROM ledger WHERE user_id = ? AND kind = 'payout'`, user.id);
+  const balances: WalletBalance[] = rows.map((r) => ({ currency: r.currency, availableCents: r.balance - r.pending, pendingCents: r.pending, paidOutCents: r.paid_out, earnedCents: r.earned }));
+  // Somebody who has earned nothing yet still gets figures to look at.
+  if (balances.length === 0) balances.push({ currency: ctx.config.currency, availableCents: 0, pendingCents: 0, paidOutCents: 0, earnedCents: 0 });
   const entries = ctx.db.all<LedgerRow>('SELECT * FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT 100', user.id);
-  return { availableCents: balance - pending, pendingCents: pending, paidOutCents: paidOut, earnedCents: earned, entries: entries.map(toEntry) };
+  return { balances, entries: entries.map((e) => toEntry(ctx, e)) };
 }
 
-/** Pay out everything that's available. In demo mode this just records it; a real build would move the money here. */
-export function requestPayout(ctx: Ctx, user: UserRow): number {
+/**
+ * Pay out everything that's available in one currency. Without a currency it
+ * pays out the one there is money in, and asks which when there are several:
+ * a payout is one amount of one currency. In demo mode this just records it;
+ * a real build would move the money here.
+ */
+export function requestPayout(ctx: Ctx, user: UserRow, currency?: string): { amountCents: number; currency: string } {
   return ctx.db.tx(() => {
-    const amount = getWallet(ctx, user).availableCents;
-    if (amount <= 0) throw new HttpError(409, 'There is nothing available to pay out yet.', 'nothing_available');
-    addLedger(ctx, { userId: user.id, kind: 'payout', amountCents: -amount, affectsBalance: true, memo: 'Payout to your bank' });
-    return amount;
+    const ready = getWallet(ctx, user).balances.filter((b) => b.availableCents > 0);
+    if (currency === undefined && ready.length > 1) {
+      const amounts = ready.map((b) => say(b.availableCents, b.currency)).join(' and ');
+      throw new HttpError(409, `You have ${amounts} ready. Pay out one currency at a time.`, 'choose_currency');
+    }
+    const balance = currency === undefined ? ready[0] : ready.find((b) => b.currency === currency);
+    if (!balance) throw new HttpError(409, 'There is nothing available to pay out yet.', 'nothing_available');
+    addLedger(ctx, { userId: user.id, kind: 'payout', amountCents: -balance.availableCents, currency: balance.currency, affectsBalance: true, memo: 'Payout to your bank' });
+    return { amountCents: balance.availableCents, currency: balance.currency };
   });
 }
 
@@ -224,19 +246,38 @@ export function requestPayout(ctx: Ctx, user: UserRow): number {
 const SOLD = `JOIN activities a ON a.id = t.activity_id JOIN users h ON h.id = a.host_id JOIN users b ON b.id = t.user_id
   WHERE NOT (h.is_demo = 1 AND b.is_demo = 1 AND t.group_id IS NULL)`;
 
-/** What the platform itself has made: listing fees plus its cut of every ticket. */
+/** What the platform itself has made: listing fees plus its cut of every ticket, for each currency by itself. */
 export function getAdminStats(ctx: Ctx): AdminStats {
   const n = (sql: string, ...params: (string | number)[]) => ctx.db.get<{ n: number }>(sql, ...params)!.n;
+  const money = new Map<string, AdminMoney>();
+  const of = (currency: string): AdminMoney => {
+    if (!money.has(currency)) money.set(currency, { currency, listingFeesCents: 0, commissionCents: 0, ticketVolumeCents: 0, payoutsCents: 0 });
+    return money.get(currency)!;
+  };
+  const booked = ctx.db.all<{ currency: string; fees: number; commission: number; payouts: number }>(
+    `SELECT ${currencySql('ledger')} AS currency,
+       SUM(CASE WHEN user_id IS NULL AND kind = 'listing_fee' THEN amount_cents ELSE 0 END) AS fees,
+       SUM(CASE WHEN user_id IS NULL AND kind IN ('commission', 'commission_reversal') THEN amount_cents ELSE 0 END) AS commission,
+       -SUM(CASE WHEN kind = 'payout' THEN amount_cents ELSE 0 END) AS payouts
+     FROM ledger WHERE user_id IS NULL OR kind = 'payout'
+     GROUP BY 1 ORDER BY MAX(id) DESC`,
+    ctx.config.currency,
+  );
+  for (const row of booked) Object.assign(of(row.currency), { listingFeesCents: row.fees, commissionCents: row.commission, payoutsCents: row.payouts });
+  const sold = ctx.db.all<{ currency: string; volume: number }>(
+    `SELECT ${currencySql('t')} AS currency, SUM(t.price_cents) AS volume FROM tickets t ${SOLD} AND t.status = 'active' GROUP BY 1`,
+    ctx.config.currency,
+  );
+  // Free tickets are no sales: they bring no currency onto the page by themselves.
+  for (const row of sold) if (row.volume > 0 || money.has(row.currency)) of(row.currency).ticketVolumeCents = row.volume;
+  if (money.size === 0) of(ctx.config.currency);
   return {
-    listingFeesCents: n(`SELECT COALESCE(SUM(amount_cents), 0) AS n FROM ledger WHERE user_id IS NULL AND kind = 'listing_fee'`),
-    commissionCents: n(`SELECT COALESCE(SUM(amount_cents), 0) AS n FROM ledger WHERE user_id IS NULL AND kind IN ('commission', 'commission_reversal')`),
-    ticketVolumeCents: n(`SELECT COALESCE(SUM(t.price_cents), 0) AS n FROM tickets t ${SOLD} AND t.status = 'active'`),
-    payoutsCents: -n(`SELECT COALESCE(SUM(amount_cents), 0) AS n FROM ledger WHERE kind = 'payout'`),
+    money: [...money.values()],
     users: n('SELECT COUNT(*) AS n FROM users WHERE is_demo = 0'),
     verifiedUsers: n('SELECT COUNT(*) AS n FROM users WHERE is_demo = 0 AND id_verified_at IS NOT NULL'),
     activities: n('SELECT COUNT(*) AS n FROM activities a JOIN users h ON h.id = a.host_id WHERE h.is_demo = 0'),
     upcomingActivities: n(`SELECT COUNT(*) AS n FROM activities a JOIN users h ON h.id = a.host_id WHERE h.is_demo = 0 AND a.status = 'active' AND a.ends_at > ?`, nowIso(ctx)),
     ticketsSold: n(`SELECT COUNT(*) AS n FROM tickets t ${SOLD} AND t.status = 'active'`),
-    recent: ctx.db.all<LedgerRow>('SELECT * FROM ledger WHERE user_id IS NULL ORDER BY id DESC LIMIT 30').map(toEntry),
+    recent: ctx.db.all<LedgerRow>('SELECT * FROM ledger WHERE user_id IS NULL ORDER BY id DESC LIMIT 30').map((e) => toEntry(ctx, e)),
   };
 }

@@ -49,7 +49,7 @@ export function Tickets() {
     setBusy(true);
     try {
       await post(`/tickets/${cancelling.id}/cancel`);
-      toast(cancelling.priceCents ? `Ticket cancelled. ${money(cancelling.priceCents)} is on its way back to you.` : 'Ticket cancelled.');
+      toast(cancelling.priceCents ? `Ticket cancelled. ${money(cancelling.priceCents, cancelling.currency)} is on its way back to you.` : 'Ticket cancelled.');
       setCancelling(null);
       await reload();
     } catch (err) {
@@ -121,7 +121,7 @@ export function Tickets() {
                     </a>
                   </p>
                   <div className="ticket__foot">
-                    <span className="tag">{t.priceCents ? `Paid ${money(t.priceCents)}` : 'Free'}</span>
+                    <span className="tag">{t.priceCents ? `Paid ${money(t.priceCents, t.currency)}` : 'Free'}</span>
                     {t.groupCode && (
                       <span className="tag">
                         <Users size={12} aria-hidden /> With your group
@@ -181,7 +181,7 @@ export function Tickets() {
         >
           <p>
             You'll give up your spot at <strong>{cancelling.activity.title}</strong>
-            {cancelling.priceCents ? ` and get ${money(cancelling.priceCents)} back` : ''}.
+            {cancelling.priceCents ? ` and get ${money(cancelling.priceCents, cancelling.currency)} back` : ''}.
           </p>
           {cancelling.priceCents > 0 && <p className="muted">Refunds are possible until {config.refundCutoffMinutes / 60} hours before the start.</p>}
         </Modal>

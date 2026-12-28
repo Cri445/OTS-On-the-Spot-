@@ -1,0 +1,80 @@
+/*
+ * Money in more than one currency: sets of figures that stand under the name
+ * of their currency (wallet, platform revenue), a figure that is given once
+ * for each currency (hosting), and the note of the host form that says which
+ * money a pin is charged in.
+ */
+
+/* One currency's set of figures. Only used when there are several. */
+.moneyset {
+  display: grid;
+  gap: 8px;
+}
+
+.page .moneyset__title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  font: 700 15px/1.3 var(--font-display);
+  letter-spacing: 0;
+}
+
+.moneyset__code {
+  font: 600 12px/1 var(--font-body, inherit);
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+/* The same figure in several currencies, one below the other. */
+.amounts {
+  display: grid;
+  gap: 2px;
+  font-size: 0.72em;
+  line-height: 1.25;
+}
+
+/* Paying out is one button for each currency that has money waiting. */
+.payout__buttons {
+  display: grid;
+  gap: 8px;
+  flex: none;
+}
+
+@media (max-width: 720px) {
+  .payout__buttons {
+    width: 100%;
+  }
+}
+
+/* Host form: which money the price is in, and why it has just changed. */
+.moneynote {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.moneynote svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.moneynote strong {
+  color: var(--text);
+}
+
+/* It paints a light surface of its own, so it sets the dark ink back itself, wherever it stands
+   (see "Light surfaces" in styles.css). */
+.moneynote--changed {
+  --text: var(--ink);
+  --text-soft: var(--ink-soft);
+  --text-muted: var(--muted);
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--spot-wash);
+  color: var(--text);
+}

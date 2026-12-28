@@ -3,6 +3,7 @@ import { CATEGORY_IDS, TAG_IDS, VIBE_IDS, type CategoryId, type TagId, type Vibe
 import type { ActivityInput, ActivitySummary, Security } from '../shared/types';
 import type { UserRow } from './auth';
 import { checkVenuePhotos, imageUrl } from './images';
+import { ceilingByCurrency, currencyOf, currencySql, listingFeeCents, moneyAt, priceLimits, say } from './money';
 import { HttpError, iso, nowIso, type Ctx } from './util';
 
 export interface ActivityRow {
@@ -23,6 +24,8 @@ export interface ActivityRow {
   ends_at: string;
   capacity: number;
   price_cents: number;
+  /** The currency of the price: that of the country the pin is in. Null on a row from before currencies were kept (see currencyOf). */
+  currency: string | null;
   security: string;
   featured: number;
   status: string;
@@ -68,7 +71,7 @@ export function getActivityView(ctx: Ctx, id: number, viewerId?: number): Activi
   return row;
 }
 
-export function toSummary(row: ActivityView, viewerId?: number): ActivitySummary {
+export function toSummary(ctx: Ctx, row: ActivityView, viewerId?: number): ActivitySummary {
   // The exact spot of a hide_exact activity is only for the host and people who are going.
   const exact = !row.hide_exact || row.host_id === viewerId || Boolean(row.viewer_ticket);
   return {
@@ -86,6 +89,7 @@ export function toSummary(row: ActivityView, viewerId?: number): ActivitySummary
     capacity: row.capacity,
     spotsLeft: Math.max(0, row.capacity - row.taken),
     priceCents: row.price_cents,
+    currency: currencyOf(ctx, row),
     security: row.security as Security,
     minAge: row.min_age,
     featured: Boolean(row.featured),
@@ -100,7 +104,10 @@ export interface ActivityFilters {
   vibes?: string[];
   tags?: string[];
   free?: boolean;
+  /** The highest price to show, in the smallest unit of `priceCurrency`. Activities in another currency are compared through OTS's table of prices. */
   maxPriceCents?: number;
+  /** The currency `maxPriceCents` is in. Left out: the one the server is set to. */
+  priceCurrency?: string;
   verifiedOnly?: boolean;
   /** Only activities starting at or after this instant. */
   from?: string;
@@ -117,10 +124,12 @@ export interface ActivityFilters {
  * the 500 rows afterwards, a filter could come back empty while activities
  * that match it exist. The lists of categories, vibes and tags are handed over
  * as JSON text, so the statement stays the same whatever is being asked for.
+ * So is the highest price: as the amount it comes to in every currency.
  */
 export const LIST_SQL = `SELECT * FROM (${VIEW_SQL}
 WHERE a.status = 'active' AND a.ends_at > ?
-  AND (? IS NULL OR a.price_cents <= ?)
+  AND (? IS NULL OR a.price_cents = 0)
+  AND (? IS NULL OR a.price_cents <= json_extract(?, '$.' || ${currencySql('a')}))
   AND (? IS NULL OR a.security = ?)
   AND (? IS NULL OR a.starts_at >= ?)
   AND (? IS NULL OR a.starts_at < ?)
@@ -136,7 +145,8 @@ LIMIT 500`;
 
 /** Upcoming and in-progress activities, featured ones first, then soonest. */
 export function listActivities(ctx: Ctx, viewerId: number | undefined, f: ActivityFilters): ActivitySummary[] {
-  const maxPrice = f.free ? 0 : (f.maxPriceCents ?? null);
+  const free = f.free ? 1 : null;
+  const ceilings = f.maxPriceCents === undefined ? null : ceilingByCurrency(ctx, f.maxPriceCents, f.priceCurrency ?? ctx.config.currency);
   const security = f.verifiedOnly ? 'verified' : null;
   const like = f.q ? `%${f.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : null;
   const [minLat, minLng, maxLat, maxLng] = f.bbox ?? [null, null, null, null];
@@ -148,7 +158,8 @@ export function listActivities(ctx: Ctx, viewerId: number | undefined, f: Activi
     LIST_SQL,
     ...viewParams(ctx, viewerId),
     nowIso(ctx),
-    maxPrice, maxPrice,
+    free,
+    ceilings, ceilings, ctx.config.currency,
     security, security,
     f.from ?? null, f.from ?? null,
     f.to ?? null, f.to ?? null,
@@ -159,13 +170,13 @@ export function listActivities(ctx: Ctx, viewerId: number | undefined, f: Activi
     tags, tags,
     minSpots, minSpots,
   );
-  return rows.map((r) => toSummary(r, viewerId));
+  return rows.map((r) => toSummary(ctx, r, viewerId));
 }
 
 const isoDate = z.string().refine((s) => !Number.isNaN(Date.parse(s)), 'Pick a valid date and time.');
 
 export function activityInputSchema(ctx: Ctx) {
-  const { minPriceCents, maxPriceCents, minAccountAge } = ctx.config;
+  const { minAccountAge } = ctx.config;
   return z.object({
     title: z.string().trim().min(3, 'Give your activity a title (at least 3 characters).').max(80, 'Keep the title under 80 characters.'),
     description: z.string().trim().max(2000, 'Keep the description under 2000 characters.').default(''),
@@ -179,12 +190,12 @@ export function activityInputSchema(ctx: Ctx) {
     startsAt: isoDate,
     endsAt: isoDate,
     capacity: z.number().int('Spots must be a whole number.').min(1, 'Offer at least 1 spot.').max(500, 'At most 500 spots.'),
-    priceCents: z
-      .number()
-      .int()
-      .refine((c) => c === 0 || (c >= minPriceCents && c <= maxPriceCents), {
-        message: `Make it free, or charge between ${minPriceCents / 100} and ${maxPriceCents / 100}.`,
-      }),
+    // How little and how much depends on the currency, which depends on where the pin is: see checkPrice.
+    priceCents: z.number('Enter the price as a number.').int('Enter the price as a number.').min(0, 'Enter the price as a number.'),
+    // A hint, so a strange one is dropped and not complained about.
+    country: z.string().regex(/^[A-Za-z]{2}$/).optional().catch(undefined),
+    // The currency the host's screen showed the price and the fee in. Never used, only compared: see checkShown.
+    expectedCurrency: z.string().regex(/^[A-Z]{3}$/).optional().catch(undefined),
     security: z.enum(['open', 'verified'], 'Choose who can join.'),
     minAge: z
       .number()
@@ -211,6 +222,25 @@ function checkRules(input: ActivityInput): void {
   }
 }
 
+/** A paid activity costs at least and at most what the server is set to, in the currency of its place. */
+function checkPrice(ctx: Ctx, priceCents: number, currency: string): void {
+  const { min, max } = priceLimits(ctx, currency);
+  if (priceCents !== 0 && (priceCents < min || priceCents > max)) {
+    throw new HttpError(400, `Make it free, or charge between ${say(min, currency)} and ${say(max, currency)}.`, 'validation');
+  }
+}
+
+/**
+ * The host typed a price, and was shown a listing fee, in the currency their screen had for the pin. If
+ * that is not the currency the pin is in, the amounts mean something else than what was on the screen:
+ * nothing is charged or saved, and the form is told to ask again.
+ */
+function checkShown(shown: string | undefined, currency: string): void {
+  if (shown !== undefined && shown !== currency) {
+    throw new HttpError(409, `This place pays in ${currency}, not ${shown}. Check the price, then send it again.`, 'currency_changed');
+  }
+}
+
 function checkTimes(ctx: Ctx, startsAt: string, endsAt: string): void {
   const now = ctx.now().getTime();
   const start = Date.parse(startsAt);
@@ -232,13 +262,14 @@ function fuzz(lat: number, lng: number): { lat: number; lng: number } {
 
 export function addLedger(
   ctx: Ctx,
-  e: { userId: number | null; kind: string; amountCents: number; affectsBalance?: boolean; activityId?: number | null; ticketId?: number | null; memo?: string },
+  e: { userId: number | null; kind: string; amountCents: number; currency: string; affectsBalance?: boolean; activityId?: number | null; ticketId?: number | null; memo?: string },
 ): void {
   ctx.db.run(
-    'INSERT INTO ledger (user_id, kind, amount_cents, affects_balance, activity_id, ticket_id, memo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO ledger (user_id, kind, amount_cents, currency, affects_balance, activity_id, ticket_id, memo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     e.userId,
     e.kind,
     e.amountCents,
+    e.currency,
     e.affectsBalance ? 1 : 0,
     e.activityId ?? null,
     e.ticketId ?? null,
@@ -247,12 +278,17 @@ export function addLedger(
   );
 }
 
-export function insertActivity(ctx: Ctx, hostId: number, input: ActivityInput, featured: boolean): number {
+/**
+ * Write an activity down. Its price is in the currency of the country the pin
+ * is in, which is worked out here from the pin (and the country the address
+ * search named, where the outlines agree) unless the caller has done so.
+ */
+export function insertActivity(ctx: Ctx, hostId: number, input: ActivityInput, featured: boolean, currency: string = moneyAt(ctx, input.lat, input.lng, input.country).currency): number {
   const pub = input.hideExact ? fuzz(input.lat, input.lng) : { lat: input.lat, lng: input.lng };
   return ctx.db.run(
     `INSERT INTO activities (host_id, title, description, category, vibe, tags, lat, lng, public_lat, public_lng, address, hide_exact,
-       starts_at, ends_at, utc_offset_minutes, capacity, price_cents, security, min_age, photos, featured, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+       starts_at, ends_at, utc_offset_minutes, capacity, price_cents, currency, security, min_age, photos, featured, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
     hostId,
     input.title,
     input.description,
@@ -270,6 +306,7 @@ export function insertActivity(ctx: Ctx, hostId: number, input: ActivityInput, f
     input.utcOffsetMinutes ?? 0,
     input.capacity,
     input.priceCents,
+    currency,
     input.security,
     input.minAge,
     JSON.stringify(input.photos),
@@ -278,16 +315,14 @@ export function insertActivity(ctx: Ctx, hostId: number, input: ActivityInput, f
   ).lastId;
 }
 
-/** What it costs to put an activity on the map. */
-export const listingFeeCents = (ctx: Ctx, featured: boolean): number => (featured ? ctx.config.listingFeeFeaturedCents : ctx.config.listingFeeStandardCents);
-
-/** Book a listing fee: the host paid it, the platform earned it. */
+/** Book a listing fee: the host paid it, the platform earned it. It is in the currency of the activity. */
 export function recordListingFee(ctx: Ctx, hostId: number, activityId: number, title: string, featured: boolean): void {
-  const fee = listingFeeCents(ctx, featured);
+  const currency = currencyOf(ctx, ctx.db.get<{ currency: string | null }>('SELECT currency FROM activities WHERE id = ?', activityId)!);
+  const fee = listingFeeCents(ctx, featured, currency);
   if (fee <= 0) return;
   const memo = `${featured ? 'Featured listing' : 'Listing'} · ${title}`;
-  addLedger(ctx, { userId: hostId, kind: 'listing_fee', amountCents: -fee, activityId, memo });
-  addLedger(ctx, { userId: null, kind: 'listing_fee', amountCents: fee, activityId, memo });
+  addLedger(ctx, { userId: hostId, kind: 'listing_fee', amountCents: -fee, currency, activityId, memo });
+  addLedger(ctx, { userId: null, kind: 'listing_fee', amountCents: fee, currency, activityId, memo });
 }
 
 /** Put an activity on the map. The host pays the listing fee first; nothing is saved if the payment fails. */
@@ -298,14 +333,18 @@ export async function createActivity(ctx: Ctx, host: UserRow, body: unknown): Pr
   const { featured, paymentMethod, ...input } = result.data;
   checkTimes(ctx, input.startsAt, input.endsAt);
   checkRules(input);
+  // The pin decides the currency: of the price, and of the listing fee the host pays now.
+  const { currency } = moneyAt(ctx, input.lat, input.lng, input.country);
+  checkShown(input.expectedCurrency, currency);
+  checkPrice(ctx, input.priceCents, currency);
   input.photos = checkVenuePhotos(ctx, host.id, input.photos);
 
-  const fee = listingFeeCents(ctx, featured);
+  const fee = listingFeeCents(ctx, featured, currency);
   let ref: string | null = null;
   if (fee > 0) {
     const charge = await ctx.payments.authorize({
       amountCents: fee,
-      currency: ctx.config.currency,
+      currency,
       method: paymentMethod,
       description: `OTS listing: ${input.title}`,
     });
@@ -315,12 +354,12 @@ export async function createActivity(ctx: Ctx, host: UserRow, body: unknown): Pr
   }
 
   return ctx.db.tx(() => {
-    const id = insertActivity(ctx, host.id, input, featured);
+    const id = insertActivity(ctx, host.id, input, featured, currency);
     if (ref) {
       ctx.db.run(
-        `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, created_at)
-         VALUES (?, 'listing', ?, 'captured', ?, ?, ?, ?)`,
-        host.id, fee, ctx.payments.name, ref, id, nowIso(ctx),
+        `INSERT INTO payments (user_id, purpose, amount_cents, status, provider, provider_ref, activity_id, created_at, currency)
+         VALUES (?, 'listing', ?, 'captured', ?, ?, ?, ?, ?)`,
+        host.id, fee, ctx.payments.name, ref, id, nowIso(ctx), currency,
       );
       recordListingFee(ctx, host.id, id, input.title, featured);
     }
@@ -378,6 +417,19 @@ export function updateActivity(ctx: Ctx, host: UserRow, id: number, body: unknow
   }
   if (changed('startsAt') || changed('endsAt')) checkTimes(ctx, next.startsAt, next.endsAt);
   checkRules(next);
+
+  // The currency follows the pin. Until the first guest joins, a pin moved to another country takes that
+  // country's currency; afterwards place and price are locked anyway. A pin that stays keeps the currency
+  // it was given, unless the address search now names the country for it.
+  const before = currencyOf(ctx, row);
+  const placedAnew = changed('lat') || changed('lng') || next.country !== undefined;
+  const currency = row.taken === 0 && placedAnew ? moneyAt(ctx, next.lat, next.lng, next.country).currency : before;
+  if (currency !== before && next.priceCents !== 0 && !sent.has('priceCents')) {
+    // 12 dollars are not 12 yen. An amount is never carried into another currency by itself.
+    throw new HttpError(409, `The pin is now in a place that pays in ${currency}, not ${before}. Set the price again in ${currency}.`, 'currency_changed');
+  }
+  checkShown(next.expectedCurrency, currency);
+  if (currency !== before || changed('priceCents')) checkPrice(ctx, next.priceCents, currency);
   // Only what this edit adds has to be the host's own upload; what the page already shows stays valid.
   if (changed('photos')) next.photos = checkVenuePhotos(ctx, host.id, next.photos, current.photos);
 
@@ -385,8 +437,8 @@ export function updateActivity(ctx: Ctx, host: UserRow, id: number, body: unknow
   const pub = !moved ? { lat: row.public_lat, lng: row.public_lng } : next.hideExact ? fuzz(next.lat, next.lng) : { lat: next.lat, lng: next.lng };
   ctx.db.run(
     `UPDATE activities SET title = ?, description = ?, category = ?, vibe = ?, tags = ?, lat = ?, lng = ?, public_lat = ?, public_lng = ?,
-       address = ?, hide_exact = ?, starts_at = ?, ends_at = ?, utc_offset_minutes = ?, capacity = ?, price_cents = ?, security = ?, min_age = ?, photos = ? WHERE id = ?`,
+       address = ?, hide_exact = ?, starts_at = ?, ends_at = ?, utc_offset_minutes = ?, capacity = ?, price_cents = ?, currency = ?, security = ?, min_age = ?, photos = ? WHERE id = ?`,
     next.title, next.description, next.category, next.vibe, JSON.stringify(next.tags), next.lat, next.lng, pub.lat, pub.lng,
-    next.address, next.hideExact ? 1 : 0, next.startsAt, next.endsAt, next.utcOffsetMinutes ?? 0, next.capacity, next.priceCents, next.security, next.minAge, JSON.stringify(next.photos), id,
+    next.address, next.hideExact ? 1 : 0, next.startsAt, next.endsAt, next.utcOffsetMinutes ?? 0, next.capacity, next.priceCents, currency, next.security, next.minAge, JSON.stringify(next.photos), id,
   );
 }

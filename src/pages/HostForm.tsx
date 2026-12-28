@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, EyeOff, History, LocateFixed, Lock, MapPin, Minus, Plus, Search, ShieldCheck, Star, Users } from 'lucide-react';
+import { ArrowLeft, Banknote, EyeOff, History, LocateFixed, Lock, MapPin, Minus, Plus, Search, ShieldCheck, Star, Users } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { CATEGORIES, TAGS, VIBES, categoryOf, type CategoryId, type TagId, type VibeId } from '../../shared/catalog';
-import { commissionCents } from '../../shared/money';
-import type { ActivityDetail, Photo, Security } from '../../shared/types';
+import { commissionCents, countryName, currencyDecimals, currencyName, localAmount, minorPerMajor, parseAmount, plainAmount } from '../../shared/money';
+import type { ActivityDetail, Photo, PlaceDTO, Security } from '../../shared/types';
 import { ApiError, api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
 import { PinMap } from '../components/maps';
@@ -15,6 +15,7 @@ import { dayLabel, formatTime, plural, type LatLng } from '../lib/format';
 import { sandboxed } from '../lib/app-url';
 import { dropDraft, readDraft, writeDraft } from '../lib/drafts';
 import { reverseGeocode, searchAddress, type Place } from '../lib/geocode';
+import '../components/money.css';
 
 interface Draft {
   title: string;
@@ -26,9 +27,15 @@ interface Draft {
   time: string;
   durationMin: number;
   pos: LatLng | null;
+  /**
+   * The country the address search named for the pin, if it named one. Sent along as a hint for the currency:
+   * right at a border an address knows better than the outlines the server keeps.
+   */
+  country: string | null;
   address: string;
   hideExact: boolean;
   capacity: number;
+  /** As typed, in the currency of the pin. */
   price: string;
   security: Security;
   minAge: number | null;
@@ -51,7 +58,7 @@ function blankDraft(): Draft {
   return {
     title: '', description: '', category: '', vibe: '', tags: [],
     date: localDate(start), time: localTime(start), durationMin: 120,
-    pos: null, address: '', hideExact: false,
+    pos: null, country: null, address: '', hideExact: false,
     capacity: 10, price: '', security: 'open', minAge: null, photos: [], featured: false,
   };
 }
@@ -61,8 +68,8 @@ function draftFrom(a: ActivityDetail): Draft {
   return {
     title: a.title, description: a.description, category: a.category, vibe: a.vibe, tags: a.tags,
     date: localDate(start), time: localTime(start), durationMin: Math.round((Date.parse(a.endsAt) - start.getTime()) / 60_000),
-    pos: { lat: a.lat, lng: a.lng }, address: a.address ?? '', hideExact: a.hideExact,
-    capacity: a.capacity, price: a.priceCents ? (a.priceCents / 100).toFixed(2) : '', security: a.security, minAge: a.minAge, photos: a.photos, featured: a.featured,
+    pos: { lat: a.lat, lng: a.lng }, country: null, address: a.address ?? '', hideExact: a.hideExact,
+    capacity: a.capacity, price: a.priceCents ? plainAmount(a.priceCents, a.currency) : '', security: a.security, minAge: a.minAge, photos: a.photos, featured: a.featured,
   };
 }
 
@@ -78,6 +85,8 @@ interface KeptDraft {
   fields: Omit<Draft, 'photos'> & { photos?: Photo[] };
   customAge: boolean;
   addressIsAuto: boolean;
+  /** The money the form had for the pin when it was put away, so it comes back in francs and not in dollars first. */
+  money?: PinMoney | null;
   /** Whether photos the host had added or changed could not be kept. */
   photosLeftOut: boolean;
   /** A payment for it was sent off and no answer was seen. It may be on the map already, although the form is still here. */
@@ -86,16 +95,19 @@ interface KeptDraft {
   basedOn?: string;
 }
 
+/** What the server said about a pin: the country it lies in and the currency an activity there is charged in. */
+type PinMoney = Pick<PlaceDTO, 'country' | 'currency'>;
+
 const photoIds = (photos: Photo[]) => photos.map((p) => p.id).join();
 
 /** What an edit starts from. Changes typed earlier fit the activity only as long as this is the same. */
 const basisOf = (a: ActivityDetail) => JSON.stringify([{ ...draftFrom(a), photos: photoIds(a.photos) }, a.capacity - a.spotsLeft > 0]);
 
-function keptOf(d: Draft, customAge: boolean, addressIsAuto: boolean, original: ActivityDetail | null, maybeSent: boolean): KeptDraft {
+function keptOf(d: Draft, customAge: boolean, addressIsAuto: boolean, money: PinMoney | null, original: ActivityDetail | null, maybeSent: boolean): KeptDraft {
   const { photos, ...rest } = d;
   const carried = photos.every((p) => !p.url.startsWith('blob:'));
   const touched = original ? photoIds(photos) !== photoIds(original.photos) : photos.length > 0;
-  return { fields: carried ? d : rest, customAge, addressIsAuto, photosLeftOut: !carried && touched, maybeSent, basedOn: original ? basisOf(original) : undefined };
+  return { fields: carried ? d : rest, customAge, addressIsAuto, money, photosLeftOut: !carried && touched, maybeSent, basedOn: original ? basisOf(original) : undefined };
 }
 
 /** A form as one piece of text, to tell whether anything in it differs from what it started as. */
@@ -104,13 +116,14 @@ const asText = (d: Draft, customAge: boolean) => JSON.stringify([{ ...d, photos:
 /** A form with the draft that was kept of it laid over it. A field the draft does not have stays as the form has it. */
 const withKept = (base: Draft, kept: KeptDraft): Draft => ({ ...base, ...kept.fields, photos: kept.fields.photos ?? base.photos });
 
-/** "12", "12.5" or "12,50" → cents. Empty means free. Returns null when it isn't a number. */
-function parsePrice(text: string): number | null {
-  const t = text.trim().replace(',', '.');
-  if (t === '') return 0;
-  if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
-  return Math.round(Number(t) * 100);
+/** What to type into the price field, in the decimals the currency has: "like 12 or 12.50", "like 1800". */
+function priceExample(currency: string): string {
+  const unit = minorPerMajor(currency);
+  const round = Math.max(1, Math.round(localAmount(1200, 'USD', currency) / unit));
+  return currencyDecimals(currency) === 0 ? `a whole number, like ${round}` : `a number, like ${round} or ${plainAmount(round * unit + unit / 2, currency)}`;
 }
+
+const samePlace = (a: LatLng, b: LatLng) => a.lat === b.lat && a.lng === b.lng;
 
 /** Host a new activity, or edit one you already host. */
 export function HostForm() {
@@ -149,6 +162,15 @@ export function HostForm() {
     set({ capacity });
     setSpots(String(capacity));
   };
+  // ---- Which money: the currency follows the pin ----
+  // What the server said about the pin last. Until it has, an edit is in the activity's currency and a new one in the app's.
+  const [pinMoney, setPinMoney] = useState<PinMoney | null>(() => kept?.money ?? null);
+  // Set when the currency changes under a price that is already there, so the form can say so next to it.
+  const [currencyWas, setCurrencyWas] = useState<string | null>(null);
+  // Asked again when the server found the form showing the wrong money.
+  const [placeAsked, setPlaceAsked] = useState(0);
+  // While the address of a new pin is being looked up, the question about its money waits for the country that comes with it.
+  const [namingPin, setNamingPin] = useState(false);
   /** The number in the spots field, or null while it is empty or not a whole number from 1 to 500. */
   const spotsTyped = /^\d+$/.test(spots.trim()) && Number(spots) >= 1 && Number(spots) <= 500 ? Number(spots) : null;
 
@@ -168,6 +190,7 @@ export function HostForm() {
         setCustomAge(fits ? fits.customAge : activity.minAge !== null && !AGE_PRESETS.includes(activity.minAge));
         // An address that was saved is the host's own wording: moving the pin must not replace it.
         addressIsAuto.current = fits ? fits.addressIsAuto : !(activity.address ?? '').trim();
+        setPinMoney(fits?.money ?? null);
         setKept(fits);
         setTouched(fits !== null);
       })
@@ -176,7 +199,44 @@ export function HostForm() {
 
   // Once guests have joined they've agreed to this time, place and price, so those can no longer change.
   const locked = original !== null && original.capacity - original.spotsLeft > 0;
-  const priceCents = parsePrice(d.price);
+  // An activity keeps the currency it has for as long as its pin stays where it is saved. Anywhere else the server is asked.
+  const pinIsSaved = original !== null && d.pos !== null && samePlace(d.pos, original) && d.country === null;
+  const asksForMoney = d.pos !== null && !locked && !pinIsSaved;
+  const baseCurrency = original?.currency ?? config.currency;
+  const currency = asksForMoney ? (pinMoney?.currency ?? baseCurrency) : baseCurrency;
+  const placeQuery = asksForMoney && !namingPin ? `lat=${d.pos!.lat}&lng=${d.pos!.lng}${d.country ? `&country=${d.country}` : ''}` : null;
+  const shownCurrency = useRef(currency);
+  shownCurrency.current = currency;
+  const hasPrice = d.price.trim() !== '';
+  const hasPriceNow = useRef(hasPrice);
+  hasPriceNow.current = hasPrice;
+  useEffect(() => {
+    if (placeQuery === null) return;
+    let stale = false;
+    api<{ place: PlaceDTO }>(`/place?${placeQuery}`)
+      .then(({ place }) => {
+        if (stale) return;
+        const before = shownCurrency.current;
+        setPinMoney({ country: place.country, currency: place.currency });
+        if (place.currency === before) return;
+        // 12 dollars are not 12 yen: a price that is already typed has to be looked at again, and the form says so.
+        setCurrencyWas(hasPriceNow.current ? before : null);
+        const where = place.country ? ` in ${countryName(place.country, 'en')}` : '';
+        toast(`Your pin is${where}: prices here are in ${currencyName(place.currency, 'en')}.`, 'info');
+      })
+      // Without an answer the form keeps the money it shows. The server works it out again when the form is sent, and says so if it differs.
+      .catch(() => {});
+    return () => {
+      stale = true;
+    };
+  }, [placeQuery, placeAsked, toast]);
+
+  const priceCents = parseAmount(d.price, currency);
+  const priceLimits = { min: localAmount(config.minPriceCents, config.currency, currency), max: localAmount(config.maxPriceCents, config.currency, currency) };
+  const listingFees = {
+    standard: localAmount(config.listingFeeCents.standard, config.currency, currency),
+    featured: localAmount(config.listingFeeCents.featured, config.currency, currency),
+  };
   const fee = priceCents ? commissionCents(priceCents, config.commissionBps) : 0;
   const start = new Date(`${d.date}T${d.time}`);
   const startValid = !Number.isNaN(start.getTime());
@@ -184,7 +244,7 @@ export function HostForm() {
   // that is already under way can then still have its description, photos or spots changed.
   const loaded = original ? draftFrom(original) : null;
   const timesKept = loaded !== null && d.date === loaded.date && d.time === loaded.time && d.durationMin === loaded.durationMin;
-  const listingFee = d.featured ? config.listingFeeCents.featured : config.listingFeeCents.standard;
+  const listingFee = d.featured ? listingFees.featured : listingFees.standard;
 
   // ---- Where: address search, map pin, current location ----
   const [query, setQuery] = useState('');
@@ -209,20 +269,27 @@ export function HostForm() {
 
   function choosePlace(p: Place) {
     picks.current++;
+    setNamingPin(false);
     addressIsAuto.current = true;
-    set({ pos: { lat: p.lat, lng: p.lng }, address: p.label.split(', ').slice(0, 3).join(', ') });
+    set({ pos: { lat: p.lat, lng: p.lng }, country: p.country, address: p.label.split(', ').slice(0, 3).join(', ') });
     setPlaces(null);
     setQuery('');
   }
 
   async function pickOnMap(pos: LatLng) {
     const mine = ++picks.current;
-    set({ pos });
-    // Fill in the address for them, unless they've typed their own.
-    if (!addressIsAuto.current && d.address.trim()) return;
-    const found = await reverseGeocode(config.geocoderUrl, pos.lat, pos.lng);
-    // Only the latest pin names the address, and never over something typed while the answer was on its way.
-    if (found && mine === picks.current && addressIsAuto.current) set({ address: found });
+    // The country the search named belonged to the old pin.
+    set({ pos, country: null });
+    setNamingPin(true);
+    // An address service that does not answer must not hold the form up: after a few seconds the pin goes without a name.
+    const found = await reverseGeocode(config.geocoderUrl, pos.lat, pos.lng, typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(4000) : undefined);
+    if (mine !== picks.current) return;
+    setNamingPin(false);
+    if (!found) return;
+    // The country goes with the pin whoever wrote the address: it is what the currency is told by at a border.
+    // The address is filled in for them, unless they've typed their own, and never over something typed while the answer was on its way.
+    const address = found.address && addressIsAuto.current ? { address: found.address } : {};
+    if (found.country || found.address) set({ ...(found.country ? { country: found.country } : {}), ...address });
   }
 
   function useMyLocation() {
@@ -240,9 +307,9 @@ export function HostForm() {
   const changed = touched && asText(d, customAge) !== asText(untyped, untyped.minAge !== null && !AGE_PRESETS.includes(untyped.minAge));
   useEffect(() => {
     if (!touched || sent.current) return;
-    if (changed) writeDraft(me, draftKey, keptOf(d, customAge, addressIsAuto.current, original, maybeSent.current));
+    if (changed) writeDraft(me, draftKey, keptOf(d, customAge, addressIsAuto.current, asksForMoney ? pinMoney : null, original, maybeSent.current));
     else dropDraft(me, draftKey);
-  }, [touched, changed, d, customAge, original, me, draftKey]);
+  }, [touched, changed, d, customAge, asksForMoney, pinMoney, original, me, draftKey]);
 
   /** The form was sent: there is nothing left to keep, whatever is still on its way to the form. */
   function letGoOfDraft() {
@@ -257,12 +324,15 @@ export function HostForm() {
     maybeSent.current = false;
     // An address still being looked up for the old pin has no business in the form that replaces it.
     picks.current++;
+    setNamingPin(false);
     if (!original) setBlank(base);
     setDraft(base);
     setSpots(String(base.capacity));
     setCustomAge(base.minAge !== null && !AGE_PRESETS.includes(base.minAge));
     addressIsAuto.current = !base.address.trim();
     setKept(null);
+    setPinMoney(null);
+    setCurrencyWas(null);
     setTouched(false);
     setError(null);
     // The button that was pressed goes away with the note. Without this the keyboard would be left on nothing at all.
@@ -279,9 +349,9 @@ export function HostForm() {
     if (!d.pos) return 'Drop a pin on the map so people can find you.';
     if (d.address.trim().length < 3) return 'Add an address or a meeting point.';
     if (spotsTyped === null) return 'Say how many spots there are: a whole number from 1 to 500.';
-    if (priceCents === null) return 'Enter the price as a number, like 12 or 12.50.';
-    if (priceCents !== 0 && (priceCents < config.minPriceCents || priceCents > config.maxPriceCents)) {
-      return `Make it free, or charge between ${money(config.minPriceCents)} and ${money(config.maxPriceCents)}.`;
+    if (priceCents === null) return `Enter the price as ${priceExample(currency)}.`;
+    if (priceCents !== 0 && (priceCents < priceLimits.min || priceCents > priceLimits.max)) {
+      return `Make it free, or charge between ${money(priceLimits.min, currency)} and ${money(priceLimits.max, currency)}.`;
     }
     if (customAge && (d.minAge === null || d.minAge < config.minAccountAge || d.minAge > 99)) {
       return `Set the age limit to ${config.minAccountAge} or more — or choose "No limit".`;
@@ -296,6 +366,10 @@ export function HostForm() {
       ...always,
       lat: d.pos!.lat,
       lng: d.pos!.lng,
+      // What the address search said about the country, and the money this form shows. The server decides
+      // on the currency by itself, and sends the form back should it have shown another.
+      ...(d.country ? { country: d.country } : {}),
+      expectedCurrency: currency,
       address: d.address.trim(),
       hideExact: d.hideExact,
       startsAt: timesKept ? original!.startsAt : start.toISOString(),
@@ -320,15 +394,21 @@ export function HostForm() {
       toast('Changes saved.');
       navigate(`/a/${editId}`);
     } catch (err) {
+      askAgainIfMoneyChanged(err);
       setError(errorMessage(err));
       setSaving(false);
     }
   }
 
+  /** The server found the pin in a country with other money than the form showed: ask it which, and show that. */
+  function askAgainIfMoneyChanged(err: unknown) {
+    if (err instanceof ApiError && err.code === 'currency_changed') setPlaceAsked((n) => n + 1);
+  }
+
   async function publish(paymentMethod: string) {
     // From here until the answer is in, nobody can tell whether the activity is on the map. Should the page load anew
     // meanwhile, or the answer get lost on the way, the form comes back, and its note must not say it was never sent.
-    const keep = () => writeDraft(me, draftKey, keptOf(d, customAge, addressIsAuto.current, original, maybeSent.current));
+    const keep = () => writeDraft(me, draftKey, keptOf(d, customAge, addressIsAuto.current, asksForMoney ? pinMoney : null, original, maybeSent.current));
     maybeSent.current = true;
     keep();
     try {
@@ -342,6 +422,7 @@ export function HostForm() {
         maybeSent.current = false;
         keep();
       }
+      askAgainIfMoneyChanged(err);
       throw err;
     }
   }
@@ -355,6 +436,8 @@ export function HostForm() {
   }
 
   const category = d.category ? categoryOf(d.category) : null;
+  // The country is named only where the server has said which one this pin is in.
+  const pinCountry = asksForMoney && pinMoney?.country ? countryName(pinMoney.country, 'en') : null;
   const ages = AGE_PRESETS.filter((age) => age >= config.minAccountAge);
   const durations = DURATIONS.includes(d.durationMin) ? DURATIONS : [...DURATIONS, d.durationMin].sort((a, b) => a - b);
 
@@ -601,28 +684,60 @@ export function HostForm() {
                   Price per person <small>leave empty for free</small>
                 </span>
                 <div className="moneyinput">
-                  <span aria-hidden>{config.currency}</span>
-                  <input className="input" inputMode="decimal" value={d.price} onChange={(e) => set({ price: e.target.value })} placeholder="0" disabled={locked} />
+                  <span aria-hidden>{currency}</span>
+                  <input
+                    className="input"
+                    inputMode={currencyDecimals(currency) === 0 ? 'numeric' : 'decimal'}
+                    value={d.price}
+                    onChange={(e) => {
+                      set({ price: e.target.value });
+                      // Whoever types the price again has seen which money it is in.
+                      setCurrencyWas(null);
+                    }}
+                    placeholder="0"
+                    disabled={locked}
+                    aria-describedby="price-money"
+                  />
                 </div>
               </label>
             </div>
+            {currencyWas !== null && currencyWas !== currency ? (
+              <p id="price-money" className="moneynote moneynote--changed" role="status">
+                <Banknote size={16} aria-hidden />
+                <span>
+                  <strong>The price is now in {currencyName(currency, 'en')}</strong>, not {currencyName(currencyWas, 'en')}
+                  {pinCountry ? `: your pin is in ${pinCountry}` : ''}. Check the amount.
+                </span>
+              </p>
+            ) : (
+              <p id="price-money" className="moneynote">
+                <Banknote size={16} aria-hidden />
+                <span>
+                  {d.pos === null
+                    ? `Prices are in the money of the place. Drop the pin and this follows it; until then it is ${currencyName(currency, 'en')}.`
+                    : pinCountry
+                      ? `Your pin is in ${pinCountry}, so guests pay in ${currencyName(currency, 'en')}.`
+                      : `Guests pay in ${currencyName(currency, 'en')}.`}
+                </span>
+              </p>
+            )}
             {priceCents !== null && priceCents > 0 && (
               <ul className="breakdown" aria-label="What you earn">
                 <li>
                   <span>Each guest pays</span>
-                  <span>{money(priceCents)}</span>
+                  <span>{money(priceCents, currency)}</span>
                 </li>
                 <li>
                   <span>OTS keeps {config.commissionBps / 100}%</span>
-                  <span>− {money(fee)}</span>
+                  <span>− {money(fee, currency)}</span>
                 </li>
                 <li className="breakdown__total">
                   <span>You get per guest</span>
-                  <span>{money(priceCents - fee)}</span>
+                  <span>{money(priceCents - fee, currency)}</span>
                 </li>
                 <li className="muted">
                   <span>If all {plural(d.capacity, 'spot')} fill</span>
-                  <span>{money((priceCents - fee) * d.capacity)}</span>
+                  <span>{money((priceCents - fee) * d.capacity, currency)}</span>
                 </li>
               </ul>
             )}
@@ -690,7 +805,7 @@ export function HostForm() {
                 <span className="muted">{startValid ? `${dayLabel(start.toISOString())} ${formatTime(start.toISOString())} · ${durationLabel(d.durationMin)}` : 'Pick a time'}</span>
                 <div className="tags">
                   {d.vibe && <VibeChip vibe={d.vibe} />}
-                  <span className="tag">{priceCents ? money(priceCents) : 'Free'}</span>
+                  <span className="tag">{priceCents ? money(priceCents, currency) : 'Free'}</span>
                   <span className="tag">{plural(d.capacity, 'spot')}</span>
                   {d.minAge !== null && <span className="tag tag--age">{d.minAge}+</span>}
                 </div>
@@ -702,12 +817,12 @@ export function HostForm() {
                 <span id="tier-label">Put it on the map</span>
                 <div className="choices choices--stack" role="radiogroup" aria-labelledby="tier-label">
                   <button type="button" role="radio" aria-checked={!d.featured} className={cx('choice choice--row', !d.featured && 'is-on')} onClick={() => set({ featured: false })}>
-                    <strong>Standard · {money(config.listingFeeCents.standard)}</strong>
+                    <strong>Standard · {money(listingFees.standard, currency)}</strong>
                     <span>A pin on the map until your activity ends.</span>
                   </button>
                   <button type="button" role="radio" aria-checked={d.featured} className={cx('choice choice--row', d.featured && 'is-on')} onClick={() => set({ featured: true })}>
                     <strong>
-                      <Star size={14} fill="currentColor" aria-hidden /> Featured · {money(config.listingFeeCents.featured)}
+                      <Star size={14} fill="currentColor" aria-hidden /> Featured · {money(listingFees.featured, currency)}
                     </strong>
                     <span>A highlighted pin, and first in the list.</span>
                   </button>
@@ -722,7 +837,7 @@ export function HostForm() {
             )}
             <button className="btn btn--primary btn--block btn--lg" disabled={saving}>
               {saving && <Spinner />}
-              {editId === null ? `Continue · ${money(listingFee)}` : 'Save changes'}
+              {editId === null ? `Continue · ${money(listingFee, currency)}` : 'Save changes'}
             </button>
             {editId === null && <p className="fineprint">You pay the listing fee once. Guests pay you the price you set, minus OTS's {config.commissionBps / 100}%.</p>}
           </div>
@@ -733,7 +848,8 @@ export function HostForm() {
         <PaymentSheet
           title="Put it on the map"
           lines={[{ label: `${d.featured ? 'Featured' : 'Standard'} listing · ${d.title.trim()}`, cents: listingFee }]}
-          confirmLabel={`Pay ${money(listingFee)} & publish`}
+          currency={currency}
+          confirmLabel={`Pay ${money(listingFee, currency)} & publish`}
           onPay={publish}
           onClose={() => setPaying(false)}
         />

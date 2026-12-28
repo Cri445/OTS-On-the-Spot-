@@ -15,7 +15,7 @@ import type { PaymentProvider } from '../payments';
 import { stepAt, totpAt } from '../totp';
 import { finishSetup } from '../twofactor';
 import { HttpError, type Ctx } from '../util';
-import { HOUR, startTestApp, type Client, type TestApp } from './helpers';
+import { HOUR, revenueIn, startTestApp, type Client, type TestApp } from './helpers';
 
 /** A browser that has stepped into one of the demo personas. */
 async function as(t: TestApp, persona: string): Promise<Client> {
@@ -604,7 +604,7 @@ test('demo mode off: listing the Demo login as an admin is ignored, with a warni
 scenario('revenue page: ticket sales and tickets sold follow the same rule as the commission next to them', async (t) => {
   await ensureDemoData(t.ctx);
   const me = await as(t, 'you');
-  const stats = async () => (await me.get('/admin/stats')).body.stats;
+  const stats = async () => revenueIn((await me.get('/admin/stats')).body.stats);
   const agrees = (s: any) => assert.equal(s.commissionCents, s.ticketVolumeCents * 0.05, `commission ${s.commissionCents} on sales of ${s.ticketVolumeCents}`);
   const start = await stats();
   agrees(start);

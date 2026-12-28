@@ -7,6 +7,8 @@ import { DemoNote, Modal, Spinner, cx } from './ui';
 interface Props {
   title: string;
   lines: { label: string; cents: number }[];
+  /** The currency every line is in: that of the activity being paid for. One sheet, one currency. */
+  currency: string;
   /** Extra information shown above the button, e.g. what the host will see. */
   note?: ReactNode;
   confirmLabel?: string;
@@ -16,7 +18,7 @@ interface Props {
 }
 
 /** The checkout: an order summary, a payment method and one button. Also used for free "purchases". */
-export function PaymentSheet({ title, lines, note, confirmLabel, onPay, onClose }: Props) {
+export function PaymentSheet({ title, lines, currency, note, confirmLabel, onPay, onClose }: Props) {
   const { config, money } = useApp();
   const total = lines.reduce((sum, l) => sum + l.cents, 0);
   const [method, setMethod] = useState(config.paymentMethods[0]?.id ?? '');
@@ -40,12 +42,12 @@ export function PaymentSheet({ title, lines, note, confirmLabel, onPay, onClose 
         {lines.map((l, i) => (
           <li key={i}>
             <span>{l.label}</span>
-            <span>{l.cents === 0 ? 'Free' : money(l.cents)}</span>
+            <span>{l.cents === 0 ? 'Free' : money(l.cents, currency)}</span>
           </li>
         ))}
         <li className="order__total">
           <span>Total</span>
-          <span>{total === 0 ? 'Free' : money(total)}</span>
+          <span>{total === 0 ? 'Free' : money(total, currency)}</span>
         </li>
       </ul>
 
@@ -75,7 +77,7 @@ export function PaymentSheet({ title, lines, note, confirmLabel, onPay, onClose 
 
       <button className="btn btn--primary btn--block btn--lg" onClick={submit} disabled={busy}>
         {busy ? <Spinner label="Processing" /> : total > 0 ? <Lock size={16} aria-hidden /> : null}
-        {confirmLabel ?? (total > 0 ? `Pay ${money(total)}` : 'Confirm')}
+        {confirmLabel ?? (total > 0 ? `Pay ${money(total, currency)}` : 'Confirm')}
       </button>
     </Modal>
   );

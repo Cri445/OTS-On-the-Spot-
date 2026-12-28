@@ -1102,6 +1102,18 @@ async function offlineMapVisit(browser) {
       const fetched = asked.filter((url) => url !== singleFileUrl && !/^(data|blob|about):/.test(url) && !OUTSIDE_WORLD.test(new URL(url).hostname));
       check(fetched.length === 0, `the one-file demo should need nothing but itself, it asked for ${fetched.join(', ')}`);
     });
+
+    await step('the one-file demo knows which country a pin is in: Zürich is priced in francs, with nothing to ask', page, async () => {
+      // The outlines of the countries travel inside the file. In the frame of the step above nothing else can be reached.
+      const app = page.frameLocator('iframe');
+      await app.locator('.citypick select').selectOption('zurich');
+      const inFrancs = (prices) => prices.length >= 5 && prices.every((price) => /^CHF\s\d+(\.\d\d)?$/.test(price));
+      let prices = [];
+      for (const until = Date.now() + 20_000; Date.now() < until && !inFrancs(prices); await sleep(200)) {
+        prices = (await app.locator('.explore__map .pin__price').allTextContents()).map((price) => price.trim()).filter((price) => price !== 'Free');
+      }
+      check(inFrancs(prices), `the pins of Zürich should be priced in francs, the map has ${prices.join(', ') || 'none'}`);
+    });
   }
 
   await context.close();

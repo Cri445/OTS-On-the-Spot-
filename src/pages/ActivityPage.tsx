@@ -221,7 +221,7 @@ function JoinPanel({ a, now, onChange, reload }: { a: ActivityDetail; now: numbe
   const [sheet, setSheet] = useState<'pay' | 'verify' | 'cancel' | null>(null);
   const [busy, setBusy] = useState(false);
   const phase = phaseOf(a, now);
-  const price = a.priceCents === 0 ? 'Free' : money(a.priceCents);
+  const price = a.priceCents === 0 ? 'Free' : money(a.priceCents, a.currency);
   const loginUrl = `/login?next=${encodeURIComponent(`/a/${a.id}`)}`;
 
   const header = (
@@ -344,7 +344,7 @@ function JoinPanel({ a, now, onChange, reload }: { a: ActivityDetail; now: numbe
   async function pay(paymentMethod: string) {
     // Paying is agreeing to a price and to guest rules. The server is told which ones this page showed, and
     // refuses if the host has changed them since.
-    const expected = { priceCents: a.priceCents, security: a.security, minAge: a.minAge };
+    const expected = { priceCents: a.priceCents, currency: a.currency, security: a.security, minAge: a.minAge };
     try {
       const res = await post<{ activity: ActivityDetail }>(`/activities/${a.id}/join`, { paymentMethod, expected });
       onChange(res.activity);
@@ -419,6 +419,7 @@ function JoinPanel({ a, now, onChange, reload }: { a: ActivityDetail; now: numbe
         <PaymentSheet
           title={a.priceCents === 0 ? 'Join for free' : 'Get your spot'}
           lines={[{ label: `1 spot · ${a.title}`, cents: a.priceCents }]}
+          currency={a.currency}
           confirmLabel={a.priceCents === 0 ? 'Confirm my spot' : undefined}
           note={a.security === 'verified' ? <p>The host will see your legal name ({user?.legalName}) on the door list.</p> : undefined}
           onPay={pay}

@@ -74,8 +74,13 @@ export interface AppConfig {
   demoMode: boolean;
   /** Which parts only pretend: no money moves, no document is checked. True for the built-in stand-ins, with or without demo mode. */
   simulated: { payments: boolean; identity: boolean };
+  /**
+   * The currency the amounts in this answer are in: the listing fees and the price limits. Every activity
+   * is priced in the currency of the country its pin is in; this one is used where no country is found.
+   */
   currency: string;
   commissionBps: number;
+  /** In `currency`. What a listing costs in another currency goes by the table in shared/money.ts. */
   listingFeeCents: { standard: number; featured: number };
   refundCutoffMinutes: number;
   groupHoldMinutes: number;
@@ -109,7 +114,10 @@ export interface ActivitySummary {
   endsAt: string;
   capacity: number;
   spotsLeft: number;
+  /** In the smallest unit of `currency`. */
   priceCents: number;
+  /** ISO 4217 code of the money this activity is priced, paid and paid out in: that of the country its pin is in. */
+  currency: string;
   security: Security;
   /** Guests must be at least this old on the day, checked against their verified ID. */
   minAge: number | null;
@@ -125,6 +133,8 @@ export interface TicketDTO {
   code: string;
   status: 'active' | 'cancelled';
   priceCents: number;
+  /** The currency the ticket was paid in. */
+  currency: string;
   checkedInAt: string | null;
   createdAt: string;
   groupCode: string | null;
@@ -167,6 +177,8 @@ export interface GroupDTO {
   blockers: string[];
   shareCents: number;
   totalCents: number;
+  /** The currency of the share and the total: the activity's. */
+  currency: string;
   viewer: { isMember: boolean; isLeader: boolean; paid: boolean };
 }
 
@@ -189,6 +201,7 @@ export interface Attendee {
   legalName: string | null;
   groupCode: string | null;
   priceCents: number;
+  currency: string;
   checkedInAt: string | null;
   joinedAt: string;
 }
@@ -196,6 +209,7 @@ export interface Attendee {
 export interface HostingItem extends ActivitySummary {
   sold: number;
   checkedIn: number;
+  /** Both in the activity's currency. */
   grossCents: number;
   netCents: number;
 }
@@ -204,25 +218,43 @@ export interface LedgerEntry {
   id: number;
   kind: string;
   amountCents: number;
+  currency: string;
   affectsBalance: boolean;
   memo: string;
   activityId: number | null;
   createdAt: string;
 }
 
-export interface WalletDTO {
+/** A host's money in one currency. Amounts of different currencies are never added up. */
+export interface WalletBalance {
+  currency: string;
   availableCents: number;
   pendingCents: number;
   paidOutCents: number;
   earnedCents: number;
+}
+
+export interface WalletDTO {
+  /**
+   * One set of figures for every currency the person has earned in, the one with the latest earning first.
+   * Never empty: somebody who has earned nothing yet gets one set of zeros in the app's own currency.
+   */
+  balances: WalletBalance[];
   entries: LedgerEntry[];
 }
 
-export interface AdminStats {
+/** What the platform has made in one currency. */
+export interface AdminMoney {
+  currency: string;
   listingFeesCents: number;
   commissionCents: number;
   ticketVolumeCents: number;
   payoutsCents: number;
+}
+
+export interface AdminStats {
+  /** One set of figures for every currency with revenue, sales or payouts, the one with the latest entry first. Never empty. */
+  money: AdminMoney[];
   users: number;
   verifiedUsers: number;
   activities: number;
@@ -244,11 +276,36 @@ export interface ActivityInput {
   startsAt: string;
   endsAt: string;
   capacity: number;
+  /** In the smallest unit of the currency of the country the pin is in. */
   priceCents: number;
   security: Security;
   minAge: number | null;
+  /**
+   * The country the address search named for the pin, as its two-letter code. A hint only: the server
+   * believes it where its own outlines put the pin in or near that country, and works the currency out itself.
+   */
+  country?: string;
+  /**
+   * The currency the host's screen showed for the pin. The server never takes a currency from a request;
+   * it compares this one with its own and refuses with "currency_changed" when they differ, so that nobody
+   * pays a fee or sets a price in other money than they were shown.
+   */
+  expectedCurrency?: string;
   /** Minutes east of UTC at the place and start time, so ages are counted on the local day. */
   utcOffsetMinutes?: number;
   /** Ids of venue photos; the first is the cover. */
   photos: string[];
+}
+
+/** What GET /place answers for a point on the map: the country it lies in and what is charged there. */
+export interface PlaceDTO {
+  /** ISO 3166 two-letter code. Null on the open sea. */
+  country: string | null;
+  /** ISO 4217 code of the currency an activity at this point is priced in. */
+  currency: string;
+  /** What it costs to list an activity here, in that currency. */
+  listingFeeCents: { standard: number; featured: number };
+  /** The lowest and the highest price a paid activity here can have, in that currency. */
+  minPriceCents: number;
+  maxPriceCents: number;
 }

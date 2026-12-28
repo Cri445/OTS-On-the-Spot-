@@ -4,6 +4,7 @@ import { Link } from 'react-router';
 import type { LedgerEntry, WalletDTO } from '../../shared/types';
 import { api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
+import { PerCurrency } from '../components/money';
 import { DemoNote, Empty, LoadState, Spinner, Stat, cx } from '../components/ui';
 import { formatDateTime } from '../lib/format';
 import { getDemoRuntime } from '../lib/demo-runtime';
@@ -37,7 +38,7 @@ export function EntryList({ entries }: { entries: LedgerEntry[] }) {
           </div>
           <span className={cx('entries__amount', e.amountCents >= 0 && 'is-in')}>
             {e.amountCents >= 0 ? '+' : '−'}
-            {money(Math.abs(e.amountCents))}
+            {money(Math.abs(e.amountCents), e.currency)}
           </span>
         </li>
       ))}
@@ -49,7 +50,8 @@ export function EntryList({ entries }: { entries: LedgerEntry[] }) {
 export function Wallet() {
   const { money, config, toast, refreshAll } = useApp();
   const runtime = getDemoRuntime();
-  const [busy, setBusy] = useState(false);
+  // The currency that is being paid out, while it is.
+  const [busy, setBusy] = useState<string | null>(null);
   const { data: wallet, error, loading, reload, setData } = useLoad(() => api<{ wallet: WalletDTO }>('/wallet').then((r) => r.wallet), []);
 
   if (!wallet) {
@@ -60,44 +62,57 @@ export function Wallet() {
     );
   }
 
-  async function payout() {
-    setBusy(true);
+  /** A payout is one amount of one currency: francs earned in Zürich and dollars earned in New York go out one by one. */
+  async function payout(currency: string) {
+    setBusy(currency);
     try {
-      const res = await post<{ amountCents: number; wallet: WalletDTO }>('/wallet/payout');
+      const res = await post<{ amountCents: number; currency: string; wallet: WalletDTO }>('/wallet/payout', { currency });
       setData(res.wallet);
-      toast(`${money(res.amountCents)} is on its way to your bank.`);
+      toast(`${money(res.amountCents, res.currency)} is on its way to your bank.`);
     } catch (err) {
       toast(errorMessage(err), 'error');
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
+
+  // One button for every currency with money waiting. With none, the one button there always was, switched off.
+  const ready = wallet.balances.filter((b) => b.availableCents > 0);
+  const payable = ready.length > 0 ? ready : wallet.balances.slice(0, 1);
+  const payoutButtons = payable.map((b) => (
+    <button key={b.currency} className="btn btn--primary" onClick={() => payout(b.currency)} disabled={busy !== null || b.availableCents <= 0}>
+      {busy === b.currency ? <Spinner /> : <Banknote size={18} aria-hidden />} Pay out {b.availableCents > 0 ? money(b.availableCents, b.currency) : ''}
+    </button>
+  ));
 
   return (
     <div className="page">
       <h1 className="pagetitle">Wallet</h1>
 
-      <div className="stats">
-        <Stat label="Ready to pay out" value={money(wallet.availableCents)} hint="From activities that have ended" tone="spot" />
-        <Stat label="Pending" value={money(wallet.pendingCents)} hint="Released when the activity ends" />
-        <Stat label="Paid out" value={money(wallet.paidOutCents)} hint={`${money(wallet.earnedCents)} earned in total`} />
-      </div>
+      <PerCurrency sets={wallet.balances}>
+        {(b) => (
+          <div className="stats">
+            <Stat label="Ready to pay out" value={money(b.availableCents, b.currency)} hint="From activities that have ended" tone="spot" />
+            <Stat label="Pending" value={money(b.pendingCents, b.currency)} hint="Released when the activity ends" />
+            <Stat label="Paid out" value={money(b.paidOutCents, b.currency)} hint={`${money(b.earnedCents, b.currency)} earned in total`} />
+          </div>
+        )}
+      </PerCurrency>
 
       <div className="payout">
         <div>
           <strong>Pay out to your bank</strong>
           <p className="muted">
             You keep {100 - config.commissionBps / 100}% of every ticket. Earnings are held until the activity is over, so guests can be refunded if plans change.
+            {wallet.balances.length > 1 && ' Each currency is paid out by itself, in the money it was earned in.'}
           </p>
         </div>
-        <button className="btn btn--primary" onClick={payout} disabled={busy || wallet.availableCents <= 0}>
-          {busy ? <Spinner /> : <Banknote size={18} aria-hidden />} Pay out {wallet.availableCents > 0 ? money(wallet.availableCents) : ''}
-        </button>
+        {payoutButtons.length > 1 ? <div className="payout__buttons">{payoutButtons}</div> : payoutButtons}
       </div>
       {config.simulated.payments && (
         <DemoNote label={config.demoMode ? undefined : 'Simulated payouts.'}>
           Payouts are recorded but no money is transferred. A live version would send them through a payment processor.
-          {runtime && wallet.pendingCents > 0 && (
+          {runtime && wallet.balances.some((b) => b.pendingCents > 0) && (
             <>
               {' '}
               Don't want to wait for the activity to end?{' '}
