@@ -1998,7 +1998,11 @@ const CONTINENTS = { AF: 'Africa', AS: 'Asia', EU: 'Europe', NA: 'North America'
  */
 function worldCities() {
   const source = fs.readFileSync(path.join(__dirname, '..', 'server', 'demo-world-cities.ts'), 'utf8');
-  const rows = [...source.matchAll(/\{ name: '((?:[^'\\]|\\.)+)', country: '([A-Z]{2})', continent: '([A-Z]{2})', lat: -?[\d.]+, lng: -?[\d.]+ \}/g)];
+  // A row ends with the time zone of the city since the samples keep the clock of their place.
+  const rows = [...source.matchAll(/\{ name: '((?:[^'\\]|\\.)+)', country: '([A-Z]{2})', continent: '([A-Z]{2})', lat: -?[\d.]+, lng: -?[\d.]+, zone: '[A-Za-z_+\-/]+' \}/g)];
+  // Every city of the table, or none: a row this cannot read would quietly be a city nobody looks for.
+  const told = Number(/^ \* (\d+) cities:/m.exec(source)?.[1]);
+  check(rows.length === told && told > 0, `the table of the world's cities says it has ${told} cities, ${rows.length} of its rows can be read`);
   return rows.map(([, name, country, continent]) => ({ name: name.replace(/\\(.)/g, '$1'), country, continent })).sort((a, b) => b.name.length - a.name.length);
 }
 
