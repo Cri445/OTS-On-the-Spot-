@@ -3076,8 +3076,17 @@ textarea.input {
   background: var(--card);
 }
 
+/* What is over steps back: its picture fades, its words stay readable. */
 .hostrow.is-past {
-  opacity: 0.7;
+  background: #f6f8fc;
+}
+
+.hostrow.is-past > :not(.hostrow__body) {
+  opacity: 0.6;
+}
+
+.hostrow.is-past .hostrow__title {
+  color: var(--text-soft);
 }
 
 .hostrow__body {
