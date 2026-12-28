@@ -4132,6 +4132,12 @@ a.hostline:hover strong {
     padding-bottom: env(safe-area-inset-bottom);
     border-radius: 26px 26px 0 0;
     background: var(--tri-page), var(--grad-deep);
+    /* The triangles are counted from the top of the screen, not from the top of the bar: so they stand exactly where
+       the page's own stand behind it, and the field runs on unbroken from the page into the bar. This is a line of
+       its own so that a browser that cannot work it out starts them at the top of the bar and still has a bar. */
+    background-position:
+      0 calc(var(--tab-h) - 100dvh),
+      0 0;
     box-shadow:
       inset 0 1px 0 rgba(184, 227, 255, 0.34),
       0 -10px 30px -12px rgba(63, 139, 245, 0.5);
@@ -4190,8 +4196,12 @@ a.hostline:hover strong {
     padding: 10px 12px;
     border-bottom: 0;
     border-radius: 0 0 22px 22px;
-    /* Floating over the map: the same dark glass as the bar above it. */
+    /* Floating over the map: the same dark glass as the bar above it. Its triangles are counted from the top of the
+       screen like that bar's, so the field runs on from the one into the other. */
     background: var(--tri-page), linear-gradient(100deg, #153591 0%, #0a1650 44%, #070c2e 100%);
+    background-position:
+      0 calc(-1 * var(--top-h)),
+      0 0;
     box-shadow: var(--shadow-lg);
     pointer-events: auto;
   }
@@ -4218,13 +4228,20 @@ a.hostline:hover strong {
   .explore__list {
     display: none;
     padding: 14px 12px 96px;
-    /* The list lies over the map here, so it brings its own piece of the galaxy. */
-    background: var(--tri-page), var(--grad-galaxy);
     pointer-events: auto;
   }
 
   .explore[data-view='list'] .explore__list {
     display: block;
+  }
+
+  /* The list lies over the map here, so it brings its own piece of the galaxy. The panel around it carries that
+     piece, from right under the top bar, so that the triangles of the filters above run on into the list. */
+  .explore[data-view='list'] .explore__panel {
+    background: var(--tri-page), var(--grad-galaxy);
+    background-position:
+      0 calc(-1 * var(--top-h)),
+      0 0;
   }
 
   .leaflet-control-zoom {
