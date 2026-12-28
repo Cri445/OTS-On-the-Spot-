@@ -2054,6 +2054,31 @@ async function serverVisit(browser) {
     await page.getByRole('button', { name: 'Start over' }).click();
   });
 
+  await step('server: the host form asks which money its pin is in, and sends the country along but no currency to be believed', page, async () => {
+    const asked = watch((url) => url.pathname === '/api/place');
+    const listed = watch((url) => url.pathname === '/api/activities');
+    const title = `Sent from Tokyo ${stamp}`;
+    await v.go('/host');
+    await page.getByLabel('Title', { exact: true }).fill(title);
+    await page.getByRole('radio', { name: 'Party', exact: true }).click();
+    await page.getByRole('radio', { name: /Lively/ }).click();
+    await v.pinAt('check tokyo');
+    await page.waitForFunction(() => document.querySelector('.moneyinput span')?.textContent === 'JPY');
+    // The question names the pin and the country the address search put it in. The answer is the server's own.
+    const question = asked[asked.length - 1]?.url.searchParams;
+    check(question && question.get('country') === 'JP' && Math.abs(Number(question.get('lat')) - 35.6812) < 1e-6 && Math.abs(Number(question.get('lng')) - 139.7671) < 1e-6, `the form should ask about the pin in Tokyo, it asked "${question}"`);
+    await page.locator('.moneyinput input').fill('1800');
+    await page.getByRole('button', { name: /^Continue/ }).click();
+    await page.getByRole('dialog', { name: 'Put it on the map' }).getByRole('button', { name: 'Pay ¥150 & publish' }).click();
+    await page.getByRole('heading', { level: 1, name: title }).waitFor();
+    const sent = listed.find((r) => r.method === 'POST' && r.body?.title === title)?.body;
+    check(sent, 'the form did not send the activity');
+    // What was on screen goes along to be compared, as the price does. A currency to be taken over does not exist.
+    check(sent.country === 'JP' && sent.expectedCurrency === 'JPY' && sent.priceCents === 1800 && !('currency' in sent), `the form sent country ${sent.country}, expectedCurrency ${sent.expectedCurrency}, priceCents ${sent.priceCents}${'currency' in sent ? ` and a currency (${sent.currency})` : ''}`);
+    const stored = (await (await context.request.get(new URL(`api/activities/${/\/a\/(\d+)/.exec(v.here())[1]}`, serverUrl).href)).json()).activity;
+    check(stored.currency === 'JPY' && stored.priceCents === 1800, `the server should keep 1800 JPY, it keeps ${stored.priceCents} ${stored.currency}`);
+  });
+
   await step('server: a login in another tab is noticed when this tab is looked at again', page, async () => {
     // Another tab of the same browser becomes Maya; this tab still believes it is Demo.
     const other = await context.newPage();

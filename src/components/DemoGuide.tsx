@@ -287,7 +287,7 @@ export function DemoGuide({ onClose }: { onClose: () => void }) {
             id: 'new',
             icon: MapPin,
             title: 'Put your own plans on the map',
-            children: `Title, photos, price, who can join. A pin costs ${money(config.listingFeeCents.standard, config.currency)}, or about as much in the money of the place — of demo money.`,
+            children: `Title, photos, price, who can join. A pin costs ${money(config.listingFeeCents.standard, config.currency)} of demo money, or about as much in local money elsewhere.`,
             // Whoever is logged in hosts as themselves, with or without a persona's name. Only a visitor who is nobody yet becomes one.
             actions: go('new', 'Host an activity', user ? null : 'you', () => '/host'),
           })}
