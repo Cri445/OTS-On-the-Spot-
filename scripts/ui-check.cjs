@@ -2762,7 +2762,10 @@ async function demoVisit(browser, size) {
 
   // The buttons that zoom are on the laptop's map; on a phone two fingers zoom, and the map is taken down the same way.
   if (!v.phone) await step('map: leaving the page in the middle of a zoom leaves no error behind', page, async () => {
+    // Loaded anew, the map is the flat one with its buttons, whatever the checks before this one left up.
     await v.go('/');
+    await page.reload();
+    await page.locator('.topbar__me').waitFor();
     await page.locator('.explore__map .leaflet-marker-icon').first().waitFor({ state: 'attached' });
     const before = problems.length;
     // The map animates a zoom for a quarter of a second. The visitor is gone before it is over.
