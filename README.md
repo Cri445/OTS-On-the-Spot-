@@ -40,17 +40,20 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
 | ![A group of three with their spots held while everyone pays](docs/screenshots/group.png) **Party up** — the whole group gets in, or nobody is charged. | ![A 16-year-old turned away from an 18+ activity](docs/screenshots/age-limit.png) **Age limits** — checked against the guest's scanned ID. |
 | ![A host's door list with guests checked in](docs/screenshots/door-list.png) **Door list** — check guests in by name, code or QR. | ![A ticket with its QR code](docs/screenshots/ticket.png) **Ticket** — a QR code and a door code. |
 | ![The host form](docs/screenshots/host.png) **Hosting** — title, photos, price, who can join. | ![The platform's revenue page](docs/screenshots/admin.png) **Revenue** — listing fees plus 5% of every ticket. |
+| ![The Earth as a globe among the stars, with a mark on every place that has something on](docs/screenshots/globe.png) **The whole Earth** — zoom out and the map rounds into a globe; every new demo has another world of activities on it. | ![An activity far away, priced in the money of its country, with its hours on the clock of the place](docs/screenshots/far-away.png) **Local money, local time** — yen in Tokyo, francs in Zürich, and the hour on the wall where it happens. |
 | ![Zürich on the real map, every sample activity at a real place](docs/screenshots/city.png) **Four cities** — New York, Zürich, Berlin and London, each activity at a real place that fits it. | ![Berlin on the map the app carries with it](docs/screenshots/offline-map.png) **No connection, still a real map** — real streets for the four cities travel inside the app. |
 
 <p align="center">
-  <img src="docs/screenshots/phone-map.png" alt="The map on a phone" width="260">
+  <img src="docs/screenshots/phone-map.png" alt="The map on a phone" width="200">
   &nbsp;
-  <img src="docs/screenshots/phone-activity.png" alt="An activity on a phone" width="260">
+  <img src="docs/screenshots/phone-globe.png" alt="The globe on a phone" width="200">
   &nbsp;
-  <img src="docs/screenshots/phone-guide.png" alt="The demo guide on a phone" width="260">
+  <img src="docs/screenshots/phone-activity.png" alt="An activity on a phone" width="200">
+  &nbsp;
+  <img src="docs/screenshots/phone-guide.png" alt="The demo guide on a phone" width="200">
 </p>
 
-<sub>The venue photographs are sample content from [Unsplash](https://unsplash.com) (sources in [`server/art/photos`](server/art/photos/README.md)); the profile pictures are drawn by the app itself. The maps in these pictures are [OpenStreetMap](https://www.openstreetmap.org/copyright)'s (© OpenStreetMap contributors); the last one is the app's own offline map, drawn from the same data, which takes over whenever map tiles cannot be loaded.</sub>
+<sub>The venue photographs are sample content from [Unsplash](https://unsplash.com) (sources in [`server/art/photos`](server/art/photos/README.md)); the profile pictures are drawn by the app itself. The maps in these pictures are [OpenStreetMap](https://www.openstreetmap.org/copyright)'s (© OpenStreetMap contributors); the globe is drawn from [Natural Earth](https://www.naturalearthdata.com), which is in the public domain; the last one is the app's own offline map, drawn from the same data, which takes over whenever map tiles cannot be loaded.</sub>
 
 ## What's in it
 
@@ -58,6 +61,7 @@ A host who is short on people — a party, a tennis court with a free slot, a ta
 
 - A map of activities with price pins coloured by vibe — **calm** (bowling, board games), **lively** (parties, karaoke), **active** (tennis, football).
 - **The real world map**, always: OpenStreetMap while there is a connection, and a real map the app carries with it when there is none — every street of New York, Zürich, Berlin and London, and the true outline of the world everywhere else. Nothing on it is made up.
+- **The whole Earth as a globe**: zoom out past a continent and the map rounds into a globe among the stars. Turn it with a finger, the mouse or the arrow keys, and every place with something on carries a mark with the number of activities there. Press a mark and the globe comes closer until it is the street map again, at that place. "The whole world" under *Jump to a city* goes there in one step, and a search turns the globe to face what it found.
 - Filters that combine: vibe, category, tags, when, price, ID-verified only, and "room for my group of N".
 - **Prices in local money**: an activity is priced, paid for and refunded in the currency of the country its pin is in. Dollars in New York, francs in Zürich, euros in Berlin, pounds in London, yen in Tokyo, written the way each is written (no cents on a yen, three decimals on a Kuwaiti dinar). The price filter of the map is in the money of the place it is looking at, and on the globe, which looks at no one place, in the app's own (`CURRENCY`); the filter sheet says which. The two CFA francs, which nearly every language writes alike, go by their codes (XOF, XAF).
 - **Times on the clock of the place**: the day and the hour of an activity are the ones on the wall where it happens. Read from somewhere that keeps another clock they are marked, "Tomorrow 7:00 PM local time", on the cards, the activity page, the ticket, the door list and once more on the sheet you pay on; "Today" and "Tomorrow" go by the calendar there. Where your clock and the place's agree, a time reads as it always did. A host types times on their own clock, and the form says what hour that is at the pin when the pin keeps another one. A clock is only claimed where it is known: an activity posted from far away, on a clock its pin's country does not keep, is shown on your own clock and not marked.
