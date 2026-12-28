@@ -10,6 +10,8 @@ interface Props {
   a: ActivitySummary;
   now: number;
   distanceKm?: number;
+  /** Where in the world it is, for a list that is not about one place. Said in place of the distance. */
+  place?: string | null;
   active?: boolean;
   onHover?: (id: number | null) => void;
 }
@@ -25,7 +27,7 @@ export function whenLine(a: ActivitySummary, now: number): { live: boolean; text
   return { live: false, text: `${dayLabel(a.startsAt, new Date(now))} ${formatTime(a.startsAt)}${soon}` };
 }
 
-export function ActivityCard({ a, now, distanceKm, active, onHover }: Props) {
+export function ActivityCard({ a, now, distanceKm, place, active, onHover }: Props) {
   const { money } = useApp();
   const when = whenLine(a, now);
   return (
@@ -55,7 +57,7 @@ export function ActivityCard({ a, now, distanceKm, active, onHover }: Props) {
         <div className="acard__when">
           {when.live && <span className="live-dot" aria-hidden />}
           <span className={cx(when.live && 'is-live')}>{when.text}</span>
-          {distanceKm !== undefined && <span className="acard__dist">· {formatDistance(distanceKm)} away</span>}
+          {place ? <span className="acard__dist acard__place">· {place}</span> : distanceKm !== undefined && <span className="acard__dist">· {formatDistance(distanceKm)} away</span>}
         </div>
         <ActivityTags a={a} max={2} />
         <SpotsBar a={a} />

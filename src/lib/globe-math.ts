@@ -1,0 +1,232 @@
+import type { LatLng } from './format';
+
+/*
+ * The arithmetic of the globe the map turns into when it is zoomed far out
+ * (src/components/Globe.tsx draws it). Kept apart from the drawing so that the
+ * tests can try it without a browser:
+ *
+ *   - which size of globe shows a place at the same scale as the flat map
+ *     does, so the two can hand over to each other without a jump,
+ *   - where a place on Earth is on the globe as it is seen, and back,
+ *   - how the globe has to be turned so that the place a finger took hold of
+ *     stays under that finger,
+ *   - which activities lie so close together that they share one mark.
+ *
+ * The globe is always seen with north up: it turns about its axis and tips
+ * towards the viewer, and never rolls.
+ */
+
+/** How the globe is seen: the place in the middle of the disc, and its size as a zoom (see `radiusAt`). */
+export interface GlobeView {
+  lat: number;
+  lng: number;
+  zoom: number;
+}
+
+/** A view of the flat map: the place in its middle and Leaflet's zoom. */
+export interface FlatView {
+  lat: number;
+  lng: number;
+  zoom: number;
+}
+
+const RAD = Math.PI / 180;
+/** The side of one map tile in pixels: at zoom 0 the flat map of the whole world is one of them. */
+const TILE = 256;
+/** The flat map stretches without end towards the poles. Beyond this latitude the globe stops following it. */
+const STEEPEST = 80;
+/** A whole Earth takes up this share of the shorter side of the map. */
+const WHOLE_EARTH_SHARE = 0.84;
+/** A mark this close to the edge of the disc, as a share of its radius towards the viewer, is on the far side for all that can be seen of it. */
+export const BEHIND = 0.06;
+
+const clamp = (n: number, low: number, high: number) => Math.min(high, Math.max(low, n));
+
+/** A longitude brought back between -180 and 180. */
+export const wrapLng = (lng: number): number => ((((lng + 180) % 360) + 360) % 360) - 180;
+
+/** The radius of the globe in pixels at a zoom: the size at which its equator runs at the scale the flat map has there at the same zoom. */
+export const radiusAt = (zoom: number): number => (TILE * 2 ** zoom) / (2 * Math.PI);
+
+export const zoomOfRadius = (radius: number): number => Math.log2((2 * Math.PI * radius) / TILE);
+
+/** How many zoom steps larger than at the equator the flat map draws things at a latitude. */
+const stretchAt = (lat: number): number => -Math.log2(Math.cos(clamp(Math.abs(lat), 0, STEEPEST) * RAD));
+
+/** The globe that shows the middle of a view of the flat map at the same scale as the flat map does. */
+export function globeViewOf(flat: FlatView): GlobeView {
+  return { lat: clamp(flat.lat, -90, 90), lng: wrapLng(flat.lng), zoom: flat.zoom + stretchAt(flat.lat) };
+}
+
+/** The other way round: the view of the flat map that shows the middle of the globe at the scale the globe has there. */
+export function flatViewOf(globe: GlobeView): FlatView {
+  return { lat: globe.lat, lng: globe.lng, zoom: globe.zoom - stretchAt(globe.lat) };
+}
+
+/** How far north a place is on the flat map, which is drawn in the Mercator projection: 0 at the equator, and without end towards the poles. */
+const northOnFlat = (lat: number): number => Math.asinh(Math.tan(clamp(lat, -89.5, 89.5) * RAD));
+
+/** The place the flat map shows at a point, given in pixels right and down of its middle. */
+export function placeOnFlat(flat: FlatView, x: number, y: number): LatLng {
+  const world = TILE * 2 ** flat.zoom;
+  return { lat: Math.atan(Math.sinh(northOnFlat(flat.lat) - (y / world) * 2 * Math.PI)) / RAD, lng: wrapLng(flat.lng + (x / world) * 360) };
+}
+
+/** The view of the flat map at a zoom that shows a place at a point, given in pixels right and down of its middle. */
+export function flatWith(place: LatLng, x: number, y: number, zoom: number): FlatView {
+  const world = TILE * 2 ** zoom;
+  return { lat: Math.atan(Math.sinh(northOnFlat(place.lat) + (y / world) * 2 * Math.PI)) / RAD, lng: wrapLng(place.lng - (x / world) * 360), zoom };
+}
+
+/**
+ * The flat map shows this zoom and every closer one; zoomed out beyond it, the globe takes over. It is the
+ * furthest zoom at which a globe of the same scale still fills a map of this size to its corners, wherever on
+ * Earth the middle is. So the hand-over swaps one full picture for another, and the edge of the Earth only bends
+ * into sight when the visitor zooms out further. On a phone and a laptop that is zoom 4, about where a continent
+ * fills the screen; a large monitor shows as much of the world one zoom closer.
+ */
+export function flatFrom(width: number, height: number): number {
+  const toCorner = Math.hypot(width, height) / 2;
+  return clamp(Math.ceil(zoomOfRadius(Math.max(1, toCorner))), 3, 6);
+}
+
+/** The zoom of the globe at which the whole Earth is in view on a map of this size, with a little air around it. */
+export function wholeEarthZoom(width: number, height: number): number {
+  return zoomOfRadius(Math.max(60, (WHOLE_EARTH_SHARE * Math.min(width, height)) / 2));
+}
+
+/** A point on the unit sphere: x through 0°N 0°E, y through 0°N 90°E, z through the north pole. */
+type Vector = [number, number, number];
+
+const vectorOf = (place: LatLng): Vector => {
+  const cos = Math.cos(place.lat * RAD);
+  return [cos * Math.cos(place.lng * RAD), cos * Math.sin(place.lng * RAD), Math.sin(place.lat * RAD)];
+};
+
+/**
+ * Where a place is on the globe as it is seen: `x` to the right and `y` down from the middle of the disc, both in
+ * radii, and how squarely it faces the viewer: 1 in the middle of the disc, 0 on its edge, less on the far side.
+ */
+export function onGlobe(view: LatLng, place: LatLng): { x: number; y: number; facing: number } {
+  const turn = (place.lng - view.lng) * RAD;
+  const [sin, cos] = [Math.sin(place.lat * RAD), Math.cos(place.lat * RAD)];
+  const [sin0, cos0] = [Math.sin(view.lat * RAD), Math.cos(view.lat * RAD)];
+  return {
+    x: cos * Math.sin(turn),
+    y: -(cos0 * sin - sin0 * cos * Math.cos(turn)),
+    facing: sin0 * sin + cos0 * cos * Math.cos(turn),
+  };
+}
+
+/** The place on Earth under a point of the disc, given like `onGlobe` gives it. Nothing where the point is beside the disc. */
+export function placeAt(view: LatLng, x: number, y: number): LatLng | null {
+  const far = x * x + y * y;
+  if (far > 1) return null;
+  const z = Math.sqrt(1 - far);
+  const [sin0, cos0] = [Math.sin(view.lat * RAD), Math.cos(view.lat * RAD)];
+  const up = -y;
+  const lat = Math.asin(clamp(z * sin0 + up * cos0, -1, 1)) / RAD;
+  const lng = view.lng + Math.atan2(x, z * cos0 - up * sin0) / RAD;
+  return { lat, lng: wrapLng(lng) };
+}
+
+/**
+ * How the globe has to be turned so that a place is seen at a point of the disc: what a finger that took hold of
+ * the place and moved to that point asks for. The answer keeps north up and never tips the globe over a pole, so
+ * close to the poles the place may fall a little short of the finger. Of the two ways there can be to get it
+ * there, the one that turns the globe least from how it is seen now is taken.
+ */
+export function turnedTo(now: LatLng, place: LatLng, x: number, y: number): LatLng {
+  // A finger beside the disc pulls as one on its edge would.
+  const far = Math.hypot(x, y);
+  if (far > 0.985) [x, y] = [(x / far) * 0.985, (y / far) * 0.985];
+  const up = -y;
+  const [sin, cos] = [Math.sin(place.lat * RAD), Math.cos(place.lat * RAD)];
+  // How far east of the middle the place has to be, by its distance from the axis: on this side of the axis, or beyond it.
+  const east = Math.asin(clamp(cos > 1e-9 ? x / cos : 0, -1, 1));
+  let best: LatLng = now;
+  let bestOff = Infinity;
+  for (const turn of [east, Math.PI - east]) {
+    // Tipping the globe moves the place up and down along a circle: `reach` is its radius, `rise` where on it the place is with the globe upright.
+    const [a, b] = [sin, cos * Math.cos(turn)];
+    const reach = Math.hypot(a, b);
+    const rise = Math.atan2(a, b);
+    const lat = clamp((rise - Math.asin(clamp(reach > 1e-9 ? up / reach : 0, -1, 1))) / RAD, -90, 90);
+    const candidate = { lat, lng: wrapLng(place.lng - turn / RAD) };
+    const seen = onGlobe(candidate, place);
+    // First of all the place has to end up under the finger, on the side that is seen. Among ways that do that, the smaller turn wins.
+    const miss = Math.hypot(seen.x - x, seen.y - y) + (seen.facing < 0 ? 1 : 0);
+    const off = miss * 1000 + angleBetween(now, candidate);
+    if (off < bestOff) [best, bestOff] = [candidate, off];
+  }
+  return best;
+}
+
+/** The angle between two places as seen from the middle of the Earth, in radians. */
+export function angleBetween(a: LatLng, b: LatLng): number {
+  const [p, q] = [vectorOf(a), vectorOf(b)];
+  return Math.acos(clamp(p[0] * q[0] + p[1] * q[1] + p[2] * q[2], -1, 1));
+}
+
+/** A view part of the way from one to another, the short way round the globe. `share` runs from 0 to 1. */
+export function viewBetween(from: GlobeView, to: GlobeView, share: number): GlobeView {
+  const turn = wrapLng(to.lng - from.lng);
+  return { lat: from.lat + (to.lat - from.lat) * share, lng: wrapLng(from.lng + turn * share), zoom: from.zoom + (to.zoom - from.zoom) * share };
+}
+
+/** Something to mark on the globe. */
+export interface Spot extends LatLng {
+  id: number;
+}
+
+/** One mark on the globe: where it stands, and everything it stands for, in the order it was given. */
+export interface Mark extends LatLng {
+  ids: number[];
+}
+
+/**
+ * Join what would lie on one another into one mark. Two spots share a mark when the angle between them, seen from
+ * the middle of the Earth, is within `reach` (in radians) of the first spot of that mark. So the marks depend on
+ * how large the globe is and not on how it is turned: turning it never regroups them. The spots that come first
+ * get their marks first; a mark stands in the middle of what it stands for.
+ */
+export function joinSpots(spots: ReadonlyArray<Spot>, reach: number): Mark[] {
+  const near = Math.cos(reach);
+  const groups: { first: Vector; sum: Vector; ids: number[] }[] = [];
+  for (const spot of spots) {
+    const at = vectorOf(spot);
+    let home: (typeof groups)[number] | null = null;
+    let closest = near;
+    for (const group of groups) {
+      const along = at[0] * group.first[0] + at[1] * group.first[1] + at[2] * group.first[2];
+      if (along >= closest) [home, closest] = [group, along];
+    }
+    if (home) {
+      home.sum = [home.sum[0] + at[0], home.sum[1] + at[1], home.sum[2] + at[2]];
+      home.ids.push(spot.id);
+    } else {
+      groups.push({ first: at, sum: at, ids: [spot.id] });
+    }
+  }
+  return groups.map(({ first, sum, ids }) => {
+    // Spots on opposite sides of the Earth have no middle; they cannot share a mark either, but the first spot is a safe answer.
+    const length = Math.hypot(sum[0], sum[1], sum[2]);
+    const [x, y, z] = length > 1e-9 ? [sum[0] / length, sum[1] / length, sum[2] / length] : first;
+    return { lat: Math.asin(clamp(z, -1, 1)) / RAD, lng: Math.atan2(y, x) / RAD, ids };
+  });
+}
+
+/**
+ * The smallest stretch of flat map that holds some places, or nothing where there are none. Longitudes are
+ * counted on from the first place the short way round, so neighbours across the date line stay neighbours:
+ * the box may then reach beyond 180° east or west, which a flat map that repeats sideways takes as it is.
+ */
+export function boxAround(places: ReadonlyArray<LatLng>): { south: number; west: number; north: number; east: number } | null {
+  if (!places.length) return null;
+  const lats = places.map((p) => p.lat);
+  const lngs = places.map((p) => places[0].lng + wrapLng(p.lng - places[0].lng));
+  return { south: Math.min(...lats), west: Math.min(...lngs), north: Math.max(...lats), east: Math.max(...lngs) };
+}
+
+/** Something that starts fast and comes to rest: how far along it is when `share` of its time has passed. */
+export const easeOut = (share: number): number => 1 - (1 - clamp(share, 0, 1)) ** 3;

@@ -12,6 +12,7 @@ import { CategoryGlyph, VibeGlyph } from '../components/glyphs';
 import { Empty, Modal, Spinner, cx } from '../components/ui';
 import { elsewhereLine, nearestPlace } from '../lib/elsewhere';
 import { distanceKm, plural, type LatLng } from '../lib/format';
+import type { GlobeView } from '../lib/globe-math';
 import { sandboxed } from '../lib/app-url';
 import { onFlyTo, takeFlyTo, type Place } from '../lib/map-jump';
 import { useNow } from '../lib/use-load';
@@ -38,8 +39,13 @@ interface Filters {
 
 const NO_FILTERS: Filters = { q: '', vibes: [], categories: [], tags: [], when: 'any', price: 'any', maxPrice: 20, verifiedOnly: false, groupSize: 1 };
 
-// Remembered while the app is open, so coming back from an activity restores the same map.
-const memory: { filters: Filters; view: MapView | null } = { filters: NO_FILTERS, view: null };
+// Remembered while the app is open, so coming back from an activity restores the same map, or the globe if that was up.
+const memory: { filters: Filters; view: MapView | null; globe: GlobeView | null } = { filters: NO_FILTERS, view: null, globe: null };
+
+/** The list of the whole world is long: it is shown this many cards at a time. */
+const WORLD_CARDS = 40;
+/** The entry of the city picker that is no city. No demo city has this for its id. */
+const WHOLE_WORLD = 'the-whole-world';
 
 const toggle = <T,>(list: T[], item: T): T[] => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
 
@@ -121,6 +127,8 @@ export function Explore() {
 
   // Another screen may have asked the map to go somewhere (the demo guide's cities).
   const [arriveAt] = useState(takeFlyTo);
+  // The globe is back as it was left, unless the map has been sent somewhere since.
+  const [startOnGlobe] = useState(() => (arriveAt ? (memory.globe = null) : memory.globe));
   useEffect(
     () =>
       onFlyTo(() => {
@@ -136,6 +144,25 @@ export function Explore() {
   const [activities, setActivities] = useState<ActivitySummary[] | null>(null);
   // Filled in only when nothing is in view: what there is in the rest of the world, for "Take me there".
   const [elsewhere, setElsewhere] = useState<ActivitySummary[]>([]);
+  // While the map is the globe: everything that is on in the world, as far as the server lists it at once.
+  const [onGlobe, setOnGlobe] = useState(Boolean(startOnGlobe));
+  const [everywhere, setEverywhere] = useState<ActivitySummary[] | null>(null);
+  const [worldCards, setWorldCards] = useState(WORLD_CARDS);
+  /** What a place is called: it comes with the globe's map of the world, which is fetched when the globe is. */
+  const [placeOf, setPlaceOf] = useState<typeof import('../lib/globe-world').placeName | null>(null);
+  useEffect(() => {
+    if (!onGlobe || placeOf) return;
+    let stopped = false;
+    void import('../lib/globe-world').then(
+      (world) => !stopped && setPlaceOf(() => world.placeName),
+      () => {},
+    );
+    return () => {
+      stopped = true;
+    };
+  }, [onGlobe, placeOf]);
+  /** The map has just come down from the globe: until the answer for where it landed is in, what the globe knew stands in for it. */
+  const fromGlobe = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [bounds, setBounds] = useState<Bounds | null>(null);
   // The view the list on screen was loaded for. After the map moves, the list is out of date until the next answer.
@@ -165,6 +192,14 @@ export function Explore() {
       return (await api<{ activities: ActivitySummary[] }>(`/activities${params ? `?${params}` : ''}`)).activities;
     };
     try {
+      if (onGlobe) {
+        // The globe shows the whole world: there is no area to ask for.
+        const all = await ask();
+        if (mine !== request.current) return;
+        setEverywhere(all);
+        setError(null);
+        return;
+      }
       const here = await ask(areaAround(bounds));
       if (mine !== request.current) return;
       // Nothing in view: look everywhere once, so the list can say what there is elsewhere and take the visitor there.
@@ -177,7 +212,7 @@ export function Explore() {
     } catch (err) {
       if (mine === request.current) setError(errorMessage(err));
     }
-  }, [query, bounds]);
+  }, [query, bounds, onGlobe]);
 
   // Reload shortly after the filters or the map settle, and keep spots and times fresh while the map is open.
   useEffect(() => {
@@ -205,6 +240,8 @@ export function Explore() {
   const selected = activities?.find((a) => a.id === selectedId) ?? null;
   const filtered = query !== '';
   const extra = sheetCount(filters);
+  /** How many activities the list is about: those of the world on the globe, those in view on the map. */
+  const listed = onGlobe ? (everywhere?.length ?? 0) : inView.length;
 
   function select(id: number | null) {
     setSelectedId(id);
@@ -251,7 +288,59 @@ export function Explore() {
   );
 
   let listBody;
-  if (error && (!activities || (moved && inView.length === 0))) {
+  if (onGlobe) {
+    if (error && !everywhere) {
+      listBody = (
+        <Empty icon={CloudOff} title="The globe didn't load">
+          <p>{error}</p>
+          <button className="btn btn--primary" onClick={load}>
+            Try again
+          </button>
+        </Empty>
+      );
+    } else if (!everywhere) {
+      listBody = (
+        <div className="skeletons" aria-hidden>
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="skeleton" />
+          ))}
+        </div>
+      );
+    } else if (everywhere.length === 0) {
+      listBody = filtered ? (
+        <Empty icon={SearchX} title="Nothing matches those filters">
+          <p>Not anywhere in the world. Loosen them up a little.</p>
+          <button className="btn btn--primary" onClick={() => setFilters(NO_FILTERS)}>
+            Clear filters
+          </button>
+        </Empty>
+      ) : (
+        <Empty icon={Globe} title="Nothing on in the world yet">
+          <p>Be the first to put something on the map.</p>
+          <Link to="/host" className="btn btn--primary">
+            Host an activity
+          </Link>
+        </Empty>
+      );
+    } else {
+      listBody = (
+        <>
+          <ul className="cards">
+            {everywhere.slice(0, worldCards).map((a) => (
+              <li key={a.id} id={`card-${a.id}`}>
+                <ActivityCard a={a} now={now} active={a.id === hoverId} onHover={setHoverId} place={placeOf?.(a, config.demoCities)} distanceKm={userPos ? distanceKm(userPos, a) : undefined} />
+              </li>
+            ))}
+          </ul>
+          {everywhere.length > worldCards && (
+            <button className="btn btn--ghost worldmore" onClick={() => setWorldCards(worldCards + WORLD_CARDS)}>
+              Show {Math.min(WORLD_CARDS, everywhere.length - worldCards)} more
+            </button>
+          )}
+        </>
+      );
+    }
+  } else if (error && (!activities || (moved && inView.length === 0))) {
     listBody = (
       <Empty icon={CloudOff} title="The map didn't load">
         <p>{error}</p>
@@ -291,6 +380,9 @@ export function Explore() {
         <p>{nearest && elsewhereLine(elsewhere.length, nearest.km)}</p>
         <button className="btn btn--primary" onClick={() => nearest && map.current?.fit(nearest.activities)}>
           Take me there
+        </button>
+        <button className="btn btn--ghost" onClick={() => map.current?.showWorld()}>
+          <Globe size={16} aria-hidden="true" /> See the whole world
         </button>
         {sampleButton}
       </Empty>
@@ -335,7 +427,7 @@ export function Explore() {
           </div>
         </div>
 
-        <div className="explore__list">
+        <div className="explore__list" id="explore-list">
           {!user && (
             <div className="intro">
               <h2>Plans, on the spot.</h2>
@@ -356,7 +448,15 @@ export function Explore() {
             </div>
           )}
           <div className="listhead">
-            <h1>{activities && !(moved && inView.length === 0) ? `${plural(inView.length, 'activity', 'activities')} in this area` : 'Finding activities…'}</h1>
+            <h1>
+              {onGlobe
+                ? everywhere
+                  ? `${plural(everywhere.length, 'activity', 'activities')} around the world`
+                  : 'Finding activities…'
+                : activities && !(moved && inView.length === 0)
+                  ? `${plural(inView.length, 'activity', 'activities')} in this area`
+                  : 'Finding activities…'}
+            </h1>
             {filtered && (
               <button className="link" onClick={() => setFilters(NO_FILTERS)}>
                 Clear filters
@@ -384,7 +484,21 @@ export function Explore() {
             setBounds(b);
             // A new view is a new attempt: an earlier failure says nothing about it.
             setError(null);
+            if (fromGlobe.current && everywhere) {
+              setActivities(everywhere.filter(inside(b)));
+              setShownFor(b);
+            }
+            fromGlobe.current = false;
           }}
+          world={everywhere ?? activities ?? []}
+          initialGlobe={startOnGlobe}
+          onGlobe={(globe) => {
+            memory.globe = globe;
+            fromGlobe.current = !globe;
+            setOnGlobe(Boolean(globe));
+            if (!globe) setWorldCards(WORLD_CARDS);
+          }}
+          listId="explore-list"
         />
         {config.demoCities.length > 0 && (
           <label className="citypick">
@@ -393,6 +507,7 @@ export function Explore() {
               aria-label="Jump to a demo city"
               value=""
               onChange={(e) => {
+                if (e.target.value === WHOLE_WORLD) return map.current?.showWorld();
                 const city = config.demoCities.find((c) => c.id === e.target.value);
                 if (city) goTo(city);
               }}
@@ -405,6 +520,7 @@ export function Explore() {
                   {c.name}
                 </option>
               ))}
+              <option value={WHOLE_WORLD}>The whole world</option>
             </select>
           </label>
         )}
@@ -426,7 +542,7 @@ export function Explore() {
       <button className="viewtoggle" onClick={() => setView(view === 'map' ? 'list' : 'map')}>
         {view === 'map' ? (
           <>
-            <List size={18} aria-hidden /> List{activities ? ` · ${inView.length}` : ''}
+            <List size={18} aria-hidden /> List{(onGlobe ? everywhere : activities) ? ` · ${listed}` : ''}
           </>
         ) : (
           <>
@@ -435,7 +551,7 @@ export function Explore() {
         )}
       </button>
 
-      {sheetOpen && <FilterSheet filters={filters} setFilters={setFilters} currency={viewCurrency} count={inView.length} maxGroup={config.maxGroupSize} onClose={() => setSheetOpen(false)} />}
+      {sheetOpen && <FilterSheet filters={filters} setFilters={setFilters} currency={viewCurrency} count={listed} maxGroup={config.maxGroupSize} onClose={() => setSheetOpen(false)} />}
     </div>
   );
 }

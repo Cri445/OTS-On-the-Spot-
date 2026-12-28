@@ -1,10 +1,12 @@
-import { useEffect, useImperativeHandle, useRef, type Ref } from 'react';
+import { lazy, Suspense, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import L from 'leaflet';
 import { categoryGlyphMarkup } from './glyphs';
+import type { GlobeFocus, GlobeHandle, GlobeLeave, GlobeOpening } from './Globe';
 import type { ActivitySummary, MapArea } from '../../shared/types';
 import { useApp } from '../app-context';
 import { addBaseLayer } from '../lib/base-layer';
 import { phaseOf, type LatLng } from '../lib/format';
+import { boxAround, flatFrom, globeViewOf, joinSpots, type FlatView, type GlobeView } from '../lib/globe-math';
 
 export interface MapView {
   lat: number;
@@ -23,8 +25,11 @@ export interface ExploreMapHandle {
   flyTo(pos: LatLng, zoom?: number): void;
   /** Go to a stretch of map: as close as still shows all of it, but never so far out that the streets are lost. */
   showArea(area: MapArea): void;
+  /** Show all of some places: on the flat map where one view of it holds them, on the globe where they are further apart than that. */
   fit(points: LatLng[]): void;
   center(): LatLng;
+  /** Leave the flat map for the globe, with the whole Earth in view. */
+  showWorld(): void;
 }
 
 /** A part of the map something else lies over (a bar, a button): its edges in pixels from the map's top left corner. */
@@ -55,12 +60,30 @@ const PIN_OVERLAP = 4;
 const DOT_PRESS = 12;
 /** How far below the price pins the dots are stacked. Leaflet stacks pins by how far down the map they stand: this is more than any screen is high. */
 const DOTS_BELOW = -10000;
+/** How close the flat map comes to a single activity it is sent to from the globe. */
+const ONE_ACTIVITY_ZOOM = 15;
+/** How long the flat map takes to fly down to what was pressed on the globe, in seconds, and how long the globe takes to fade away over it, in milliseconds. */
+const DIVE_S = 0.9;
+const GLOBE_FADES_MS = 220;
+
+const calm = (): boolean => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+
+/**
+ * The globe the map turns into when it is zoomed out beyond a continent (Globe.tsx). It is fetched when it is
+ * first needed, or a moment after the map has been drawn, whichever comes first. Where it cannot be had at all
+ * (a server that is gone, a visitor who has lost the network since the page was loaded), nothing is shown in
+ * its place and the flat map carries on alone, as it did before there was a globe.
+ */
+const loadGlobe = () => import('./Globe');
+let globeLost = false;
+const Globe = lazy(() => loadGlobe().catch(() => ({ default: (() => null) as unknown as Awaited<ReturnType<typeof loadGlobe>>['default'] })));
 
 /**
  * The view that shows a stretch of map, with room for the pins on it, in a part of the map nothing lies over:
- * the closest one at which all of it fits. Where no zoom with streets fits, the furthest one with streets it is.
+ * the closest one at which all of it fits. Where no zoom with streets fits, the furthest one with streets it is,
+ * unless the caller names another zoom as the `furthest` to go.
  */
-function viewOfArea(m: L.Map, area: MapArea, covered: Covered[] = []): { center: L.LatLng; zoom: number } {
+function viewOfArea(m: L.Map, area: MapArea, covered: Covered[] = [], furthest = STREETS_FROM): { center: L.LatLng; zoom: number } {
   const size = m.getSize();
   const corner = m.project([area.north, area.west], 0);
   const stretch = m.project([area.south, area.east], 0).subtract(corner);
@@ -82,7 +105,7 @@ function viewOfArea(m: L.Map, area: MapArea, covered: Covered[] = []): { center:
   }
   // Leaflet's own getBoundsZoom is no help here: with less than no room it answers Infinity, the closest zoom there is.
   const fits = scale > 0 ? Math.floor(Math.log2(scale)) : -Infinity;
-  const zoom = Math.min(CITY_ZOOM, Math.max(STREETS_FROM, fits));
+  const zoom = Math.min(CITY_ZOOM, Math.max(furthest, fits));
   // The middle of the stretch and of the room for its pins goes to the middle of that free part, which is not the middle of the map itself.
   const middle = corner.add(stretch.divideBy(2)).multiplyBy(2 ** zoom);
   const onScreen = L.point((free.left + free.right) / 2, (free.top + free.bottom + PIN_ROOM.above - PIN_ROOM.below) / 2);
@@ -175,18 +198,100 @@ interface ExploreMapProps {
   now: number;
   onSelect: (id: number | null) => void;
   onViewChange: (view: MapView, bounds: Bounds) => void;
+  /** Everything that is on in the world, for the globe: asked for once the globe is up. */
+  world?: ActivitySummary[];
+  /** Open on the globe, as it was left. */
+  initialGlobe?: GlobeView | null;
+  /** The globe has come up or come to rest somewhere (its view), or has given way to the flat map again (null). */
+  onGlobe?: (view: GlobeView | null) => void;
+  /** The element that says in words what the globe shows. */
+  listId?: string;
   ref?: Ref<ExploreMapHandle>;
 }
 
-/** The main map: one price pin per activity, coloured by vibe. */
-export function ExploreMap({ activities, selectedId, hoverId, initialView, initialArea, covered, userPos, now, onSelect, onViewChange, ref }: ExploreMapProps) {
+/** The main map: one price pin per activity, coloured by vibe. Zoomed out beyond a continent it hands over to the globe. */
+export function ExploreMap({ activities, selectedId, hoverId, initialView, initialArea, covered, userPos, now, onSelect, onViewChange, world, initialGlobe, onGlobe, listId, ref }: ExploreMapProps) {
   const { config, money } = useApp();
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
   const pins = useRef(new Map<number, { marker: L.Marker; html: string }>());
   const me = useRef<L.CircleMarker | null>(null);
-  const handlers = useRef({ onSelect, onViewChange, covered });
-  handlers.current = { onSelect, onViewChange, covered };
+  const handlers = useRef({ onSelect, onViewChange, covered, onGlobe });
+  handlers.current = { onSelect, onViewChange, covered, onGlobe };
+
+  /** The globe while it is there: how it came up, whether it is fading away over the flat map again, and which one it is, counted from the first. */
+  const [globe, setGlobe] = useState<{ opening: GlobeOpening; leaving: boolean; nth: number } | null>(() => (initialGlobe ? { opening: { kind: 'back', view: initialGlobe }, leaving: false, nth: 0 } : null));
+  /** Whether the globe has the say: for what the map does by itself between two drawings of this component. */
+  const globeUp = useRef(Boolean(initialGlobe));
+  const globeHandle = useRef<GlobeHandle>(null);
+  const globes = useRef(0);
+  /** What the keyboard goes to in the flat map once the globe has let go of it. */
+  const focusNext = useRef<GlobeFocus | null>(null);
+
+  /** Which of the things the flat map and the globe both have the keyboard is on. */
+  const focusInMap = (): GlobeFocus | null => {
+    const on = document.activeElement;
+    if (!on || !el.current?.contains(on)) return null;
+    return on.classList.contains('leaflet-control-zoom-in') ? 'in' : on.classList.contains('leaflet-control-zoom-out') ? 'out' : 'map';
+  };
+
+  /** The globe takes over from the flat map. */
+  const raiseGlobe = useRef((_opening: GlobeOpening) => {});
+  raiseGlobe.current = (opening) => {
+    if (globeUp.current || globeLost) return;
+    globeUp.current = true;
+    // What was picked on the flat map is not picked on the globe.
+    handlers.current.onSelect(null);
+    setGlobe({ opening: { ...opening, focus: focusInMap() }, leaving: false, nth: ++globes.current });
+    handlers.current.onGlobe?.(opening.kind === 'back' ? opening.view : globeViewOf(opening.from));
+    void loadGlobe().catch(() => globeIsLost.current());
+  };
+
+  /** The globe cannot be had: the flat map shows every zoom again, as it did without one. */
+  const globeIsLost = useRef(() => {});
+  globeIsLost.current = () => {
+    globeLost = true;
+    map.current?.setMinZoom(0);
+    if (!globeUp.current) return;
+    globeUp.current = false;
+    setGlobe(null);
+    handlers.current.onGlobe?.(null);
+  };
+
+  /** The flat map takes over again: at once at a view, or at the view the globe had and from there on a flight down to what was pressed. */
+  const lowerGlobe = useRef((_leave: GlobeLeave) => {});
+  lowerGlobe.current = (leave) => {
+    const m = map.current;
+    if (!m || !globeUp.current) return;
+    const floor = flatFrom(m.getSize().x, m.getSize().y);
+    const start: [number, number] = [leave.flat.lat, leave.flat.lng];
+    const then = leave.then;
+    // Where the map goes on to: an activity from close up, or the closest view that holds all the places.
+    let to: { center: L.LatLngExpression; zoom: number } | null = null;
+    if (then && 'activity' in then) to = { center: [then.activity.lat, then.activity.lng], zoom: ONE_ACTIVITY_ZOOM };
+    else if (then) {
+      const box = boxAround(then.places);
+      if (box) to = viewOfArea(m, box, handlers.current.covered?.(), floor);
+    }
+    globeUp.current = false;
+    handlers.current.onGlobe?.(null);
+    if (to && !calm()) {
+      // The first view is only passed through: it is not reported, so that nothing is loaded for a continent the map is leaving again.
+      passingThrough.current = true;
+      m.setView(start, Math.max(floor, leave.flat.zoom), { animate: false });
+      passingThrough.current = false;
+      m.flyTo(to.center, to.zoom, { duration: DIVE_S });
+    } else {
+      m.setView(to?.center ?? start, to?.zoom ?? Math.max(floor, leave.flat.zoom), { animate: false });
+    }
+    focusNext.current = leave.focus;
+    const nth = globes.current;
+    setGlobe((now) => now && { ...now, leaving: true });
+    setTimeout(() => setGlobe((now) => (now?.leaving && now.nth === nth ? null : now)), calm() ? 0 : GLOBE_FADES_MS);
+    if (then && 'activity' in then) handlers.current.onSelect(then.activity.id);
+  };
+  /** The map is at a view it only passes through on its way elsewhere. */
+  const passingThrough = useRef(false);
 
   /**
    * Mark the selected and the hovered pin, and decide which pins show their price and which stand as dots: the
@@ -235,15 +340,63 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
       const b = m.getBounds();
       handlers.current.onViewChange({ lat: c.lat, lng: c.lng, zoom: m.getZoom() }, { south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() });
     };
-    m.on('moveend', report);
+    // While the globe is up the flat map underneath is nobody's view, and neither is one it only passes through.
+    m.on('moveend', () => {
+      if (!globeUp.current && !passingThrough.current) report();
+    });
     m.on('click', () => handlers.current.onSelect(null));
     report();
+
+    // ---- The hand-over to the globe ----
+    // The flat map shows the zooms from `floor()` on. It may go one zoom further out, and every way of zooming it
+    // out ends there: the wheel, two fingers, the keys, the buttons, Shift and a double click. Whatever takes it
+    // below the floor is the cue for the globe, which carries the movement on at the same centre and scale.
+    const floor = () => flatFrom(m.getSize().x, m.getSize().y);
+    const flatNow = (): FlatView => ({ lat: m.getCenter().lat, lng: m.getCenter().lng, zoom: m.getZoom() });
+    m.setMinZoom(floor() - 1);
+    /** Where two fingers have the map just now. They take it to any zoom in between two steps; when they let go, Leaflet rounds that to a step. */
+    let pinched: FlatView | null = null;
+    /** A zoom or a flight is under way: where it is at this moment says nothing about where it will end. */
+    let zooming = false;
+    m.on('zoomstart', () => (zooming = true));
+    m.on('zoom', (event) => {
+      if ((event as { pinch?: boolean }).pinch) pinched = flatNow();
+    });
+    m.on('zoomanim', (event) => {
+      const pinch = pinched;
+      pinched = null;
+      if (globeUp.current || event.zoom >= floor()) return;
+      // The fingers let go below the floor: the globe stays where they left the map.
+      if (pinch) return raiseGlobe.current({ kind: 'handover', from: pinch, about: null, settle: 'stay' });
+      // A zoom step has just begun, about the pointer or the middle of the map. The globe takes it over about the same point.
+      const from = flatNow();
+      const scale = m.getZoomScale(event.zoom, from.zoom);
+      const shift = m.latLngToContainerPoint(event.center).subtract(m.getSize().divideBy(2));
+      const about = scale !== 1 ? shift.divideBy(1 - 1 / scale) : null;
+      raiseGlobe.current({ kind: 'handover', from, about: about && (about.x || about.y) ? { x: about.x, y: about.y } : null, settle: 'step' });
+    });
+    // A zoom that was not animated, or a map that has just become too large for the zoom it is at, is below the floor without warning.
+    const belowFloor = () => {
+      if (globeLost || zooming) return;
+      pinched = null;
+      if (m.getMinZoom() !== floor() - 1) m.setMinZoom(floor() - 1);
+      if (!globeUp.current && m.getZoom() < floor()) raiseGlobe.current({ kind: 'handover', from: flatNow(), about: null, settle: 'stay' });
+    };
+    m.on('zoomend', () => {
+      zooming = false;
+      belowFloor();
+    });
+    m.on('resize', belowFloor);
+    belowFloor();
+    // The globe is fetched ahead of time, so that the first zoom out does not have to wait for it.
+    const ahead = setTimeout(() => void loadGlobe().catch(() => globeIsLost.current()), 1500);
     // Closer up there is room for more prices, further out for fewer. A price is also as wide as its letters, which change once the font has arrived.
     const again = () => dress.current();
     m.on('zoomend', again);
     document.fonts?.addEventListener('loadingdone', again);
     const unwatch = watchSize(el.current!, m);
     return () => {
+      clearTimeout(ahead);
       unwatch();
       document.fonts?.removeEventListener('loadingdone', again);
       m.remove();
@@ -258,25 +411,65 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
   useImperativeHandle(
     ref,
     () => ({
-      flyTo: (pos, zoom) => map.current?.flyTo([pos.lat, pos.lng], zoom ?? Math.max(map.current.getZoom(), 14), { duration: 0.8 }),
+      flyTo: (pos, zoom) => {
+        const m = map.current;
+        if (!m) return;
+        // From the globe there is no flight across the flat map to make: the flat map is simply there.
+        if (globeUp.current) lowerGlobe.current({ flat: { ...pos, zoom: zoom ?? 14 }, focus: null });
+        else m.flyTo([pos.lat, pos.lng], zoom ?? Math.max(m.getZoom(), 14), { duration: 0.8 });
+      },
       showArea: (area) => {
         const m = map.current;
         if (!m) return;
         // The map hears of a new size a moment after its container has it. What covers it is measured now, so its size has to be of now too.
         m.invalidateSize();
         const to = viewOfArea(m, area, handlers.current.covered?.());
-        m.flyTo(to.center, to.zoom, { duration: 0.8 });
+        if (globeUp.current) lowerGlobe.current({ flat: { lat: to.center.lat, lng: to.center.lng, zoom: to.zoom }, focus: null });
+        else m.flyTo(to.center, to.zoom, { duration: 0.8 });
       },
       fit: (points) => {
-        if (points.length && map.current) map.current.fitBounds(L.latLngBounds(points.map((p) => [p.lat, p.lng] as [number, number])), { padding: [60, 60], maxZoom: 15 });
+        const m = map.current;
+        if (!points.length || !m) return;
+        const bounds = L.latLngBounds(points.map((p) => [p.lat, p.lng] as [number, number]));
+        const padding = L.point(120, 120);
+        const size = m.getSize();
+        // Further apart than the flat map shows at its furthest: that is a view for the globe, turned to the middle of them.
+        if (!globeLost && m.getBoundsZoom(bounds, false, padding) < flatFrom(size.x, size.y)) {
+          // The middle of places all over a ball is the point that faces most of them.
+          const middle = joinSpots(points.map((p, id) => ({ ...p, id })), Math.PI)[0];
+          if (globeUp.current) globeHandle.current?.showWhole(middle);
+          else raiseGlobe.current({ kind: 'whole', from: { lat: m.getCenter().lat, lng: m.getCenter().lng, zoom: m.getZoom() }, centre: middle });
+          return;
+        }
+        if (globeUp.current) {
+          const zoom = Math.min(15, m.getBoundsZoom(bounds, false, padding));
+          lowerGlobe.current({ flat: { lat: bounds.getCenter().lat, lng: bounds.getCenter().lng, zoom }, focus: null });
+        } else m.fitBounds(bounds, { padding: [60, 60], maxZoom: 15 });
       },
       center: () => {
-        const c = map.current!.getCenter();
+        const c = (globeUp.current && globeHandle.current?.view()) || map.current!.getCenter();
         return { lat: c.lat, lng: c.lng };
+      },
+      showWorld: () => {
+        const m = map.current;
+        if (!m) return;
+        if (globeUp.current) globeHandle.current?.showWhole();
+        else raiseGlobe.current({ kind: 'whole', from: { lat: m.getCenter().lat, lng: m.getCenter().lng, zoom: m.getZoom() } });
       },
     }),
     [],
   );
+
+  // The keyboard follows the hand-over back: once the flat map can take it again, it goes to what it was on in the globe.
+  const underGlobe = Boolean(globe && !globe.leaving);
+  useLayoutEffect(() => {
+    // Leaflet keeps its own classes on this element, so the one for the globe is added beside them and never written over them.
+    el.current?.classList.toggle('is-under-globe', underGlobe);
+    const focus = focusNext.current;
+    focusNext.current = null;
+    if (underGlobe || !focus) return;
+    (focus === 'map' ? el.current : el.current?.querySelector<HTMLElement>(focus === 'in' ? '.leaflet-control-zoom-in' : '.leaflet-control-zoom-out'))?.focus({ preventScroll: true });
+  }, [underGlobe]);
 
   // Add, update and remove pins as the list of activities changes.
   useEffect(() => {
@@ -325,7 +518,26 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
     me.current = userPos ? L.circleMarker([userPos.lat, userPos.lng], { radius: 8, color: '#fff', weight: 3, fillColor: '#2f6fed', fillOpacity: 1, interactive: false }).addTo(m) : null;
   }, [userPos]);
 
-  return <div ref={el} className="map-canvas" aria-label="Map of activities" />;
+  return (
+    <>
+      <div ref={el} className="map-canvas" aria-label="Map of activities" inert={underGlobe} />
+      {globe && (
+        <Suspense fallback={null}>
+          <Globe
+            key={globe.nth}
+            ref={globeHandle}
+            activities={world ?? []}
+            hoverId={hoverId}
+            opening={globe.opening}
+            leaving={globe.leaving}
+            listId={listId}
+            onLeave={(leave) => lowerGlobe.current(leave)}
+            onRest={(view) => globeUp.current && handlers.current.onGlobe?.(view)}
+          />
+        </Suspense>
+      )}
+    </>
+  );
 }
 
 interface PinMapProps {

@@ -39,11 +39,14 @@ function afterNextPaint(): Promise<void> {
 const backend = afterNextPaint().then(startBackend);
 backend.catch((err) => console.error('The demo backend failed to start', err));
 
-setTransport(createTransport(backend));
+const transport = createTransport(backend);
+setTransport(transport);
 const runtime = createRuntime(backend);
 setDemoRuntime(runtime);
-// Also within reach of the browser console (and of scripts/demo-smoke.cjs): otsDemo.skipTime(24)
-Object.assign(window, { otsDemo: runtime });
+// Also within reach of the browser console (and of scripts/demo-smoke.cjs): otsDemo.skipTime(24). The checks
+// that hold the screen against what the server in this page answers read it with otsDemo.ask('/activities').
+const ask = (path: string) => transport({ method: 'GET', path }).then((answer) => answer.body);
+Object.assign(window, { otsDemo: { ...runtime, ask } });
 
 /*
  * Some hosts that show the page in a sandboxed frame reload it under the
