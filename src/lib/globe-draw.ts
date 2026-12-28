@@ -1,5 +1,5 @@
 import { geoOrthographic, geoPath } from 'd3-geo';
-import { onGlobe, radiusAt, type GlobeView } from './globe-math';
+import { onGlobe, radiusAt, type GlobeView, type Star } from './globe-math';
 import { theWorld, type GlobeName } from './globe-world';
 import { OFFLINE_MAP_COLOURS } from './offline-map';
 
@@ -13,6 +13,10 @@ import { OFFLINE_MAP_COLOURS } from './offline-map';
  * map's own colours and without any light or shade: seen from that close it
  * is a map that happens to be curved. The further out, the more it becomes a
  * ball: the sea deepens, the shade and the glow come up (`depth` below).
+ *
+ * Around the ball lies a still field of stars (`paintStars`), on a canvas of
+ * its own under this one: it is drawn once for a size of map and never again,
+ * and the Earth covers whatever of it lies behind the disc.
  */
 
 type Rgb = [number, number, number];
@@ -21,9 +25,12 @@ const rgb = (hex: string): Rgb => [parseInt(hex.slice(1, 3), 16), parseInt(hex.s
 const between = (a: Rgb, b: Rgb, share: number): string => `rgb(${a.map((from, i) => Math.round(from + (b[i] - from) * share)).join(', ')})`;
 const faded = (colour: Rgb, alpha: number): string => `rgba(${colour.join(', ')}, ${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
 
-/** The colours of the globe from close up, which are those of the map the app draws itself, and from far out. */
+/**
+ * The colours of the globe from close up, which are those of the map the app draws itself, and from far out.
+ * From far out the sea is the app's deeper baby blue (--spot-deep in styles.css).
+ */
 const WATER_NEAR = rgb(OFFLINE_MAP_COLOURS.water);
-const WATER_FAR = rgb('#8bcdff');
+const WATER_FAR = rgb('#93d2ff');
 const LAND_NEAR = rgb(OFFLINE_MAP_COLOURS.land);
 const LAND_FAR = rgb('#f6faff');
 const COAST = rgb('#3f8bf5');
@@ -31,7 +38,8 @@ const BORDER = rgb(OFFLINE_MAP_COLOURS.border);
 const GRID = rgb('#2b6de0');
 /** The light end and the dark end of the brand's fade, for the light on the ball, its shade and the air around it. */
 const LIGHT: Rgb = [255, 255, 255];
-const AIR = rgb('#9bd7ff');
+/** The app's baby blue (--spot in styles.css): the glow is of one family with its buttons and chosen filters. */
+const AIR = rgb('#b8e3ff');
 const ROYAL = rgb('#1c47b3');
 const NAVY = rgb('#0a1650');
 const NIGHT = rgb('#050a28');
@@ -204,4 +212,34 @@ function writeNames(
     ctx.fillText(name.text, x, y);
   }
   ctx.globalAlpha = 1;
+}
+
+// ---- The stars around the Earth ----
+
+/** The colours of the stars: the page's own light text, the app's baby blue and the middle of the logo's fade. */
+const STAR_COLOURS = [rgb('#f0f7ff'), rgb('#f0f7ff'), rgb('#b8e3ff'), rgb('#9bd7ff')];
+
+/** Paint the field of stars (`starsFor` in globe-math.ts) onto its canvas. This is done once for a size of map: nothing about the stars ever moves. */
+export function paintStars(ctx: CanvasRenderingContext2D, width: number, height: number, ratio: number, stars: ReadonlyArray<Star>): void {
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const [cx, cy] = [width / 2, height / 2];
+  for (const star of stars) {
+    const [x, y] = [cx + star.x, cy + star.y];
+    const colour = STAR_COLOURS[Math.min(STAR_COLOURS.length - 1, Math.floor(star.tint * STAR_COLOURS.length))];
+    if (star.halo) {
+      const reach = star.radius * star.halo;
+      const halo = ctx.createRadialGradient(x, y, star.radius * 0.6, x, y, reach);
+      halo.addColorStop(0, faded(colour, star.light * 0.3));
+      halo.addColorStop(1, faded(colour, 0));
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(x, y, reach, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+    ctx.fillStyle = faded(colour, star.light);
+    ctx.beginPath();
+    ctx.arc(x, y, star.radius, 0, 2 * Math.PI);
+    ctx.fill();
+  }
 }

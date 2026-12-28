@@ -1,6 +1,6 @@
 import type { ActivityDetail, AdminMoney, AdminStats, Attendee, HostingItem, LedgerEntry, PublicProfile, WalletBalance, WalletDTO } from '../shared/types';
 import { toPublicUser, type UserRow } from './auth';
-import { addLedger, getActivityView, toSummary, type ActivityView } from './activities';
+import { addLedger, clockOfPlace, getActivityView, toSummary, type ActivityView } from './activities';
 import { isTooYoung, refundTicket, retryOwedCharges, toTicketDTO, type TicketRow } from './booking';
 import { imageUrl } from './images';
 import { closeGroupsOf, viewerGroup } from './groups';
@@ -129,7 +129,11 @@ export function setCheckedIn(ctx: Ctx, host: UserRow, activityId: number, ticket
 }
 
 /** Check someone in by the code on their ticket (typed in, or from the QR link). */
-export function checkInByCode(ctx: Ctx, host: UserRow, rawCode: string): { attendee: Attendee; activityId: number; activityTitle: string; alreadyCheckedIn: boolean } {
+export function checkInByCode(
+  ctx: Ctx,
+  host: UserRow,
+  rawCode: string,
+): { attendee: Attendee; activityId: number; activityTitle: string; utcOffsetMinutes: number | null; alreadyCheckedIn: boolean } {
   const code = rawCode.replace(/[^a-z0-9]/gi, '').toUpperCase();
   const t = ctx.db.get<TicketRow>('SELECT * FROM tickets WHERE code = ?', code);
   // Same answer for "no such code" and "someone else's event", so codes can't be probed.
@@ -139,7 +143,8 @@ export function checkInByCode(ctx: Ctx, host: UserRow, rawCode: string): { atten
   const already = t.checked_in_at !== null;
   if (!already) ctx.db.run('UPDATE tickets SET checked_in_at = ? WHERE id = ?', nowIso(ctx), t.id);
   const attendee = listAttendees(ctx, host, a.id).find((x) => x.ticketId === t.id)!;
-  return { attendee, activityId: a.id, activityTitle: a.title, alreadyCheckedIn: already };
+  // With the clock of the place, so that the hour somebody arrived is written the way the door list writes it.
+  return { attendee, activityId: a.id, activityTitle: a.title, utcOffsetMinutes: clockOfPlace(a), alreadyCheckedIn: already };
 }
 
 /** A member's public page: who they are and what they're hosting. Never includes e-mail, legal name or age. */

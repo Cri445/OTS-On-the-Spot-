@@ -1439,6 +1439,7 @@ textarea.input {
   align-items: center;
   padding: 0 12px;
   font: 600 14.5px/1 var(--font-display);
+  white-space: nowrap;
   color: #b9c6e6;
   text-decoration: none;
 }
@@ -1467,6 +1468,32 @@ textarea.input {
   align-items: center;
   gap: 12px;
   margin-left: auto;
+}
+
+.brand,
+.topbar__right > * {
+  flex: none;
+}
+
+/* A small laptop or a tablet on its side: the bar keeps every link on one line by saying less around them. */
+@media (min-width: 861px) and (max-width: 1080px) {
+  .topbar {
+    gap: 14px;
+  }
+
+  .brand__tag,
+  .topbar__host-more {
+    display: none;
+  }
+
+  .topnav a {
+    padding: 0 9px;
+  }
+
+  .topnav a.active::after {
+    left: 9px;
+    right: 9px;
+  }
 }
 
 .topbar .btn--ghost {
@@ -1692,6 +1719,10 @@ textarea.input {
   color: var(--text-soft);
 }
 
+.sheet-note p + p {
+  margin-top: 6px;
+}
+
 .idscan {
   display: grid;
   place-items: center;
@@ -1913,12 +1944,16 @@ textarea.input {
 
 .acard__top {
   display: flex;
+  /* A long price (IRR 500,000,000) goes under the title and leaves it the whole line. */
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 4px 10px;
 }
 
 .acard h3 {
+  /* The title shares its line with a price that leaves it this much, and no less. */
+  flex: 1 1 150px;
   overflow: hidden;
   font-size: 16.5px;
   line-height: 1.25;
@@ -2518,12 +2553,20 @@ textarea.input {
 
 .joinbox__price {
   display: flex;
+  /* "per person" goes under an amount that needs the line for itself. */
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
+  gap: 4px 8px;
+  container-type: inline-size;
 }
 
 .joinbox__price strong {
+  /* An amount is never squeezed by what stands beside it, and is broken only where the whole line is too short for it.
+     In a narrow box it is written a little smaller, so that the longest amounts (IRR 499,999,999.50) fit a phone. */
+  flex: none;
+  max-width: 100%;
   font: 800 34px/1 var(--font-display);
+  font-size: clamp(24px, 10.4cqi, 34px);
   letter-spacing: -0.03em;
 }
 

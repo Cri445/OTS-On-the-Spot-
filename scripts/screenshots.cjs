@@ -15,6 +15,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const { WHOLE_WORLD, globeAtRest } = require('./globe-check.cjs');
 
 const [baseUrl, outDir = 'docs/screenshots', scale = '1.5'] = process.argv.slice(2);
 if (!baseUrl) {
@@ -75,6 +76,29 @@ async function guide(page, button) {
   await settle(page, 2500);
   await mapReady(page);
   await shot(page, 'city');
+
+  // Zoomed out past a continent the map is a globe, with a mark on every place that has something on.
+  await page.getByLabel('Jump to a demo city').selectOption(WHOLE_WORLD);
+  await globeAtRest(page);
+  await settle(page, 1500);
+  await shot(page, 'globe');
+
+  // Somewhere far away: the price in the money of the place, the hour on its clock. Every demo has another world
+  // of samples, so one is picked from what this one has: yen, won or rupees before the rest.
+  const far = await page.evaluate(async () => {
+    const { activities: all } = await window.otsDemo.ask('/activities');
+    const wanted = ['JPY', 'KRW', 'INR', 'BRL', 'MXN', 'THB', 'ZAR', 'TRY', 'AUD'];
+    const abroad = all.filter((a) => a.utcOffsetMinutes !== null && a.priceCents > 0 && !['USD', 'CHF', 'EUR', 'GBP'].includes(a.currency));
+    abroad.sort((a, b) => ((wanted.indexOf(a.currency) + 99) % 99) - ((wanted.indexOf(b.currency) + 99) % 99));
+    return abroad[0] ?? null;
+  });
+  if (far) {
+    await go(page, `/a/${far.id}`);
+    await page.locator('.joinbox').waitFor();
+    await settle(page, 1200);
+    await shot(page, 'far-away');
+    await go(page, '/');
+  }
   await page.getByLabel('Jump to a demo city').selectOption('new-york');
   await settle(page, 2500);
 
@@ -151,6 +175,12 @@ async function guide(page, button) {
   await settle(phone, 1800);
   await mapReady(phone);
   await shot(phone, 'phone-map');
+  await phone.getByLabel('Jump to a demo city').selectOption(WHOLE_WORLD);
+  await globeAtRest(phone);
+  await settle(phone, 1500);
+  await shot(phone, 'phone-globe');
+  await phone.getByLabel('Jump to a demo city').selectOption('new-york');
+  await settle(phone, 2500);
   await phone.locator('.viewtoggle').click();
   await phone.getByRole('link', { name: /Rooftop/ }).first().click();
   await phone.locator('.hero__photo img').waitFor();

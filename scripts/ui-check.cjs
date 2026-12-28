@@ -29,7 +29,18 @@ const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { pinsOnMap } = require('./map-pins.cjs');
-const { FACES_FROM, GLOBE_STEP, WHOLE_EARTH_SHARE, WHOLE_WORLD, flatAtRest, flatFromFor, flatNow, globeAtRest, globeNow, globeZoomFor, groundAgrees, kmBetween, middleOf, placeOnFlat, placeSeenAt, radiusAtZoom, seenAt, seenOnFlat } = require('./globe-check.cjs');
+const { FACES_FROM, GLOBE_STEP, WHOLE_EARTH_SHARE, WHOLE_WORLD, flatAtRest, flatFromFor, flatNow, globeAtRest, globeNow, globeZoomFor, groundAgrees, kmBetween, middleOf, placeOnFlat, placeSeenAt, radiusAtZoom, seenAt, seenOnFlat, skyNow } = require('./globe-check.cjs');
+
+/**
+ * OTS's own table of what is asked in each money where a dollar is asked elsewhere, as the app has it (shared/money.ts):
+ * for telling which side of a price limit an activity priced in other money falls on.
+ */
+const { highestWithin } = (() => {
+  const source = require('esbuild').transformSync(fs.readFileSync(path.join(__dirname, '..', 'shared', 'money.ts'), 'utf8'), { loader: 'ts', format: 'cjs' }).code;
+  const module = { exports: {} };
+  new Function('module', 'exports', source)(module, module.exports);
+  return module.exports;
+})();
 
 const [baseUrl, serverUrl] = process.argv.slice(2);
 if (!baseUrl) {
@@ -51,6 +62,8 @@ const LOOKED_UP = { display_name: '7 Geocoder Lane, Stubtown', address: { house_
 const FOUND = {
   'check zurich': [{ display_name: 'Lake promenade, Zürich, Switzerland', lat: '47.3662', lon: '8.5417', address: { country_code: 'ch' } }],
   'check tokyo': [{ display_name: 'Station square, Chiyoda, Tokyo, Japan', lat: '35.6812', lon: '139.7671', address: { country_code: 'jp' } }],
+  // And one in Iran, where a price runs to nine digits.
+  'check tehran': [{ display_name: 'Park gate, Tehran, Iran', lat: '35.6997', lon: '51.3380', address: { country_code: 'ir' } }],
 };
 // Far from every demo city, from the pin above and from every city the world's samples are put in (the nearest,
 // Ōsaka, is 230 km away): the middle of Kanazawa. A place with samples of the world would not offer to drop any.
@@ -75,6 +88,8 @@ const SAMPLES_PER_CITY = 20;
 const ONLY = process.env.UI_CHECK_ONLY || '';
 
 let failed = false;
+// While this is a promise, the address service does not name a pin until it settles: a slow service, made by hand.
+let namingWaits = null;
 const problems = [];
 
 function check(condition, message) {
@@ -114,14 +129,19 @@ async function openWindow(browser, size, label, { realServer = false, ...more } 
     }
   });
   await context.route(/\/\/tile\.openstreetmap\.org\//, (route) => route.fulfill({ status: 200, contentType: 'image/svg+xml', body: BLANK_TILE }));
-  await context.route(/\/\/nominatim\.openstreetmap\.org\//, (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      headers: { 'access-control-allow-origin': '*' },
-      body: JSON.stringify(route.request().url().includes('/reverse') ? LOOKED_UP : (FOUND[new URL(route.request().url()).searchParams.get('q')] ?? [])),
-    }),
-  );
+  await context.route(/\/\/nominatim\.openstreetmap\.org\//, async (route) => {
+    const naming = route.request().url().includes('/reverse');
+    if (naming && namingWaits) await namingWaits;
+    // The form may have stopped waiting for the name meanwhile.
+    await route
+      .fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'access-control-allow-origin': '*' },
+        body: JSON.stringify(naming ? LOOKED_UP : (FOUND[new URL(route.request().url()).searchParams.get('q')] ?? [])),
+      })
+      .catch(() => {});
+  });
   const page = await context.newPage();
   page.on('pageerror', (err) => problems.push(`${label}: page error: ${err.message}`));
   // With a real server the browser itself logs every refused request, and some checks provoke those on purpose.
@@ -947,9 +967,16 @@ async function globeSteps(browser, page, v, size) {
     await insideScreen(page, note, 'the note about a mark');
     await page.mouse.move(view.x, view.box.top + view.box.height - 4);
     await note.waitFor({ state: 'hidden' });
+    // Tab from the globe comes to its marks, which are one stop: at the one nearest the middle of the disc.
     await ball.focus();
     await page.keyboard.press('Tab');
-    check(await page.evaluate(() => document.activeElement?.classList.contains('globe__mark') && !document.activeElement.hidden), 'Tab from the globe should reach its first mark that shows');
+    check(await page.evaluate(() => document.activeElement?.classList.contains('globe__mark') && !document.activeElement.hidden), 'Tab from the globe should reach a mark that shows');
+    view = await globeAtRest(page);
+    const fromMiddle = (one) => Math.hypot(one.x - view.x, one.y - view.y);
+    const on = await page.evaluate(() => document.activeElement.dataset.ids);
+    const reached = view.marks.find((one) => one.ids.join(' ') === on);
+    const middlemost = Math.min(...showing(view).map(fromMiddle));
+    check(fromMiddle(reached) <= middlemost + 1, `Tab from the globe came to ${reached.name}, ${Math.round(fromMiddle(reached))} px from the middle of the disc; the nearest mark is ${Math.round(middlemost)} px from it`);
     await note.waitFor();
     await insideScreen(page, note, 'the note about a mark the keyboard is on');
   });
@@ -1011,20 +1038,22 @@ async function globeSteps(browser, page, v, size) {
       check(view.marks.flatMap((mark) => mark.ids).length === found.length, `the search finds ${found.length} activities, the globe marks ${view.marks.flatMap((mark) => mark.ids).length}`);
       await ball.focus();
       const single = () => showing(view).find((mark) => mark.ids.length === 1 && mark.ids[0] === alone.id && seenAt(view, mark).facing > 0.3);
-      // The keyboard turns the globe towards it, wherever on Earth it is. Up or down first: a place far in the south
-      // never faces a globe that looks at the north, and how far one press turns sideways depends on how near a pole
-      // the globe looks. A press that carries the globe past the place is followed by smaller ones.
-      const fine = { lat: false, lng: false };
+      // Where the globe has not turned to it by itself, the keyboard turns it there, wherever on Earth it is. Up or
+      // down first: a place far in the south never faces a globe that looks at the north, and how far one press turns
+      // sideways depends on how near a pole the globe looks. A press that carries the globe past the place is followed
+      // by smaller ones; on a small screen even a small press is a long way, so once those have gone past it twice
+      // the place is as near the middle as the keys can bring it that way, and the other way has its turn.
+      const past = { lat: 0, lng: 0 };
       const before = { lat: 0, lng: 0 };
       for (let turns = 0; turns < 60 && !single(); turns++) {
         const up = alone.lat - view.lat;
         const sideways = ((alone.lng - view.lng + 540) % 360) - 180;
-        const axis = Math.abs(up) > 15 ? 'lat' : 'lng';
+        const axis = Math.abs(up) > 15 && past.lat < 3 ? 'lat' : 'lng';
         const want = axis === 'lat' ? up : sideways;
-        if (before[axis] && Math.sign(want) !== Math.sign(before[axis])) fine[axis] = true;
+        if (before[axis] && Math.sign(want) !== Math.sign(before[axis])) past[axis] += 1;
         before[axis] = want;
         const key = axis === 'lat' ? (want > 0 ? 'ArrowUp' : 'ArrowDown') : want > 0 ? 'ArrowRight' : 'ArrowLeft';
-        await page.keyboard.press(fine[axis] ? key : `Shift+${key}`);
+        await page.keyboard.press(past[axis] ? key : `Shift+${key}`);
         await page.waitForTimeout(80);
         view = await globeAtRest(page);
       }
@@ -1037,10 +1066,22 @@ async function globeSteps(browser, page, v, size) {
       check(single().name === `${alone.title}, ${price}`, `the mark of "${alone.title}" is announced as "${single().name}", the list has its price as "${price}"`);
       check(/^· \S/.test(where), `in the list of the world a card should say where its activity is, this one says "${where}"`);
       // Pressed with the keyboard, it takes the map down to the activity and picks it there.
+      // Tab comes to the marks, and from the one it comes to the arrow keys lead to this one.
       const button = page.locator(`.globe__mark[data-ids="${alone.id}"]`);
       await ball.focus();
-      for (let tabs = 0; tabs < 30 && !(await hasFocus(button)); tabs++) await page.keyboard.press('Tab');
-      check(await hasFocus(button), `Tab from the globe never reached the mark of "${alone.title}"`);
+      await page.keyboard.press('Tab');
+      for (let presses = 0; presses < 30 && !(await hasFocus(button)); presses++) {
+        const from = await page.evaluate(() => {
+          const box = document.activeElement.getBoundingClientRect();
+          return document.activeElement.classList.contains('globe__mark') ? { x: box.left + box.width / 2, y: box.top + box.height / 2 } : null;
+        });
+        check(from, `on the way to the mark of "${alone.title}" the keyboard left the marks`);
+        const to = single();
+        const [right, down] = [to.x - from.x, to.y - from.y];
+        await page.keyboard.press(Math.abs(right) >= Math.abs(down) ? (right > 0 ? 'ArrowRight' : 'ArrowLeft') : down > 0 ? 'ArrowDown' : 'ArrowUp');
+        view = await globeAtRest(page);
+      }
+      check(await hasFocus(button), `Tab and the arrow keys never reached the mark of "${alone.title}"`);
       await page.locator('.globe__note').waitFor();
       check((await page.locator('.globe__note').innerText()).includes(price), `the note about "${alone.title}" reads "${(await page.locator('.globe__note').innerText()).replace(/\s+/g, ' ')}", without its price`);
       await page.keyboard.press('Enter');
@@ -1057,6 +1098,249 @@ async function globeSteps(browser, page, v, size) {
       await search.fill('');
       await page.keyboard.press('Escape');
     }
+  });
+
+  await step('globe: the keyboard passes the globe in a few stops, and on its marks the arrow keys step from mark to mark by where they stand', page, async () => {
+    await overHome();
+    let view = await wholeWorld();
+    check(showing(view).length >= 8, `only ${showing(view).length} marks show on the whole Earth over the home city: too few to tell an order from a jumble`);
+    /** What the keyboard is on: a mark by the activities it stands for, or one of the other things of the globe, or something outside it. */
+    const focusNow = () =>
+      page.evaluate(() => {
+        const on = document.activeElement;
+        if (!on?.closest('.explore__map .globe')) return { outside: true, what: on?.className || on?.tagName };
+        return on.classList.contains('globe__mark') ? { mark: on.dataset.ids, name: on.getAttribute('aria-label'), hidden: on.hidden } : { what: on.className };
+      });
+    const byKey = (seen) => new Map(showing(seen).map((mark) => [mark.ids.join(' '), mark]));
+    const ARROWS = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] };
+    /** How a mark lies from another for an arrow key: how far ahead, how far to the side, and how far in all with the side counting double. */
+    const lies = (from, to, [right, down]) => {
+      const [x, y] = [to.x - from.x, to.y - from.y];
+      const [ahead, beside] = [x * right + y * down, Math.abs(x * down - y * right)];
+      return { ahead, beside, far: Math.hypot(ahead, 2 * beside) };
+    };
+    /** The mark an arrow key should step to: the nearest of those that lie more that way than beside it. */
+    const nextTo = (seen, from, arrow) => {
+      let best = null;
+      for (const mark of showing(seen)) {
+        const way = lies(from, mark, ARROWS[arrow]);
+        if (mark === from || way.ahead <= 0.5 || way.beside > way.ahead) continue;
+        if (!best || way.far < best.far) best = { mark, far: way.far };
+      }
+      return best?.mark ?? null;
+    };
+
+    // Tab by Tab from the globe itself until the keyboard is past it: the marks are one stop, whatever their number.
+    await ball.focus();
+    const stops = [];
+    for (let presses = 0; presses < 60; presses++) {
+      await page.keyboard.press('Tab');
+      const on = await focusNow();
+      if (on.outside) break;
+      stops.push(on);
+    }
+    const said = stops.map((stop) => (stop.mark ? `the mark of ${stop.name}` : stop.what)).join(', ');
+    check(stops.filter((stop) => stop.mark).length === 1, `on the way past the globe Tab should stop at its marks once, it stopped at: ${said}`);
+    check(stops[0].mark && !stops[0].hidden, `the first Tab from the globe should come to a mark, it came to ${said}`);
+    check(stops.length <= 4, `it takes ${stops.length + 1} presses of Tab to get past a globe with ${showing(view).length} marks: ${said}`);
+    check((await page.locator('.explore__map .globe__mark:not([hidden])[tabindex="0"]').count()) === 1, 'more or less than one mark takes the Tab key');
+    // Every mark is still a button with a name of its own for a screen reader, and the globe says how its keys work.
+    const named = await page.locator('.explore__map .globe__mark:not([hidden])').evaluateAll((all) => all.filter((mark) => mark.tagName === 'BUTTON' && mark.getAttribute('aria-label')?.trim() && mark.getAttribute('aria-hidden') !== 'true').length);
+    check(named === showing(view).length, `${named} of the ${showing(view).length} marks that show are buttons with a name`);
+    const hint = await page.evaluate(() => document.getElementById(document.querySelector('.explore__map .globe').getAttribute('aria-describedby'))?.textContent ?? '');
+    check(/arrow keys/.test(hint) && /marks/.test(hint) && /Escape/.test(hint), `the globe describes its keys as "${hint.trim()}"`);
+
+    // Back on the marks: Shift+Tab from behind them comes to the same mark, and from there back to the globe itself.
+    await ball.focus();
+    await page.keyboard.press('Tab');
+    const first = await focusNow();
+    await page.keyboard.press('Tab');
+    check(!(await focusNow()).mark, 'Tab from a mark went to another mark');
+    await page.keyboard.press('Shift+Tab');
+    check((await focusNow()).mark === first.mark, 'Shift+Tab from behind the marks did not come back to the mark the keyboard had been on');
+    await page.keyboard.press('Shift+Tab');
+    check(await hasFocus(ball), 'Shift+Tab from a mark should go back to the globe itself');
+    await page.keyboard.press('Tab');
+
+    // From mark to mark with the arrow keys, to marks all over the disc: each press steps to the nearest mark that
+    // way and leaves the globe as it is turned. The way to each is planned from where the marks stand.
+    view = await globeAtRest(page);
+    const targets = [...showing(view)].sort((a, b) => Math.atan2(a.y - view.y, a.x - view.x) - Math.atan2(b.y - view.y, b.x - view.x)).filter((mark, i, all) => i % Math.ceil(all.length / 6) === 0);
+    let pressed = 0;
+    for (const target of targets) {
+      for (let presses = 0; presses < 40; presses++) {
+        const on = byKey(view).get((await focusNow()).mark);
+        check(on, `on the way to ${target.name} the keyboard is not on a mark that shows`);
+        if (on === target) break;
+        // The first arrow of the shortest way there.
+        const from = new Map([[on, null]]);
+        const queue = [on];
+        let key = null;
+        while (queue.length && !key) {
+          const at = queue.shift();
+          for (const arrow of Object.keys(ARROWS)) {
+            const to = nextTo(view, at, arrow);
+            if (!to || from.has(to)) continue;
+            from.set(to, from.get(at) ?? arrow);
+            if (to === target) key = from.get(to);
+            queue.push(to);
+          }
+        }
+        check(key, `no arrow keys lead from ${on.name} to ${target.name}`);
+        const wanted = nextTo(view, on, key);
+        await page.keyboard.press(key);
+        pressed++;
+        const now = await focusNow();
+        const got = byKey(view).get(now.mark);
+        check(got && got !== on, `${key} on ${on.name} should step to ${wanted.name}; the keyboard is on ${now.name ?? now.what}`);
+        // The mark it came to is that way, and no other mark that way is nearer by more than the width of a hair.
+        const way = lies(on, got, ARROWS[key]);
+        check(way.ahead > 0 && way.beside <= way.ahead + 3 && way.far <= lies(on, wanted, ARROWS[key]).far + 3, `${key} on ${on.name} stepped to ${got.name}, ${Math.round(way.ahead)} px that way and ${Math.round(way.beside)} beside it; ${wanted.name} is the nearest that way`);
+        const after = await globeNow(page);
+        check(after.lat === view.lat && after.lng === view.lng && after.zoom === view.zoom, `${key} on a mark with another mark that way turned the globe`);
+      }
+      check((await focusNow()).mark === target.ids.join(' '), `the arrow keys did not reach ${target.name}`);
+      // The mark the keyboard is on says what it is.
+      await page.locator('.globe__note').waitFor();
+    }
+    check(pressed >= 5, `only ${pressed} presses of an arrow key were tried between ${targets.length} marks`);
+
+    // Where no mark lies that way the globe turns on, as it does under the arrow keys on the globe itself, and the keyboard keeps its mark.
+    let on = byKey(view).get((await focusNow()).mark);
+    for (let presses = 0; presses < 30 && nextTo(view, on, 'ArrowRight'); presses++) {
+      await page.keyboard.press('ArrowRight');
+      on = byKey(view).get((await focusNow()).mark);
+    }
+    check(on && !nextTo(view, on, 'ArrowRight'), 'the right arrow never came to the last mark on the right');
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(250);
+    const turned = await globeAtRest(page);
+    check(wrapLng(turned.lng - view.lng) > 2, `the right arrow on the last mark on the right should turn the globe on to the east, it went from ${view.lng} to ${turned.lng}`);
+    const kept = await focusNow();
+    check(kept.mark === on.ids.join(' ') || (kept.what && !kept.outside), `after that turn the keyboard is on ${kept.name ?? kept.what}`);
+    // Shift with an arrow turns the globe from a mark as well, whatever lies that way.
+    if (kept.mark) {
+      await page.keyboard.press('Shift+ArrowLeft');
+      await page.waitForTimeout(250);
+      const back = await globeAtRest(page);
+      check(wrapLng(back.lng - turned.lng) < -2, 'Shift and the left arrow on a mark did not turn the globe');
+    }
+    // Escape leaves the marks for the globe itself.
+    await ball.focus();
+    await page.keyboard.press('Tab');
+    check((await focusNow()).mark, 'Tab from the globe did not come to a mark after it had been turned');
+    await page.keyboard.press('Escape');
+    check(await hasFocus(ball), 'Escape on a mark should bring the keyboard back to the globe itself');
+  });
+
+  await step('globe: the list of the world begins with what is featured and nearest to the middle of the globe, no title follows itself, and it follows the globe when it is turned', page, async () => {
+    await overHome();
+    let view = await wholeWorld();
+    const listed = await listedByServer();
+    const byId = new Map(listed.map((activity) => [activity.id, activity]));
+    const showList = async (wanted) => {
+      if (v.phone && ((await page.locator('.explore').getAttribute('data-view')) === 'list') !== wanted) await page.locator('.viewtoggle').click();
+    };
+    /** The cards of the list as they stand, held against the order the list of the world keeps, seen from the middle of the globe. */
+    const inOrder = async (seen, when) => {
+      await showList(true);
+      await page.locator('.explore__list .acard').first().waitFor();
+      const cards = (await page.locator('.explore__list .cards > li').evaluateAll((all) => all.map((card) => Number(card.id.replace('card-', ''))))).map((id) => byId.get(id));
+      check(cards.length === Math.min(40, listed.length) && cards.every(Boolean) && new Set(cards).size === cards.length, `${when} the list of the world shows ${cards.length} cards of ${listed.length} activities, some twice or unknown to the server`);
+      const far = (activity) => kmBetween(seen, activity);
+      // What is featured comes first, all of it before anything else.
+      const featured = listed.filter((activity) => activity.featured).length;
+      cards.forEach((card, i) => check(card.featured === i < featured, `${when} card ${i + 1} of the list of the world is "${card.title}", ${card.featured ? 'featured' : 'not featured'}; ${featured} activities are featured`));
+      for (const [i, card] of cards.entries()) {
+        const before = cards[i - 1];
+        if (!before) continue;
+        // No title follows itself: the same sample in four cities is not four lines in a row.
+        check(card.title !== before.title, `${when} "${card.title}" follows itself in the list of the world, as cards ${i} and ${i + 1}`);
+        // Nearest to the middle of the globe first. A card stands before a nearer one only to keep that one from following its own title.
+        if (card.featured === before.featured && far(before) > far(card) + 1) {
+          check(cards[i - 2]?.title === card.title, `${when} card ${i} of the list of the world, "${before.title}", is ${Math.round(far(before))} km from the middle of the globe and stands before "${card.title}", which is ${Math.round(far(card))} km from it`);
+        }
+      }
+      // And the very first is the nearest of its kind.
+      const nearest = Math.min(...listed.filter((activity) => activity.featured === cards[0].featured).map(far));
+      check(far(cards[0]) <= nearest + 1, `${when} the list of the world begins with "${cards[0].title}", ${Math.round(far(cards[0]))} km from the middle of the globe; the nearest of its kind is ${Math.round(nearest)} km from it`);
+      return cards;
+    };
+    const first = await inOrder(view, 'over the home city');
+    // The globe is turned a good way round: the list goes round with it.
+    await showList(false);
+    await ball.focus();
+    for (let presses = 0; presses < (v.phone ? 3 : 6); presses++) await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(300);
+    const turned = await globeAtRest(page);
+    check(Math.abs(wrapLng(turned.lng - view.lng)) > 60, `six presses of the right arrow turned the globe by ${Math.abs(wrapLng(turned.lng - view.lng)).toFixed(0)} degrees only`);
+    const then = await inOrder(turned, 'with the globe turned');
+    check(then[0].id !== first[0].id, `turned by ${Math.abs(wrapLng(turned.lng - view.lng)).toFixed(0)} degrees, the list of the world still begins with "${then[0].title}"`);
+    // However it is ordered, the list is as long as it was, and the button that leads to it says so.
+    check((await headingCount(WORLD_HEADING)) === listed.length, `the list says "${await page.locator('.listhead h1').textContent()}", the server lists ${listed.length}`);
+    await showList(false);
+    if (v.phone) check((await page.locator('.viewtoggle').innerText()).includes(String(listed.length)), `the button to the list reads "${await page.locator('.viewtoggle').innerText()}", the world has ${listed.length} activities`);
+  });
+
+  await step('globe: back from an activity that was opened far down the list of the world, the list is where it was left', page, async () => {
+    await overHome();
+    await wholeWorld();
+    if (v.phone) await page.locator('.viewtoggle').click();
+    const list = page.locator('.explore__list');
+    const cards = list.locator('.cards > li');
+    await cards.first().waitFor();
+    const total = await headingCount(WORLD_HEADING);
+    check(total > 45, `the world has only ${total} activities: this check needs a list that is longer than what it shows at first`);
+    check((await cards.count()) === 40, `the list of the world begins with ${await cards.count()} cards`);
+    await page.getByRole('button', { name: /^Show \d+ more$/ }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.explore__list .cards > li').length > 40);
+    const shown = await cards.count();
+    // An activity far down, in what was added: opened from there.
+    const card = cards.nth(shown - 4);
+    await card.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    const id = await card.getAttribute('id');
+    const left = await list.evaluate((el) => el.scrollTop);
+    check(left > 2000, `card ${shown - 3} of the list of the world is only ${Math.round(left)} px down the list`);
+    await card.locator('.acard').click();
+    await page.locator('.detail__head h1').waitFor();
+    await page.goBack();
+    await headingSays(WORLD_HEADING);
+    if (v.phone) check((await page.locator('.explore').getAttribute('data-view')) === 'list', 'back from an activity that was opened from the list, the phone shows the map and not the list');
+    await cards.first().waitFor();
+    await page.waitForTimeout(400);
+    check((await cards.count()) === shown, `back from an activity the list of the world shows ${await cards.count()} cards, it was left with ${shown}`);
+    const now = await list.evaluate((el) => el.scrollTop);
+    check(Math.abs(now - left) <= 2, `back from an activity the list of the world is ${Math.round(now)} px down, it was left ${Math.round(left)} px down`);
+    // The card the visitor came back from is before their eyes.
+    const [frame, back] = [await list.boundingBox(), await page.locator(`#${id}`).boundingBox()];
+    check(back && back.y + back.height > frame.y + 20 && back.y < frame.y + frame.height - 20, 'the card of the activity the visitor came back from is out of sight');
+    // The globe is as it was, too, and the list still follows it: scrolled further, it remembers that as well.
+    await globeAtRest(page);
+    await list.evaluate((el) => el.scrollBy(0, -300));
+    await page.waitForTimeout(150);
+    // A card that is in full view, so that pressing it does not scroll the list any further.
+    const inView = await list.evaluate((el) => {
+      const frame = el.getBoundingClientRect();
+      return [...el.querySelectorAll('.cards > li')].find((one) => one.getBoundingClientRect().top > frame.top + 80 && one.getBoundingClientRect().bottom < frame.bottom - 120)?.id;
+    });
+    check(inView, 'no card of the list of the world is in full view');
+    await page.locator(`#${inView} .acard`).click();
+    await page.locator('.detail__head h1').waitFor();
+    await page.goBack();
+    await headingSays(WORLD_HEADING);
+    await cards.first().waitFor();
+    await page.waitForTimeout(400);
+    const again = await list.evaluate((el) => el.scrollTop);
+    check(Math.abs(again - (left - 300)) <= 2, `back a second time the list of the world is ${Math.round(again)} px down, it was left ${Math.round(left - 300)} px down`);
+    // A city and the world again is a new look at the world: the list begins at its beginning.
+    await showMap();
+    await v.jumpTo((await picker.locator('option').evaluateAll((all) => all.map((option) => option.value).filter(Boolean)))[0]);
+    await wholeWorld();
+    if (v.phone) await page.locator('.viewtoggle').click();
+    await cards.first().waitFor();
+    check((await cards.count()) === 40, `picked anew, the list of the world begins with ${await cards.count()} cards`);
+    await showMap();
   });
 
   await step('globe: "The whole world" shows the whole Earth, a city leaves it again, and coming back from an activity finds the globe as it was', page, async () => {
@@ -1103,6 +1387,254 @@ async function globeSteps(browser, page, v, size) {
     await page.getByRole('button', { name: 'Go to my location' }).click();
     const there = await flatAtRest(page);
     check(kmBetween(there, { lat: NOWHERE.latitude, lng: NOWHERE.longitude }) < 5, `"Go to my location" from the globe ended over ${there.lat.toFixed(2)}, ${there.lng.toFixed(2)}`);
+  });
+
+  await step('globe: "See the whole world", asked for where nothing is on, shows the whole Earth in place of the list, with the keyboard on the globe', page, async () => {
+    await overHome();
+    // The visitor's "own location" is the middle of the ocean here.
+    await page.getByRole('button', { name: 'Go to my location' }).click();
+    const empty = page.locator('.explore__list .empty', { hasText: 'Nothing in this part of the map' });
+    await empty.waitFor({ state: 'attached' });
+    if (v.phone) await page.locator('.viewtoggle').click();
+    const button = empty.getByRole('button', { name: 'See the whole world' });
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await headingSays(WORLD_HEADING);
+    const view = await globeAtRest(page);
+    const whole = (WHOLE_EARTH_SHARE / 2) * Math.min(view.box.width, view.box.height);
+    check(Math.abs(view.radius - whole) < 1.5, `"See the whole world" shows a globe with a radius of ${view.radius} px, the whole Earth on this map is ${whole.toFixed(1)}`);
+    // The visitor is looking at it: on a phone the list that held the button has made way for the map.
+    check((await page.locator('.explore').getAttribute('data-view')) === 'map', 'after "See the whole world" the list is still up');
+    const top = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('.globe, .explore__list')?.className ?? 'something else', [view.x, view.y]);
+    check(/\bglobe\b/.test(top), `in the middle of the map, where the Earth should be seen, is ${top}`);
+    // And the keyboard is on the globe, not on nothing: the arrow keys turn it.
+    const on = await page.evaluate(() => document.activeElement?.className || document.activeElement?.tagName);
+    check(await hasFocus(ball), `after "See the whole world" the keyboard is on ${on}`);
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(300);
+    const after = await globeAtRest(page);
+    check(Math.abs(wrapLng(after.lng - view.lng)) > 5, 'the right arrow did not turn the globe after "See the whole world"');
+  });
+
+  await step('globe: a search that finds something on the far side only turns the globe to face it, but not under a hand that is turning it, and not when the same question is answered again', page, async () => {
+    const search = page.getByLabel('Search activities');
+    const countSays = (n) => page.waitForFunction((count) => new RegExp(`^${count} activit(?:y|ies) around the world$`).test(document.querySelector('.listhead h1')?.textContent ?? ''), n);
+    /** Turn the globe with the arrow keys towards a place until it shows what is asked of it. */
+    const turnUntil = async (place, done) => {
+      await ball.focus();
+      let view = await globeAtRest(page);
+      for (let turns = 0; turns < 60 && !done(view); turns++) {
+        const up = place.lat - view.lat;
+        await page.keyboard.press(Math.abs(up) > 20 ? (up > 0 ? 'ArrowUp' : 'ArrowDown') : wrapLng(place.lng - view.lng) > 0 ? 'ArrowRight' : 'ArrowLeft');
+        await page.waitForTimeout(80);
+        view = await globeAtRest(page);
+      }
+      return view;
+    };
+    const sameView = (a, b) => Math.abs(a.lat - b.lat) < 0.01 && Math.abs(wrapLng(a.lng - b.lng)) < 0.01 && Math.abs(a.zoom - b.zoom) < 0.01;
+    /** The globe has set off, or a mark is in sight already. A globe that does neither is found out by the check that follows. */
+    const onItsWay = () =>
+      page.waitForFunction(() => document.querySelector('.explore__map .globe')?.dataset.rest === 'false' || document.querySelectorAll('.explore__map .globe__mark:not([hidden])').length > 0, null, { timeout: 4000 }).catch(() => {});
+    try {
+      await overHome();
+      let view = await wholeWorld();
+      const listed = await listedByServer();
+      // Something that is found in one part of the world only, whatever world this demo has made up.
+      const counts = new Map();
+      for (const activity of listed) counts.set(activity.title, (counts.get(activity.title) ?? 0) + 1);
+      let found = null;
+      let title = null;
+      for (const candidate of [...counts.keys()].sort((a, b) => counts.get(a) - counts.get(b)).slice(0, 12)) {
+        const answer = await listedByServer(`?q=${encodeURIComponent(candidate)}`);
+        if (answer.length && answer.every((activity) => kmBetween(activity, answer[0]) < 2000)) [found, title] = [answer, candidate];
+        if (found) break;
+      }
+      check(found, 'no title of this world is found in one part of it only');
+      const middle = middleOf(found);
+      const farSide = { lat: -middle.lat, lng: wrapLng(middle.lng + 180) };
+      const allBehind = (seen) => found.every((activity) => seenAt(seen, activity).facing < -0.2);
+      /** The marks of what was found that are seen well: facing the visitor, clear of the edge of the disc, inside the globe's box. */
+      const inSight = (seen) =>
+        showing(seen).filter((mark) => mark.ids.some((id) => found.some((activity) => activity.id === id)) && seenAt(seen, mark).facing >= 0.3 && Math.abs(mark.x - seen.x) < seen.box.width / 2 - 20 && Math.abs(mark.y - seen.y) < seen.box.height / 2 - 20);
+      view = await turnUntil(farSide, allBehind);
+      check(allBehind(view), `the arrow keys did not bring "${title}" to the far side: the globe looks at ${view.lat}, ${view.lng}`);
+
+      // The search: all that is found is on the far side, so the globe turns to it, as far in as it was.
+      const turned = await watchGlobeViews(page);
+      await search.fill(title);
+      await countSays(found.length);
+      await onItsWay();
+      let after = await globeAtRest(page);
+      check(inSight(after).length > 0, `"${title}" was searched for with all ${found.length} of it on the far side: the globe looks at ${after.lat.toFixed(1)}, ${after.lng.toFixed(1)}, and ${middle.lat.toFixed(1)}, ${middle.lng.toFixed(1)} is where it is`);
+      check(Math.abs(after.zoom - view.zoom) < 0.01, `the turn to what was found changed the zoom from ${view.zoom} to ${after.zoom}`);
+      check((await turned()).length >= 3, 'the globe did not fly to what was found, it was simply there');
+
+      // The search is cleared: what is in view is part of the answer, and the globe stays.
+      await search.fill('');
+      await countSays(listed.length);
+      await page.waitForTimeout(600);
+      check(sameView(await globeAtRest(page), after), 'clearing the search turned the globe, with a part of the answer in view');
+
+      // The same question answered again turns nothing: the visitor has turned away from what was found, and a
+      // filter is switched on and off again before the list asks, so that it asks what it asked before.
+      await search.fill(title);
+      await countSays(found.length);
+      view = await turnUntil(farSide, allBehind);
+      check(allBehind(view), `the arrow keys did not bring "${title}" to the far side again: the globe looks at ${view.lat}, ${view.lng}`);
+      const pressed = await page.evaluate(async () => {
+        const chip = document.querySelector('.chiprow .chip');
+        chip.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const on = chip.getAttribute('aria-pressed');
+        chip.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        return [on, chip.getAttribute('aria-pressed')];
+      });
+      check(pressed[0] === 'true' && pressed[1] === 'false', `a filter pressed twice was ${pressed[0]} and then ${pressed[1]}`);
+      await page.waitForTimeout(900);
+      await countSays(found.length);
+      check(sameView(await globeAtRest(page), view), 'the same question answered again turned the globe away from where the visitor had put it');
+
+      // While the visitor is turning the globe it is theirs: the answer waits until they let go.
+      await search.fill('');
+      await countSays(listed.length);
+      await page.waitForTimeout(600);
+      view = await turnUntil(farSide, allBehind);
+      check(allBehind(view), `the arrow keys did not bring "${title}" to the far side a third time: the globe looks at ${view.lat}, ${view.lng}`);
+      const grip = { x: view.x + 30, y: view.y - 20 };
+      await page.mouse.move(grip.x, grip.y);
+      await page.mouse.down();
+      await page.mouse.move(grip.x + 12, grip.y, { steps: 3 });
+      await page.waitForTimeout(150);
+      const held = await globeNow(page);
+      await search.fill(title);
+      await countSays(found.length);
+      await page.waitForTimeout(700);
+      const still = await globeNow(page);
+      check(sameView(still, held), `the globe turned under the pointer that held it: from ${held.lat}, ${held.lng} to ${still.lat}, ${still.lng}`);
+      await page.mouse.up();
+      await onItsWay();
+      after = await globeAtRest(page);
+      check(inSight(after).length > 0, `let go of, the globe did not turn to "${title}": it looks at ${after.lat.toFixed(1)}, ${after.lng.toFixed(1)}`);
+
+      // On a phone the search field and the filters lie over the top of the map. What is found under them is not
+      // in sight either: closer in, with the only activity that is found there, the globe turns it out from under them.
+      if (v.phone) {
+        await search.fill('');
+        await countSays(listed.length);
+        await page.waitForTimeout(600);
+        await ball.focus();
+        for (let steps = 0; steps < 3; steps++) await page.keyboard.press('=');
+        await page.waitForTimeout(300);
+        view = await globeAtRest(page);
+        const bar = await page.locator('.explore__filters').boundingBox();
+        check(view.y - view.radius < bar.y, `three steps in, the Earth does not reach all the way under the filters: its top is at ${Math.round(view.y - view.radius)}, their upper edge at ${Math.round(bar.y)}`);
+        // Something that only one search finds, brought under the filters with the arrow keys: sideways first, then up the disc.
+        let hidden = null;
+        for (const candidate of listed.filter((activity) => counts.get(activity.title) === 1 && activity.lat > -45 && activity.lat < 55).slice(0, 8)) {
+          if ((await listedByServer(`?q=${encodeURIComponent(candidate.title)}`)).length === 1) hidden = candidate;
+          if (hidden) break;
+        }
+        check(hidden, 'no activity of this world is the only one a search for its title finds');
+        const under = (seen) => {
+          const at = seenAt(seen, hidden);
+          const [x, y] = [seen.x + at.x, seen.y + at.y];
+          return at.facing >= 0.34 && x > bar.x + 30 && x < bar.x + bar.width - 30 && y > bar.y + 12 && y < bar.y + bar.height - 12;
+        };
+        for (let presses = 0; presses < 60 && !under(view); presses++) {
+          const sideways = wrapLng(hidden.lng - view.lng);
+          const at = seenAt(view, hidden);
+          // The right and left arrows turn the globe until the place is near its middle line; the up arrow brings what is too high down the disc, the down arrow the rest up.
+          const tooHigh = view.y + at.y < bar.y + 12 || (at.facing < 0.34 && at.y < 0);
+          const key = Math.abs(sideways) > 14 / Math.max(0.3, Math.cos((view.lat * Math.PI) / 180)) ? (sideways > 0 ? 'ArrowRight' : 'ArrowLeft') : tooHigh ? 'ArrowUp' : 'ArrowDown';
+          await page.keyboard.press(key);
+          await page.waitForTimeout(80);
+          view = await globeAtRest(page);
+        }
+        check(under(view), `the arrow keys did not bring "${hidden.title}" under the filters: it is at ${Math.round(view.x + seenAt(view, hidden).x)}, ${Math.round(view.y + seenAt(view, hidden).y)}, and they end at ${Math.round(bar.y + bar.height)}`);
+        await search.fill(hidden.title);
+        await countSays(1);
+        await onItsWay();
+        after = await globeAtRest(page);
+        const mark = showing(after).find((one) => one.ids.includes(hidden.id));
+        check(mark && seenAt(after, mark).facing >= 0.3 && mark.y > bar.y + bar.height + 8, `"${hidden.title}" was found under the filters and the globe left it there: its mark is at ${mark ? `${Math.round(mark.x)}, ${Math.round(mark.y)}` : 'no place that shows'}, the filters end at ${Math.round(bar.y + bar.height)}`);
+      }
+    } finally {
+      await page.mouse.up();
+      await showMap();
+      await search.fill('');
+    }
+  });
+
+  await step('globe: a still field of stars lies around the Earth and never on it, is painted once, and is the same on every visit', page, async () => {
+    await overHome();
+    let view = await wholeWorld();
+    const first = await skyNow(page);
+    check(first, 'the globe has no field of stars');
+    check(first.under, 'the stars should lie under the Earth, which covers whatever of them is behind it');
+    // Around the whole Earth there is sky, and in it a few stars: enough to be seen, few enough to be felt more than seen.
+    check(first.stars >= 12, `the sky around the whole Earth has ${first.stars} stars`);
+    const share = first.beside / first.sky;
+    check(first.beside >= 30 && share < 0.004, `${first.beside} of the ${first.sky} pixels of sky beside the Earth are lit by a star (${(share * 100).toFixed(2)}%): the field should be there, and sparse`);
+    check(first.bright >= 1 && first.faint >= 10, `beside the Earth ${first.bright} pixels are bright and ${first.faint} faint: the stars should be of more than one brightness`);
+    check(first.uncovered === 0, `${first.uncovered} pixels of a star lie where the Earth is and show through it`);
+
+    // Nothing about the stars moves: turning the globe, zooming it and dragging it paints the Earth and leaves the sky alone.
+    await page.evaluate(() => {
+      window.skyPaints = 0;
+      if (window.skyPaintsCounted) return;
+      window.skyPaintsCounted = true;
+      const clear = CanvasRenderingContext2D.prototype.clearRect;
+      CanvasRenderingContext2D.prototype.clearRect = function (...box) {
+        if (this.canvas.classList.contains('globe__stars')) window.skyPaints++;
+        return clear.apply(this, box);
+      };
+    });
+    await ball.focus();
+    for (const key of ['ArrowRight', 'ArrowDown', '=', 'Shift+ArrowLeft', '-']) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(80);
+      view = await globeAtRest(page);
+      const now = await skyNow(page);
+      check(now.mark === first.mark, `after "${key}" the stars are not where they were`);
+      check(now.uncovered === 0, `after "${key}" ${now.uncovered} pixels of a star show through the Earth`);
+    }
+    const grab = await freePoint(page, view, [{ x: 0, y: view.radius * 0.4 }, { x: view.radius * 0.3, y: view.radius * 0.3 }, { x: -view.radius * 0.3, y: view.radius * 0.3 }], GLOBE_GROUND);
+    await page.mouse.move(view.x + grab.x, view.y + grab.y);
+    await page.mouse.down();
+    await page.mouse.move(view.x + grab.x - view.radius * 0.3, view.y + grab.y, { steps: 6 });
+    await page.mouse.up();
+    await globeAtRest(page);
+    check((await page.evaluate(() => window.skyPaints)) === 0, `turning, zooming and dragging the globe painted the stars ${await page.evaluate(() => window.skyPaints)} times: they are a still picture`);
+    await page.waitForTimeout(500);
+    check((await page.evaluate(() => window.skyPaints)) === 0, 'the stars were painted while nothing changed');
+
+    // A map of another size has more or less sky around the same stars, and the size it had gets the sky it had.
+    try {
+      await page.setViewportSize({ width: size.viewport.width - 40, height: size.viewport.height - 90 });
+      await page.waitForFunction((before) => document.querySelector('.explore__map .globe__stars')?.height !== before, first.height);
+      await globeAtRest(page);
+      const other = await skyNow(page);
+      check(other.mark !== first.mark && other.stars > 0 && other.uncovered === 0, `on a smaller map the sky has ${other.stars} stars, ${other.uncovered} of their pixels showing through the Earth`);
+      check((await page.evaluate(() => window.skyPaints)) >= 1, 'the map changed its size and the stars were not painted for it');
+    } finally {
+      await page.setViewportSize(size.viewport);
+    }
+    await page.waitForFunction((before) => document.querySelector('.explore__map .globe__stars')?.height === before, first.height);
+    await globeAtRest(page);
+    check((await skyNow(page)).mark === first.mark, 'back at the size it had, the map does not have the sky it had');
+
+    // The same sky on every visit: after the page is loaded anew, and after the globe has gone and come back.
+    await page.reload();
+    await pins(page).first().waitFor({ state: 'attached', timeout: 30_000 });
+    await overHome();
+    await wholeWorld();
+    check((await skyNow(page)).mark === first.mark, 'after the page was loaded anew the stars are not the same stars');
+    const city = (await picker.locator('option').evaluateAll((all) => all.map((option) => option.value))).find((value) => value && value !== WHOLE_WORLD);
+    await v.jumpTo(city);
+    check((await skyNow(page)) === null, 'the stars are still there over the flat map');
+    await wholeWorld();
+    check((await skyNow(page)).mark === first.mark, 'the globe came back with other stars');
   });
 
   await step('globe: on every size of screen nothing is wider than the screen, and nothing lies on the Earth or on anything else', page, async () => {
@@ -1159,6 +1691,76 @@ async function globeSteps(browser, page, v, size) {
     }
   });
 
+  await step('globe: when the window changes its size or the phone is turned, the whole Earth fits its new box, turned as it was, and half-way in it stays half-way in', page, async () => {
+    const turned = { width: size.viewport.height, height: size.viewport.width };
+    const others = v.phone ? [turned, { width: 360, height: 740 }, { width: 740, height: 360 }] : [{ width: 900, height: 600 }, { width: 1920, height: 1080 }, { width: 700, height: 800 }];
+    /** The globe once its box has the size that goes with a size of window, and it has come to rest there. */
+    const resized = async (screen) => {
+      const before = (await globeNow(page)).box;
+      await page.setViewportSize(screen);
+      await page.waitForFunction(
+        ([width, height]) => {
+          const box = document.querySelector('.explore__map .globe')?.getBoundingClientRect();
+          return box && (box.width !== width || box.height !== height);
+        },
+        [before.width, before.height],
+      );
+      return globeAtRest(page);
+    };
+    const inBox = (view) => view.x - view.radius >= view.box.left - 0.5 && view.x + view.radius <= view.box.left + view.box.width + 0.5 && view.y - view.radius >= view.box.top - 0.5 && view.y + view.radius <= view.box.top + view.box.height + 0.5;
+    try {
+      await overHome();
+      let view = await wholeWorld();
+      const first = view;
+      for (const screen of [...others, size.viewport]) {
+        view = await resized(screen);
+        const on = `after the window became ${screen.width}x${screen.height}`;
+        const whole = (WHOLE_EARTH_SHARE / 2) * Math.min(view.box.width, view.box.height);
+        check(Math.abs(view.radius - whole) < 1.5, `${on} the Earth has a radius of ${view.radius} px in a box of ${Math.round(view.box.width)}x${Math.round(view.box.height)}: the whole Earth there is ${whole.toFixed(1)}`);
+        check(inBox(view), `${on} the Earth is cropped by its box`);
+        check(Math.abs(view.lat - first.lat) < 0.01 && Math.abs(wrapLng(view.lng - first.lng)) < 0.01, `${on} the globe looks at ${view.lat}, ${view.lng}; before it looked at ${first.lat}, ${first.lng}`);
+        check(view.flatFrom === flatFromFor(view.box.width, view.box.height), `${on} the flat map would take over at zoom ${view.flatFrom}, a map of that size hands over at ${flatFromFor(view.box.width, view.box.height)}`);
+        if (screen.width > 860) check((await page.locator('.globe__zoomout').getAttribute('aria-disabled')) === 'true', `${on} the zoom-out button does not say it has run out, with the whole Earth in view`);
+        await fitsScreen(page, `the globe ${on}`);
+      }
+      check(Math.abs(view.zoom - first.zoom) < 0.01, `back at the first size the globe is at zoom ${view.zoom}, it was at ${first.zoom}`);
+
+      // Half-way in: as far in as it was, between the whole Earth and the flat map's scale, and never handed to the flat map by a resize.
+      await ball.focus();
+      await page.keyboard.press('=');
+      await page.keyboard.press('=');
+      await page.waitForTimeout(300);
+      view = await globeAtRest(page);
+      const depthOf = (seen) => {
+        const whole = Math.log2((2 * Math.PI * (WHOLE_EARTH_SHARE / 2) * Math.min(seen.box.width, seen.box.height)) / 256);
+        return (seen.zoom - whole) / (globeZoomFor(seen.flatFrom, seen.lat) - whole);
+      };
+      const depth = depthOf(view);
+      check(depth > 0.2 && depth < 0.9, `two steps in from the whole Earth the globe is ${depth.toFixed(2)} of the way to the flat map: this check needs it in between`);
+      for (const screen of [...others, size.viewport]) {
+        const next = await resized(screen);
+        const on = `half-way in, after the window became ${screen.width}x${screen.height}`;
+        check(Math.abs(depthOf(next) - depth) < 0.02, `${on} the globe is ${depthOf(next).toFixed(2)} of the way in, it was ${depth.toFixed(2)}`);
+        check(Math.abs(next.lat - view.lat) < 0.01 && Math.abs(wrapLng(next.lng - view.lng)) < 0.01, `${on} the globe looks at ${next.lat}, ${next.lng}; before it looked at ${view.lat}, ${view.lng}`);
+        const flat = await flatNow(page);
+        check(flat.hidden && flat.inert, `${on} the flat map is up`);
+      }
+
+      // Left with the whole Earth in view for an activity, and back in a window of another size: the whole Earth again.
+      await wholeWorld();
+      if (v.phone) await page.locator('.viewtoggle').click();
+      await page.locator('.explore__list .acard').first().click();
+      await page.locator('.detail__head h1').waitFor();
+      await page.setViewportSize(others[0]);
+      await page.goBack();
+      const again = await globeAtRest(page);
+      check(Math.abs(again.radius - (WHOLE_EARTH_SHARE / 2) * Math.min(again.box.width, again.box.height)) < 1.5 && inBox(again), `back from an activity in a window of ${others[0].width}x${others[0].height} the Earth has a radius of ${again.radius} px in a box of ${Math.round(again.box.width)}x${Math.round(again.box.height)}`);
+    } finally {
+      await page.setViewportSize(size.viewport);
+      await showMap();
+    }
+  });
+
   {
     // A visitor who has asked their system for less motion, in a window of their own; and beside it the same moves with motion, to show the check can tell.
     const calm = await openWindow(browser, size, `${size.name}, reduced motion`, { reducedMotion: 'reduce' });
@@ -1197,6 +1799,27 @@ async function globeSteps(browser, page, v, size) {
         seen.gliding = (await views()).length;
         // What the style sheets animate around the globe: how long the longest of it takes, in milliseconds.
         seen.styled = await p.evaluate(() => Math.max(0, ...document.getAnimations().filter((animation) => animation.effect?.target?.closest?.('.explore__map')).map((animation) => Number(animation.effect.getComputedTiming().duration) || 0)));
+        // A search for something that is on the far side only: the globe turns to it.
+        const now = await globeAtRest(p);
+        const ask = (query) => p.evaluate((q) => window.otsDemo.ask(`/activities${q}`), query);
+        let behind = null;
+        for (const activity of (await ask('')).activities.filter((one) => seenAt(now, one).facing < -0.3).slice(0, 12)) {
+          const found = (await ask(`?q=${encodeURIComponent(activity.title)}`)).activities;
+          if (found.every((one) => seenAt(now, one).facing < -0.2)) behind = { title: activity.title, found };
+          if (behind) break;
+        }
+        check(behind, 'nothing of this world is found on the far side only');
+        // The marks are made anew for the answer, which the watch notes with the view the globe still has: that one is no move.
+        await views();
+        const before = await p.evaluate(() => ['lat', 'lng', 'zoom'].map((name) => document.querySelector('.explore__map .globe').dataset[name]).join(' '));
+        await p.getByLabel('Search activities').fill(behind.title);
+        await p.waitForFunction((count) => new RegExp(`^${count} activit(?:y|ies) around the world$`).test(document.querySelector('.listhead h1')?.textContent ?? ''), behind.found.length);
+        await p.waitForTimeout(1200);
+        seen.finding = (await views()).filter((view) => view !== before).length;
+        const turned = await globeAtRest(p);
+        seen.found = behind.found.some((one) => seenAt(turned, one).facing >= 0.3);
+        await p.getByLabel('Search activities').fill('');
+        await p.waitForFunction((count) => !new RegExp(`^${count} activit`).test(document.querySelector('.listhead h1')?.textContent ?? ''), behind.found.length);
         return seen;
       };
       await calm.page.goto(`${baseUrl}?nointro`);
@@ -1207,8 +1830,9 @@ async function globeSteps(browser, page, v, size) {
       check(still.zooming <= 1, `with less motion asked for, one press of the plus key took the globe through ${still.zooming} views`);
       check(still.gliding === 0, `with less motion asked for, the globe turned on by itself after a drag (${still.gliding} views)`);
       check(still.styled <= 1, `with less motion asked for, something around the globe is animated for ${still.styled} ms`);
+      check(still.found && still.finding === 1, `with less motion asked for, the globe should be turned to what a search found at once: it passed through ${still.finding} views and what was found ${still.found ? 'faces' : 'does not face'} the visitor`);
       const lively = await moves(page, v);
-      check(lively.arriving >= 4 && lively.turning >= 3 && lively.zooming >= 3 && lively.gliding >= 3, `without that wish the same moves should animate; the globe passed through ${JSON.stringify(lively)} views`);
+      check(lively.arriving >= 4 && lively.turning >= 3 && lively.zooming >= 3 && lively.gliding >= 3 && lively.finding >= 3 && lively.found, `without that wish the same moves should animate; the globe passed through ${JSON.stringify(lively)} views`);
     });
     await calm.context.close();
   }
@@ -1261,8 +1885,13 @@ async function globeSteps(browser, page, v, size) {
       const turned = await globeAtRest(p);
       check(wrapLng(turned.lng - up.lng) < -2, `a finger moved to the right should turn the globe to show what lies west, it turned ${wrapLng(turned.lng - up.lng).toFixed(1)} degrees`);
 
-      // Two taps zoom in, as on the flat map.
-      const tapAt = await freePoint(p, turned, [{ x: 30, y: 100 }, { x: -60, y: 110 }, { x: 50, y: -90 }], GLOBE_GROUND);
+      // Two taps zoom in, as on the flat map. The browser aims a finger that comes down just beside something that
+      // takes a press at that thing, so a tap that is meant for the ground keeps well clear of every mark.
+      const clear = [{ x: 30, y: 100 }, { x: -60, y: 110 }, { x: 50, y: -90 }]
+        .concat([110, 70, 140, 40].flatMap((far) => [0, 1, 2, 3, 4, 5, 6, 7].map((eighth) => ({ x: Math.round(far * Math.cos((eighth * Math.PI) / 4)), y: Math.round(far * Math.sin((eighth * Math.PI) / 4)) }))))
+        .filter((off) => Math.hypot(off.x, off.y) < turned.radius - 20 && showing(turned).every((mark) => Math.hypot(mark.x - (turned.x + off.x), mark.y - (turned.y + off.y)) > 48));
+      check(clear.length, `no point of the globe is 48 px clear of all ${showing(turned).length} marks that show`);
+      const tapAt = await freePoint(p, turned, clear, GLOBE_GROUND);
       await p.touchscreen.tap(turned.x + tapAt.x, turned.y + tapAt.y);
       await p.waitForTimeout(90);
       await p.touchscreen.tap(turned.x + tapAt.x, turned.y + tapAt.y);
@@ -1413,6 +2042,13 @@ async function demoVisit(browser, size) {
     check((await spaced(note)) === 'The price is now in Japanese yen, not Swiss francs: your pin is in Japan. Check the amount.', `after the move to Tokyo the form says "${await spaced(note)}"`);
     check((await spaced(proceed)) === 'Continue · ¥150', `in Tokyo a listing should cost ¥150, the button says "${await spaced(proceed)}"`);
     await insideScreen(page, note, 'the note about the currency');
+    // There is no half yen: the form says so beside the field at once, not only when it is sent, and the preview does not call it free.
+    const fix = page.locator('#price-fix');
+    check((await fix.count()) === 1 && (await spaced(fix)) === '12.5 cannot be a price in Japanese yen. Type a whole number, like 1800.', `with 12.5 beside JPY the form should say at once what to type, it says "${(await fix.count()) ? await spaced(fix) : 'nothing'}"`);
+    check((await price.getAttribute('aria-invalid')) === 'true' && (await price.getAttribute('aria-describedby')) === 'price-money price-fix', 'a price that cannot be yen should be marked as wrong, and described by what the form says about it');
+    if (await fix.count()) await insideScreen(page, fix, 'what to type instead of 12.5');
+    const previewed = (await page.locator('.summary .tag').allInnerTexts()).map((text) => text.trim());
+    check(previewed.includes('Price?') && !previewed.includes('Free'), `with a price that cannot be read the preview should ask for it, its tags say ${previewed.join(', ')}`);
 
     // Yen have no smaller unit, and their own limits.
     await page.getByLabel('Title', { exact: true }).fill(`Priced in yen ${stamp}`);
@@ -1426,6 +2062,7 @@ async function demoVisit(browser, size) {
     await price.fill('1800');
     // Typed again, the price has been looked at: the note goes back to saying where the pin is.
     check((await spaced(note)) === 'Your pin is in Japan, so guests pay in Japanese yen.' && (await note.getAttribute('role')) === null, `with the price typed again the form says "${await spaced(note)}"`);
+    check((await price.getAttribute('aria-invalid')) === null && (await price.getAttribute('aria-describedby')) === 'price-money' && (await page.locator('#price-fix').count()) === 0, 'a price typed again in yen should no longer be marked as wrong');
     check((await spaced(page.locator('.breakdown'))).includes('You get per guest ¥1,710'), `1,800 yen should pay the host ¥1,710, the form says "${await spaced(page.locator('.breakdown'))}"`);
 
     // The listing fee is charged in yen, and the activity is on the map in yen.
@@ -1454,6 +2091,161 @@ async function demoVisit(browser, size) {
     await v.go('/wallet');
     await page.locator('.entries li', { hasText: 'Listing fee' }).first().waitFor();
     check((await spaced(page.locator('.entries li', { hasText: `Priced in yen ${stamp}` }).locator('.entries__amount'))) === '−¥150', 'the wallet should list the listing fee as −¥150');
+  });
+
+  await step('host form: a price typed in one money is never sent in another before the host has looked at it', page, async () => {
+    await v.go('/wallet');
+    await page.getByRole('heading', { name: 'Wallet' }).waitFor();
+    await v.go('/host');
+    const code = page.locator('.moneyinput span');
+    const price = page.locator('.moneyinput input');
+    const note = page.locator('#price-money');
+    const changed = page.locator('.moneynote--changed');
+    const complaint = page.locator('.hostform').getByRole('alert');
+    const proceed = page.getByRole('button', { name: /^Continue/ });
+    const sheet = page.getByRole('dialog', { name: 'Put it on the map' });
+    const shows = (currency) => page.waitForFunction((want) => document.querySelector('.moneyinput span')?.textContent === want, currency);
+    const spaced = async (locator) => (await locator.innerText()).replace(/\s+/g, ' ').trim();
+    const title = `Carried over ${stamp}`;
+    await price.waitFor();
+    const startOver = page.getByRole('button', { name: 'Start over' });
+    if (await startOver.count()) await startOver.click();
+    await page.waitForFunction(() => !document.querySelector('.map-canvas--picker .pin-dot'));
+    await page.getByLabel('Title', { exact: true }).fill(title);
+    await page.getByRole('radio', { name: 'Party', exact: true }).click();
+    await page.getByRole('radio', { name: /Lively/ }).click();
+
+    // 200 francs, and then the pin goes to Japan. 200 is a price in yen too: about a hundredth of what was meant.
+    await v.pinAt('check zurich');
+    await shows('CHF');
+    await price.fill('200');
+    await v.pinAt('check tokyo');
+    await shows('JPY');
+    const keepIt = changed.getByRole('button', { name: 'Keep ¥200', exact: true });
+    const whatNow = page.locator('#price-fix');
+    await keepIt.waitFor();
+    // One look tells what happened to the price and what to do: the number as it was typed, the money it was typed
+    // for, and the two ways on. The field is described by all of it, and is not called wrong: 200 can be yen.
+    check((await spaced(note)) === 'The price is now in Japanese yen, not Swiss francs: your pin is in Japan. Check the amount.', `after the move to Tokyo the form says "${await spaced(note)}"`);
+    check((await spaced(whatNow)) === '200 was set in Swiss francs. Type the price in Japanese yen, or keep the number.', `under it the form should say what to do about the 200, it says "${await spaced(whatNow)}"`);
+    check((await price.getAttribute('aria-describedby')) === 'price-money price-fix' && (await price.getAttribute('aria-invalid')) === null, 'the price field should be described by the note and by what to do, and not be marked as wrong');
+    await insideScreen(page, changed, 'the note about the price that was typed in other money');
+    await insideScreen(page, keepIt, 'the button that keeps the number');
+    const noteBox = await changed.boundingBox();
+    const keepBox = await keepIt.boundingBox();
+    check(keepBox.x >= noteBox.x && keepBox.x + keepBox.width <= noteBox.x + noteBox.width + 0.5 && keepBox.height >= 32, `the button that keeps the number should lie inside the note and be big enough for a finger, it is ${Math.round(keepBox.width)} by ${Math.round(keepBox.height)} px`);
+    await proceed.click();
+    await complaint.filter({ hasText: 'The price was set in Swiss francs. Type it in Japanese yen, or press "Keep ¥200" under the price.' }).waitFor();
+    check((await sheet.count()) === 0, 'a price typed in francs got as far as the payment in yen without having been looked at');
+
+    // Free is free in any money: a price of nothing is not asked about, and neither is an empty one.
+    await price.fill('0');
+    check((await changed.count()) === 0, 'a price of 0 was typed: there is nothing to ask about');
+    await v.pinAt('check zurich');
+    await shows('CHF');
+    await v.pinAt('check tokyo');
+    await shows('JPY');
+    check((await changed.count()) === 0 && (await spaced(note)) === 'Your pin is in Japan, so guests pay in Japanese yen.', `with a price of 0 the move to Japan should ask nothing, the form says "${await spaced(note)}"`);
+    await v.pinAt('check zurich');
+    await shows('CHF');
+    await price.fill('200');
+    await v.pinAt('check tokyo');
+    await shows('JPY');
+    await keepIt.waitFor();
+
+    // Put away and brought back, the form still knows that the 200 were francs.
+    await v.go('/wallet');
+    await page.getByRole('heading', { name: 'Wallet' }).waitFor();
+    await v.go('/host');
+    await shows('JPY');
+    check((await price.inputValue()) === '200', `the draft should come back with 200 in the price, it has "${await price.inputValue()}"`);
+    await keepIt.waitFor();
+    check((await spaced(note)) === 'The price is now in Japanese yen, not Swiss francs: your pin is in Japan. Check the amount.', `brought back, the form says "${await spaced(note)}"`);
+    await proceed.click();
+    await complaint.filter({ hasText: 'The price was set in Swiss francs.' }).waitFor();
+    check((await sheet.count()) === 0, 'a draft with a price in francs went on to the payment in yen');
+
+    // Back where francs are paid, 200 is what was typed: nothing to ask. In Japan once more, it is asked again.
+    await noToasts(page);
+    await v.pinAt('check zurich');
+    await shows('CHF');
+    await toastSaying(page, 'Your pin is in Switzerland: prices here are in Swiss francs.').waitFor();
+    check((await changed.count()) === 0 && (await spaced(note)) === 'Your pin is in Switzerland, so guests pay in Swiss francs.', `back in Zürich the form says "${await spaced(note)}"`);
+    await noToasts(page);
+    await v.pinAt('check tokyo');
+    await shows('JPY');
+    await keepIt.waitFor();
+    // One press says that the number stays, and the form goes on.
+    await keepIt.click();
+    await page.waitForFunction(() => !document.querySelector('.moneynote--changed'));
+    check((await spaced(note)) === 'Your pin is in Japan, so guests pay in Japanese yen.' && (await complaint.count()) === 0, `with the number kept the form says "${await spaced(note)}"${(await complaint.count()) ? ' and still complains' : ''}`);
+    await proceed.click();
+    await sheet.getByRole('button', { name: 'Pay ¥150 & publish' }).waitFor();
+    await page.keyboard.press('Escape');
+    await sheet.waitFor({ state: 'detached' });
+
+    // The pin is put somewhere else and the address service is slow to name it: the form still shows yen when the
+    // host pays. The server finds francs there and takes nothing. The payment sheet must not stay open for another
+    // try with the same number: it closes on the form, which says what happened and asks about the price.
+    if (await page.getByRole('button', { name: 'Use my current location' }).count()) {
+      let named = () => {};
+      namingWaits = new Promise((resolve) => (named = resolve));
+      try {
+        await context.setGeolocation({ latitude: 47.3662, longitude: 8.5417 });
+        const asked = page.waitForRequest(/nominatim\.openstreetmap\.org\/reverse/);
+        await page.getByRole('button', { name: 'Use my current location' }).click();
+        await asked;
+        check((await code.innerText()) === 'JPY', 'while the new pin has no name yet the form should still show the money it had');
+        await proceed.click();
+        await sheet.getByRole('button', { name: 'Pay ¥150 & publish' }).click();
+        await sheet.waitFor({ state: 'detached' });
+        await complaint.filter({ hasText: 'This place pays in Swiss francs (CHF), not Japanese yen (JPY). Check the price, then send it again.' }).waitFor();
+        check(/\/host$/.test(v.here()), `refused for its money, the form should stay where it is, the address is "${v.here()}"`);
+      } finally {
+        named();
+        namingWaits = null;
+        await context.setGeolocation(NOWHERE);
+      }
+      // Named at last, the pin is in Switzerland, and the form asks about the 200 that were yen.
+      await shows('CHF');
+      await changed.getByRole('button', { name: 'Keep CHF 200', exact: true }).waitFor();
+      check((await spaced(note)) === 'The price is now in Swiss francs, not Japanese yen: your pin is in Switzerland. Check the amount.', `after the refusal the form says "${await spaced(note)}"`);
+      await proceed.click();
+      await complaint.filter({ hasText: 'The price was set in Japanese yen. Type it in Swiss francs, or press "Keep CHF 200" under the price.' }).waitFor();
+      check((await sheet.count()) === 0, 'after the refusal the same number went on to the payment in francs');
+      // Typed again in francs, it goes through, and the fee was taken once, in francs.
+      await price.fill('12.50');
+      await proceed.click();
+      await sheet.getByRole('button', { name: 'Pay CHF 1 & publish' }).click();
+      await page.getByRole('heading', { level: 1, name: title }).waitFor();
+      await v.go(`${v.here()}/edit`);
+      await shows('CHF');
+      check((await price.inputValue()) === '12.50', `the activity should cost CHF 12.50, its form opens with "${await price.inputValue()}" ${await code.innerText()}`);
+      // A saved price is held back the same way when its pin is moved abroad: nothing is saved until it has been set in yen.
+      await v.pinAt('check tokyo');
+      await shows('JPY');
+      check((await spaced(page.locator('#price-fix'))) === '12.50 cannot be a price in Japanese yen. Type a whole number, like 1800.', `with the pin of a saved activity moved to Japan the form says "${await spaced(page.locator('#price-fix'))}"`);
+      await page.getByRole('button', { name: 'Save changes' }).click();
+      await complaint.filter({ hasText: 'Enter the price as a whole number, like 1800.' }).waitFor();
+      await price.fill('12');
+      check((await changed.count()) === 0, 'with the price typed again in yen there is nothing left to ask');
+      await price.fill('12.50');
+      await v.pinAt('check zurich');
+      await shows('CHF');
+      await price.fill('200');
+      await v.pinAt('check tokyo');
+      await shows('JPY');
+      check((await spaced(page.locator('#price-fix'))) === '200 was set in Swiss francs. Type the price in Japanese yen, or keep the number.', `with CHF 200 on an edit moved to Japan the form says "${await spaced(page.locator('#price-fix'))}"`);
+      await page.getByRole('button', { name: 'Save changes' }).click();
+      await complaint.filter({ hasText: 'The price was set in Swiss francs. Type it in Japanese yen, or press "Keep ¥200" under the price.' }).waitFor();
+      check(/\/edit$/.test(v.here()), `an edit with a price in other money was sent: the address is "${v.here()}"`);
+      await v.go('/wallet');
+      await page.locator('.entries li', { hasText: 'Listing fee' }).first().waitFor();
+      const fees = await page.locator('.entries li', { hasText: title }).locator('.entries__amount').allInnerTexts();
+      check(fees.length === 1 && fees[0].replace(/\s+/g, ' ').trim() === '−CHF 1', `the listing fee should have been taken once, as −CHF 1; the wallet lists ${JSON.stringify(fees)}`);
+    } else {
+      await startOver.click();
+    }
   });
 
   // ---- The map and its list ----
@@ -1574,6 +2366,151 @@ async function demoVisit(browser, size) {
       await context.setGeolocation(NOWHERE);
       // Loaded anew, the map has no filter and no memory of Kanazawa.
       await afresh();
+    }
+  });
+
+  await step('money: on the globe the price filter is in the app\'s own money and says so, and a price in other money falls on the right side of it by the table', page, async () => {
+    const filters = page.getByRole('dialog', { name: 'Filters' });
+    const said = filters.locator('#price-in');
+    const picker = page.locator('.citypick select');
+    const BY_TABLE = "Prices in other money are compared by OTS's own table, not by the day's exchange rate.";
+    const spaced = async (locator) => (await locator.innerText()).replace(/\s+/g, ' ').trim();
+    const openFilters = async () => {
+      await page.getByRole('button', { name: /^Filters/ }).click();
+      await filters.waitFor();
+    };
+    const closeFilters = async () => {
+      await filters.getByRole('button', { name: /^Show / }).click();
+      await filters.waitFor({ state: 'detached' });
+    };
+    /** What the sheet says the limit is, and which money it says that is. */
+    const limitSaid = async () => {
+      await openFilters();
+      const answer = [await spaced(filters.getByRole('button', { name: /^Up to/ })), await spaced(said)];
+      check((await filters.getByLabel('Highest price').getAttribute('aria-describedby')) === 'price-in', 'the slider of the highest price should be described by the line that says which money it is in');
+      await fitsScreen(page, 'the filter sheet with a price limit');
+      await closeFilters();
+      return answer;
+    };
+    /** The globe at rest with the list of the world for this many activities beside it, and the activities it marks. */
+    const worldOf = async (count) => {
+      await page.waitForFunction(({ source, want }) => Number(new RegExp(source).exec(document.querySelector('.listhead h1')?.textContent ?? '')?.[1]) === want, { source: WORLD_HEADING.source, want: count }, { timeout: 15_000 }).catch(() => {});
+      const view = await globeAtRest(page);
+      return { heading: await page.locator('.listhead h1').textContent(), ids: view.marks.flatMap((mark) => mark.ids).sort((a, b) => a - b) };
+    };
+    try {
+      // Over Zürich the limit is an amount of francs, and the sheet says why.
+      await v.openMap();
+      await showMap();
+      await v.jumpTo('zurich');
+      await openFilters();
+      await filters.getByRole('button', { name: /^Up to/ }).click();
+      await filters.getByRole('button', { name: /^Up to CHF\s20$/ }).waitFor();
+      check((await spaced(said)) === `In Swiss francs, the money of the place the map is looking at. ${BY_TABLE}`, `over Zürich the sheet says of its price limit: "${await spaced(said)}"`);
+      await closeFilters();
+      await v.landed();
+
+      // The globe looks at no one place. Whatever the flat map showed last, the limit is in the app's own money there.
+      const world = (await page.evaluate(() => window.otsDemo.ask('/activities'))).activities;
+      const within = (usdCents) => world.filter((a) => a.priceCents <= highestWithin(usdCents, 'USD', a.currency));
+      const idsOf = (activities) => activities.map((a) => a.id).sort((a, b) => a - b);
+      const monies = (activities) => new Set(activities.filter((a) => a.priceCents > 0).map((a) => a.currency)).size;
+      await picker.selectOption(WHOLE_WORLD);
+      let shown = await worldOf(within(2000).length);
+      check(JSON.stringify(await limitSaid()) === JSON.stringify(['Up to $20', `In US dollars while the map shows the whole world. ${BY_TABLE}`]), `on the globe, come from Zürich, the sheet says ${JSON.stringify(await limitSaid())}`);
+      check(JSON.stringify(shown.ids) === JSON.stringify(idsOf(within(2000))), `with "Up to $20" the globe should mark the ${within(2000).length} of the world's ${world.length} activities that cost up to 20 dollars by the table; it marks ${shown.ids.length} ("${shown.heading}")`);
+
+      // Turned to the other side of the world it is the same limit in the same money.
+      await page.locator('.explore__map .globe').focus();
+      for (let turns = 0; turns < 8; turns++) await page.keyboard.press('Shift+ArrowRight');
+      await globeAtRest(page);
+      check((await limitSaid())[0] === 'Up to $20', `turning the globe changed the limit to "${(await limitSaid())[0]}"`);
+
+      // Ten dollars: what is dearer by the table goes, in whatever money it is priced, and what is not stays.
+      await openFilters();
+      await filters.getByLabel('Highest price').focus();
+      for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowLeft');
+      await filters.getByRole('button', { name: 'Up to $10', exact: true }).waitFor();
+      await closeFilters();
+      const cheap = within(1000);
+      const dear = world.filter((a) => !cheap.includes(a));
+      shown = await worldOf(cheap.length);
+      check(monies(cheap) >= 3 && monies(dear) >= 3, `the world should have prices on both sides of ten dollars in several monies: ${monies(cheap)} up to it, ${monies(dear)} above`);
+      check(JSON.stringify(shown.ids) === JSON.stringify(idsOf(cheap)), `with "Up to $10" the globe should mark the ${cheap.length} of the world's ${world.length} activities that cost up to 10 dollars by the table; it marks ${shown.ids.length} ("${shown.heading}")`);
+      const wrongSide = dear.filter((a) => shown.ids.includes(a.id));
+      check(wrongSide.length === 0, `"Up to $10" let through ${wrongSide.slice(0, 5).map((a) => `${a.priceCents} ${a.currency}`).join(', ')}`);
+
+      // Down on the flat map again it is the money of the place once more.
+      await picker.selectOption('zurich');
+      await flatAtRest(page);
+      await v.landed();
+      await openFilters();
+      await filters.getByRole('button', { name: /^Up to CHF\s10$/ }).waitFor();
+      check((await spaced(said)) === `In Swiss francs, the money of the place the map is looking at. ${BY_TABLE}`, `back over Zürich the sheet says of its price limit: "${await spaced(said)}"`);
+      await closeFilters();
+    } finally {
+      // Loaded anew, the map has no filter and is no globe: no other check gets this one's.
+      await page.reload();
+      await page.locator('.topbar__me').waitFor();
+      await v.openMap();
+    }
+  });
+
+  await step('money: the longest amount stands whole in the join box, and a long price under the title of its card, on the narrowest phones too', page, async () => {
+    // The dearest an activity can be where a dollar is a million rials, down to the last hundredth: eighteen characters.
+    const LONGEST = 'IRR 499,999,999.50';
+    const marked = `price ${stamp}`;
+    const box = (locator) => locator.evaluate((el) => (({ left, right, top, bottom, width }) => ({ left, right, top, bottom, width }))(el.getBoundingClientRect()));
+    const dear = await v.hostAt('check tehran', { title: `Long ${marked} in the park by the gate`, price: '499999999.50', currency: 'IRR' });
+    await v.host({ title: `Short ${marked}`, price: '5' });
+    const screens = v.phone ? [size.viewport, { width: 360, height: 740 }, { width: 320, height: 640 }] : [size.viewport];
+    try {
+      // Somebody who could join looks at it: the host has no price above the box.
+      await v.become('Maya');
+      for (const screen of screens) {
+        const at = `at ${screen.width} px`;
+        await page.setViewportSize(screen);
+        await v.go(dear);
+        const joinbox = page.locator('.joinbox');
+        const amount = joinbox.locator('.joinbox__price strong');
+        await amount.waitFor();
+        check((await amount.innerText()).replace(/\s/g, ' ') === LONGEST, `the join box should cost ${LONGEST}, it says "${await amount.innerText()}"`);
+        await onOneLine(amount, `${at} the price of the join box`);
+        const around = await box(joinbox);
+        const number = await box(amount);
+        const each = await box(joinbox.locator('.joinbox__price span'));
+        check(number.left >= around.left && number.right <= around.right - 12, `${at} the price runs out of its box: it ends at ${Math.round(number.right)} px, the box at ${Math.round(around.right)}`);
+        check(each.left >= number.right || each.top >= number.bottom - 4, `${at} "per person" lies on the price`);
+        check(each.left >= around.left && each.right <= around.right - 12, `${at} "per person" runs out of the box`);
+        await fitsScreen(page, `${at} the page of an activity with a long price`);
+
+        // Its card in a list: found by its name in the list of the world, with a cheap one beside it.
+        await v.go('/');
+        await page.getByLabel('Search activities').fill(marked);
+        await page.locator('.citypick select').selectOption(WHOLE_WORLD);
+        await page.waitForFunction((source) => new RegExp(source).exec(document.querySelector('.listhead h1')?.textContent ?? '')?.[1] === '2', WORLD_HEADING.source);
+        await showList();
+        const cardOf = (title) => page.locator('.explore__list .acard', { hasText: `${title} ${marked}` });
+        const long = { title: await box(cardOf('Long').locator('h3')), price: await box(cardOf('Long').locator('.price')), body: await box(cardOf('Long').locator('.acard__body')) };
+        await onOneLine(cardOf('Long').locator('.price'), `${at} the long price on its card`);
+        check(long.title.width >= Math.min(150, long.body.width) - 1, `${at} the long price leaves the title of its card ${Math.round(long.title.width)} px of ${Math.round(long.body.width)}`);
+        check(long.price.left >= long.body.left - 1 && long.price.right <= long.body.right + 1, `${at} the long price runs out of its card`);
+        check(long.price.top >= long.title.bottom - 1 || long.price.left >= long.title.right, `${at} the long price lies on the title of its card`);
+        // A short price stays where prices are: beside the title, at the right edge.
+        const short = { title: await box(cardOf('Short').locator('h3')), price: await box(cardOf('Short').locator('.price')), body: await box(cardOf('Short').locator('.acard__body')) };
+        check(Math.abs(short.price.top - short.title.top) < 6 && short.price.left >= short.title.right && Math.abs(short.price.right - short.body.right) < 2, `${at} a price of $5 should stand beside its title at the right edge of the card, it stands at ${Math.round(short.price.left)}, ${Math.round(short.price.top)} and the title at ${Math.round(short.title.left)}, ${Math.round(short.title.top)}`);
+        await fitsScreen(page, `${at} the list with a long price`);
+        // The map comes to rest before this screen is left: no flight is cut off half-way.
+        await page.getByLabel('Search activities').fill('');
+        await globeAtRest(page);
+      }
+    } finally {
+      await page.setViewportSize(size.viewport);
+      await v.become('Demo');
+      // Loaded anew, the map has no search and is no globe: no other check gets this one's.
+      await page.reload();
+      await page.locator('.topbar__me').waitFor();
+      await v.openMap();
     }
   });
 
@@ -1822,6 +2759,95 @@ async function demoVisit(browser, size) {
   });
 
   await globeSteps(browser, page, v, size);
+
+  // The buttons that zoom are on the laptop's map; on a phone two fingers zoom, and the map is taken down the same way.
+  if (!v.phone) await step('map: leaving the page in the middle of a zoom, or just after the window changed its size, leaves no error behind', page, async () => {
+    // Loaded anew, the map is the flat one with its buttons, whatever the checks before this one left up.
+    await v.go('/');
+    await page.reload();
+    await page.locator('.topbar__me').waitFor();
+    await page.locator('.explore__map .leaflet-marker-icon').first().waitFor({ state: 'attached' });
+    const before = problems.length;
+    // The map animates a zoom for a quarter of a second. The visitor is gone before it is over.
+    for (const wait of [0, 60, 140]) {
+      await v.go('/');
+      await page.locator('.explore__map .leaflet-control-zoom-in').waitFor();
+      await page.waitForTimeout(400);
+      await page.locator('.explore__map .leaflet-control-zoom-in').click();
+      await page.waitForTimeout(wait);
+      await v.go('/wallet');
+      await page.getByRole('heading', { level: 1, name: 'Wallet' }).waitFor();
+      await page.waitForTimeout(500);
+    }
+    check(problems.length === before, `leaving the map during a zoom: ${problems.slice(before).join(' | ')}`);
+    // The same for a window that changed its size: the map tells whoever listens a fifth of a second later.
+    for (const wait of [0, 40, 120]) {
+      await v.go('/');
+      await page.locator('.explore__map .leaflet-marker-icon').first().waitFor({ state: 'attached' });
+      await page.waitForTimeout(400);
+      await page.setViewportSize({ width: size.viewport.width - 60, height: size.viewport.height - 40 });
+      await page.waitForTimeout(wait);
+      await v.go('/wallet');
+      await page.getByRole('heading', { level: 1, name: 'Wallet' }).waitFor();
+      await page.waitForTimeout(600);
+      await page.setViewportSize(size.viewport);
+    }
+    check(problems.length === before, `leaving the map just after the window changed its size: ${problems.slice(before).join(' | ')}`);
+    await v.go('/');
+    // Loaded anew, the map is where every other check expects it.
+    await page.reload();
+    await page.locator('.topbar__me').waitFor();
+  });
+
+  if (!v.phone) {
+    await step('top bar: on a small laptop or a tablet on its side every link stays on one line and nothing is pushed out of the bar', page, async () => {
+      try {
+        for (const width of [861, 900, 960, 1024, 1081]) {
+          const at = `at ${width} px`;
+          await page.setViewportSize({ width, height: 700 });
+          await v.go('/tickets');
+          await page.locator('.topnav a').first().waitFor();
+          const seen = await page.evaluate(() => {
+            const box = (el) => (({ left, right, top, bottom }) => ({ left, right, top, bottom }))(el.getBoundingClientRect());
+            // The lines its words stand on: a picture beside the words is not a line of its own.
+            const lines = (el) => {
+              const rects = [];
+              const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+              for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                if (!node.textContent.trim()) continue;
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                rects.push(...[...range.getClientRects()].filter((r) => r.width > 0));
+              }
+              rects.sort((a, b) => a.top - b.top);
+              return rects.filter((r, i) => i === 0 || r.top - rects[i - 1].top > 0.6 * r.height).length;
+            };
+            const shown = (el) => getComputedStyle(el).display !== 'none' && el.getClientRects().length > 0;
+            const parts = [document.querySelector('.topbar .brand'), ...document.querySelectorAll('.topnav a'), ...document.querySelectorAll('.topbar__right > *')].filter(shown);
+            return {
+              bar: box(document.querySelector('.topbar')),
+              parts: parts.map((el) => ({ name: (el.getAttribute('aria-label') || el.textContent).trim().replace(/\s+/g, ' '), lines: lines(el), ...box(el) })),
+            };
+          });
+          const names = seen.parts.map((part) => part.name);
+          for (const wanted of ['Explore', 'My tickets', 'Hosting', 'Wallet', 'Demo guide']) check(names.includes(wanted), `${at} the top bar has no "${wanted}": ${names.join(', ')}`);
+          check(names.some((name) => /^Host( an activity)?$/.test(name)), `${at} the top bar has no way to host an activity: ${names.join(', ')}`);
+          for (const part of seen.parts) {
+            check(part.lines <= 1, `${at} "${part.name}" in the top bar is broken over ${part.lines} lines`);
+            check(part.left >= seen.bar.left + 8 && part.right <= seen.bar.right - 8, `${at} "${part.name}" runs out of the top bar (${Math.round(part.left)} to ${Math.round(part.right)} of ${Math.round(seen.bar.right)} px)`);
+          }
+          seen.parts.forEach((part, i) => {
+            const next = seen.parts[i + 1];
+            if (next) check(next.left >= part.right - 0.5, `${at} "${next.name}" lies on "${part.name}" in the top bar`);
+          });
+          await fitsScreen(page, `${at} the page under the top bar`);
+        }
+      } finally {
+        await page.setViewportSize(size.viewport);
+        await v.go('/');
+      }
+    });
+  }
 
   await step('filters: the sheet promises the number of activities the list then shows', page, async () => {
     await v.openMap();
@@ -2548,6 +3574,363 @@ async function demoVisit(browser, size) {
   await context.close();
 }
 
+// ---- Times: the hour of the place, read on another clock ---------------------
+
+// The clocks the visitor's browser is put on: one that never changes and is London's in winter, one in the middle of
+// Europe that two of the demo cities keep, and one on the other side of the date from Asia.
+const READERS = ['UTC', 'Europe/Zurich', 'America/Los_Angeles'];
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MINUTE_MS = 60_000;
+const DAY_MS = 86_400_000;
+const LOCAL_TIME = 'local time';
+/** Some browsers put a narrow space before "PM", and a line of a card is several pieces. What is compared are the words. */
+const words = (text) => (text ?? '').replace(/[\u202f\u00a0\s]+/g, ' ').trim();
+
+/*
+ * What a screen ought to say about a time is worked out here by hand, from the moment and from how far a clock is
+ * ahead of UTC, and not with the app's own code (src/lib/format.ts, shared/clock.ts): a check that used it would
+ * agree with any mistake in it. Only the clock of a time zone is asked of somebody else: that of the reader's of the
+ * machine the check runs on, and the clocks a country keeps of the browser the visitor has, which may know the
+ * time zones of the world from another year than this machine does.
+ */
+
+/** How far the clock of a time zone is ahead of UTC at a moment, in minutes. */
+function clockOfZone(timeZone, at) {
+  const read = {};
+  for (const part of new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }).formatToParts(at)) read[part.type] = Number(part.value);
+  return Math.round((Date.UTC(read.year, read.month - 1, read.day, read.hour % 24, read.minute) - Math.floor(at / MINUTE_MS) * MINUTE_MS) / MINUTE_MS);
+}
+
+/** The moment the clock of a time zone shows a date and an hour, given as if they were UTC. */
+function momentInZone(timeZone, wall) {
+  const guess = wall - clockOfZone(timeZone, wall) * MINUTE_MS;
+  return wall - clockOfZone(timeZone, guess) * MINUTE_MS;
+}
+
+/**
+ * Runs in the page: the clocks kept in the country of each activity at its start, in minutes ahead of UTC. One for
+ * most countries, six for the United States, none where the browser has no list of the country's time zones or
+ * the activity is out at sea.
+ */
+function clocksOfCountriesInPage(list) {
+  return list.map(({ country, startsAt }) => {
+    let zones = [];
+    try {
+      const locale = new Intl.Locale(`und-${country}`);
+      zones = (typeof locale.getTimeZones === 'function' ? locale.getTimeZones() : locale.timeZones) ?? [];
+    } catch {
+      /* no country, or none the browser knows */
+    }
+    const at = Date.parse(startsAt);
+    const clocks = zones.map((timeZone) => {
+      const read = {};
+      for (const part of new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }).formatToParts(at)) read[part.type] = Number(part.value);
+      return Math.round((Date.UTC(read.year, read.month - 1, read.day, read.hour % 24, read.minute) - Math.floor(at / 60_000) * 60_000) / 60_000);
+    });
+    return [...new Set(clocks)].sort((a, b) => a - b);
+  });
+}
+
+/** What a clock that is `ahead` minutes ahead of UTC shows at a moment: the count of its day, "Tue, Dec 29" and "7:00 PM". */
+function shownOn(ahead, at) {
+  const wall = new Date(at + ahead * MINUTE_MS);
+  const hour = wall.getUTCHours();
+  return {
+    day: Math.floor((at + ahead * MINUTE_MS) / DAY_MS),
+    date: `${WEEKDAYS[wall.getUTCDay()]}, ${MONTHS[wall.getUTCMonth()]} ${wall.getUTCDate()}`,
+    time: `${hour % 12 || 12}:${String(wall.getUTCMinutes()).padStart(2, '0')} ${hour < 12 ? 'AM' : 'PM'}`,
+  };
+}
+
+/** "Today", "Tomorrow", "Yesterday" or the date: the day of a moment on a clock, for somebody who looks at that clock now. */
+function dayCalled(aheadThen, at, aheadNow, now) {
+  const then = shownOn(aheadThen, at);
+  const days = then.day - shownOn(aheadNow, now).day;
+  return days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : days === -1 ? 'Yesterday' : then.date;
+}
+
+/**
+ * What the screens ought to say about an activity to a reader whose browser is in a time zone. `clock` is the clock
+ * of the place at the start where it is known (minutes ahead of UTC), and null where it is not. Where it shows
+ * another hour than the reader's own clock does at the start, day and hour are those of the place and are marked;
+ * otherwise they are the reader's own and nothing is added.
+ */
+function timesToRead({ startsAt, endsAt }, clock, zone, now) {
+  const [start, end] = [Date.parse(startsAt), Date.parse(endsAt)];
+  const own = clockOfZone(zone, start);
+  const there = clock !== null && clock !== undefined && clock !== own;
+  const mark = there ? ` ${LOCAL_TIME}` : '';
+  const begins = shownOn(there ? clock : own, start);
+  const ends = shownOn(there ? clock : clockOfZone(zone, end), end);
+  const ownDay = dayCalled(own, start, clockOfZone(zone, now), now);
+  const day = there ? dayCalled(clock, start, clock, now) : ownDay;
+  return {
+    there,
+    day,
+    /** The day the reader's own calendar would have called it. */
+    ownDay,
+    /** A card of a list, for a start that is more than three hours away. */
+    card: `${day} ${begins.time}${mark}`,
+    /** The activity page and a ticket. */
+    when: `${day} · ${begins.time} – ${ends.time}${mark}`,
+    /** Where a sentence names the start. */
+    full: `${begins.date}, ${begins.time}${mark}`,
+    /** Any other moment on the clock the start is written on, such as the end of free cancellation. */
+    fullAt: (iso) => {
+      const at = Date.parse(iso);
+      const shown = shownOn(there ? clock : clockOfZone(zone, at), at);
+      return `${shown.date}, ${shown.time}${mark}`;
+    },
+  };
+}
+
+/** The screens of the demo in a browser that keeps the clock of one time zone, at one size. Every window is a demo of its own, with a world of its own. */
+async function timesVisit(browser, size, zone) {
+  if (ONLY && !ONLY.startsWith('times') && !'times'.startsWith(ONLY)) return;
+  console.log(`Static demo at ${baseUrl}, ${size.name} ${size.viewport.width}x${size.viewport.height}, on the clock of ${zone}`);
+  const { context, page } = await openWindow(browser, size, `${size.name} in ${zone}`, { timezoneId: zone, locale: 'en-US' });
+  const v = visitor(page, size, baseUrl, true);
+  const picker = page.locator('.citypick select');
+  const search = page.getByLabel('Search activities');
+  /** What the server inside the page says. */
+  const ask = (path) => page.evaluate((p) => window.otsDemo.ask(p), path);
+  const pageNow = () => page.evaluate(() => Date.now());
+  /** Every activity on the map, the cities the demo is at home in, and the two kinds of sample told apart by where they are. */
+  let all = [];
+  let cities = [];
+  const nearACity = (a, km) => cities.some((city) => kmBetween(a, city) < km);
+  const ofTheWorld = () => all.filter((a) => !nearACity(a, 60));
+  const ofTheCities = () => all.filter((a) => nearACity(a, 30));
+  /** Something a visitor can simply pay for, far enough ahead that its card says the hour and not "in 40 min". */
+  const canBeBought = (a, now) => a.status === 'active' && a.priceCents > 0 && a.security === 'open' && a.minAge === null && a.spotsLeft >= 2 && Date.parse(a.startsAt) > now + 4 * 3_600_000;
+  const stillAhead = (a, now) => a.status === 'active' && Date.parse(a.startsAt) > now + 4 * 3_600_000;
+  /** The one clock of the country an activity is in at its start, as the browser knows it (see the first step). Null for a country with several, or none it knows. */
+  const oneClockOf = (a) => (a.clocks.length === 1 ? a.clocks[0] : null);
+
+  const emptySearch = async () => {
+    await v.go('/');
+    await search.fill('');
+  };
+  /** The card of an activity in the list of the whole world, found by searching for its title. Leaves the search filled in. */
+  async function cardInTheWorld(a) {
+    await emptySearch();
+    await v.openMap();
+    await search.fill(a.title);
+    const found = (await ask(`/activities?q=${encodeURIComponent(a.title)}`)).activities;
+    check(found.some((other) => other.id === a.id), `the search for "${a.title}" does not find it`);
+    await picker.selectOption(WHOLE_WORLD);
+    await page.waitForFunction((n) => new RegExp(`^${n} activit(?:y|ies) around the world$`).test(document.querySelector('.listhead h1')?.textContent ?? ''), found.length);
+    if (v.phone && (await page.locator('.explore').getAttribute('data-view')) === 'map') await page.locator('.viewtoggle').click();
+    const card = page.locator(`.explore__list a.acard[href$="/a/${a.id}"]`);
+    await card.waitFor();
+    return card;
+  }
+  /** What a card says about when: the line without the distance or the place that follows it. */
+  const whenOnCard = async (card) => words(await card.locator('.acard__when > span:not(.live-dot):not(.acard__dist)').innerText());
+  /** What the activity page says under "When", without the countdown beneath it. */
+  const whenOnPage = async () => words(await page.locator('.facts dd').first().evaluate((dd) => dd.firstChild?.textContent));
+  const whenOnTicket = async (title) => words(await page.locator('.ticket', { has: page.locator('.ticket__title', { hasText: title }) }).locator('.ticket__fact').first().innerText());
+
+  /**
+   * From the activity page to the ticket: the page, the sheet the spot is paid on, and the ticket say `told`. The
+   * sheet names the hour once more where it is that of the place (`sentence`), and says nothing about it otherwise.
+   */
+  async function pageSheetAndTicket(a, told, what) {
+    await page.locator('.joinbox').waitFor();
+    await page.getByRole('heading', { level: 1, name: a.title }).waitFor();
+    const onPage = await whenOnPage();
+    check(onPage === told.when, `${what}: the activity page should say "${told.when}", it says "${onPage}"`);
+    const detail = (await ask(`/activities/${a.id}`)).activity;
+    if (Date.parse(detail.refundableUntil) > (await pageNow()) + 5 * MINUTE_MS) {
+      const until = `Free cancellation until ${told.fullAt(detail.refundableUntil)}.`;
+      const fineprint = words((await page.locator('.joinbox .fineprint').allInnerTexts()).join(' '));
+      check(fineprint.includes(until), `${what}: the activity page should say "${until}", it says "${fineprint}"`);
+    }
+    await fitsScreen(page, `${what}: the activity page`);
+    await page.getByRole('button', { name: /^Join · / }).click();
+    const sheet = page.getByRole('dialog', { name: 'Get your spot' });
+    await sheet.getByRole('button', { name: /^Pay / }).waitFor();
+    const note = sheet.locator('.sheet-note .clocknote');
+    if (told.there) {
+      const sentence = `It starts ${told.full}. That is the time at the place, not on your own clock.`;
+      const said = words((await note.allInnerTexts()).join(' '));
+      check(said === sentence, `${what}: the payment sheet should say "${sentence}", it says "${said}"`);
+      await insideScreen(page, note, `${what}: what the payment sheet says about the hour`);
+    } else {
+      check((await note.count()) === 0 && !(await sheet.innerText()).includes(LOCAL_TIME), `${what}: the payment sheet should say nothing about clocks, it says "${words(await sheet.innerText())}"`);
+    }
+    await sheet.getByRole('button', { name: /^Pay / }).click();
+    await page.locator('.ticketcode').waitFor();
+    await v.go('/tickets');
+    await page.locator('.ticket__title', { hasText: a.title }).first().waitFor();
+    const onTicket = await whenOnTicket(a.title);
+    check(onTicket === told.when, `${what}: the ticket should say "${told.when}", it says "${onTicket}"`);
+    await fitsScreen(page, `${what}: the tickets`);
+  }
+
+  await step(`times: a demo opens in a browser on the clock of ${zone}`, page, async () => {
+    await page.goto(`${baseUrl}?nointro`);
+    await pins(page).first().waitFor({ state: 'attached', timeout: 30_000 });
+    await page.locator('.topbar__me').waitFor();
+    const keeps = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+    check(keeps === zone, `the browser should keep the clock of ${zone}, it keeps that of ${keeps}`);
+    cities = (await ask('/config')).demoCities;
+    all = (await ask('/activities')).activities;
+    const kept = await page.evaluate(clocksOfCountriesInPage, all.map(({ country, startsAt }) => ({ country, startsAt })));
+    all.forEach((a, i) => (a.clocks = kept[i]));
+    check(cities.length >= 1 && ofTheWorld().length >= 100 && ofTheCities().length >= SAMPLES_PER_CITY, `the demo has ${cities.length} cities, ${ofTheCities().length} activities in them and ${ofTheWorld().length} in the rest of the world`);
+    // The clock an activity of the world carries is the clock on the wall there. Asked of the machine for every country that keeps one clock.
+    const oneClock = ofTheWorld().filter((a) => oneClockOf(a) !== null);
+    check(oneClock.length >= 50, `only ${oneClock.length} activities of the world are in a country with one clock`);
+    for (const a of oneClock) check(a.utcOffsetMinutes === oneClockOf(a), `"${a.title}" (${a.country}) starts ${a.startsAt} and carries a clock ${a.utcOffsetMinutes} minutes from UTC; the one clock of its country is ${oneClockOf(a)} minutes from it then`);
+    // In a country with several the clock carried is one of them.
+    for (const a of ofTheWorld().filter((other) => other.clocks.length > 1)) {
+      check(a.clocks.includes(a.utcOffsetMinutes), `"${a.title}" (${a.country}) carries a clock ${a.utcOffsetMinutes} minutes from UTC, the country keeps ${a.clocks.join(', ')}`);
+    }
+  });
+
+  await step(`times: a card, the activity page, the payment sheet and the ticket of an activity far away say the hour there, marked as local time (${zone})`, page, async () => {
+    const now = await pageNow();
+    // Three hours or more between the two clocks, and the more the better.
+    const apart = (a) => Math.abs(a.utcOffsetMinutes - clockOfZone(zone, Date.parse(a.startsAt)));
+    const far = ofTheWorld()
+      .filter((a) => oneClockOf(a) !== null && canBeBought(a, now) && apart(a) >= 180)
+      .sort((a, b) => apart(b) - apart(a) || a.id - b.id)[0];
+    check(far, `nothing of the world that can be bought is three hours or more from the clock of ${zone}`);
+    const told = timesToRead(far, oneClockOf(far), zone, now);
+    const what = `"${far.title}" (${far.country}, ${far.utcOffsetMinutes} minutes from UTC, starts ${far.startsAt})`;
+    check(told.there && told.card.endsWith(LOCAL_TIME), `${what} should be read on the clock of its place`);
+    try {
+      const card = await cardInTheWorld(far);
+      const onCard = await whenOnCard(card);
+      check(onCard === told.card, `${what}: its card should say "${told.card}", it says "${onCard}"`);
+      await insideScreen(page, card, `${what}: its card`);
+      await fitsScreen(page, 'the list of the world');
+      await card.click();
+      await pageSheetAndTicket(far, told, what);
+    } finally {
+      await emptySearch();
+    }
+  });
+
+  await step(`times: the same screens for an activity in a demo city read as they always did (${zone})`, page, async () => {
+    const now = await pageNow();
+    // The samples of the four cities are planted on the visitor's own clock. Not one of them is on another for its visitor.
+    for (const a of ofTheCities()) {
+      const own = clockOfZone(zone, Date.parse(a.startsAt));
+      check(a.utcOffsetMinutes === null || a.utcOffsetMinutes === own, `"${a.title}" (${a.country}) carries a clock ${a.utcOffsetMinutes} minutes from UTC, the visitor's is ${own} minutes from it`);
+    }
+    await v.openList();
+    const shown = await page.locator('.explore__list a.acard').evaluateAll((cards) => cards.map((card) => ({ id: Number(/\/a\/(\d+)$/.exec(card.getAttribute('href'))?.[1]), when: card.querySelector('.acard__when')?.innerText ?? '' })));
+    check(shown.length >= 5, `the list of the home city shows ${shown.length} cards`);
+    const marked = shown.filter((card) => card.when.includes(LOCAL_TIME));
+    check(marked.length === 0, `${marked.length} cards of the home city are marked as the time of another place: "${words(marked[0]?.when)}"`);
+    const near = shown.map((card) => all.find((a) => a.id === card.id)).find((a) => a && nearACity(a, 30) && canBeBought(a, now));
+    check(near, `none of the ${shown.length} cards of the home city can be bought`);
+    // The reader's own clock, whatever was written down with the sample.
+    const told = timesToRead(near, null, zone, now);
+    const what = `"${near.title}" in a demo city (starts ${near.startsAt})`;
+    const card = page.locator(`.explore__list a.acard[href$="/a/${near.id}"]`);
+    const onCard = await whenOnCard(card);
+    check(onCard === told.card, `${what}: its card should say "${told.card}", it says "${onCard}"`);
+    await card.click();
+    await pageSheetAndTicket(near, told, what);
+  });
+
+  await step(`times: Today and Tomorrow follow the calendar of the place across the date line (${zone})`, page, async () => {
+    const now = await pageNow();
+    // Activities the place calls by another day than the reader's own calendar would. First those of today and tomorrow there.
+    const told = (a) => timesToRead(a, a.utcOffsetMinutes, zone, now);
+    const named = (a) => ['Today', 'Tomorrow'].includes(told(a).day);
+    const other = ofTheWorld()
+      .filter((a) => a.utcOffsetMinutes !== null && stillAhead(a, now) && told(a).there && told(a).day !== told(a).ownDay)
+      .sort((a, b) => Number(named(b)) - Number(named(a)) || a.id - b.id);
+    check(other.length >= 1, `of ${ofTheWorld().length} activities of the world not one is on another day of the calendar there than on the clock of ${zone}`);
+    // One that is a day ahead of the reader and one that is a day behind, where the world has both.
+    const ahead = (a) => a.utcOffsetMinutes > clockOfZone(zone, Date.parse(a.startsAt));
+    const looked = [other.find(ahead), other.find((a) => !ahead(a))].filter(Boolean);
+    try {
+      for (const a of looked) {
+        const says = told(a);
+        const what = `"${a.title}" (${a.country}, ${a.utcOffsetMinutes} minutes from UTC, starts ${a.startsAt}; "${says.ownDay}" on the reader's own calendar)`;
+        const card = await cardInTheWorld(a);
+        const onCard = await whenOnCard(card);
+        check(onCard === says.card, `${what}: its card should say "${says.card}", it says "${onCard}"`);
+        await card.click();
+        await page.getByRole('heading', { level: 1, name: a.title }).waitFor();
+        const onPage = await whenOnPage();
+        check(onPage === says.when, `${what}: the activity page should say "${says.when}", it says "${onPage}"`);
+      }
+    } finally {
+      await emptySearch();
+    }
+  });
+
+  await step(`times: the host form says whose clock its times are on, and the page of what was posted says the same (${zone})`, page, async () => {
+    const title = `On the clock of the pin ${size.name}`;
+    /** The start the form has in its fields, typed on the host's own clock, and the end that follows from how long it lasts. */
+    const typed = async () => {
+      const [date, time, minutes] = [await page.locator('input[type="date"]').inputValue(), await page.locator('input[type="time"]').inputValue(), Number(await page.locator('label.field', { hasText: 'Lasts' }).locator('select').inputValue())];
+      const start = momentInZone(zone, Date.parse(`${date}T${time}:00.000Z`));
+      return { startsAt: new Date(start).toISOString(), endsAt: new Date(start + minutes * MINUTE_MS).toISOString() };
+    };
+    const preview = async () => words(await page.locator('.summary__preview .muted').first().innerText());
+    /** What the form says about clocks just now: nothing, most of the time. */
+    const note = async () => words((await page.locator('.clocknote').allInnerTexts()).join(' '));
+    await v.go('/host');
+    await page.getByLabel('Title', { exact: true }).fill(title);
+    await page.getByRole('radio', { name: 'Party', exact: true }).click();
+    await page.getByRole('radio', { name: /Lively/ }).click();
+    // Without a pin, and with one in the middle of nowhere, there is nothing to say.
+    check((await note()) === '', `before there is a pin the form says "${await note()}" about clocks`);
+
+    // A pin in Zürich: Switzerland keeps one clock.
+    await v.pinAt('check zurich');
+    await page.waitForFunction(() => document.querySelector('.moneyinput span')?.textContent === 'CHF');
+    let times = await typed();
+    let pinClock = clockOfZone('Europe/Zurich', Date.parse(times.startsAt));
+    let told = timesToRead(times, pinClock, zone, await pageNow());
+    if (told.there) {
+      const sentence = `These are times on your own clock. At the pin it starts ${told.full}.`;
+      await page.locator('.clocknote').waitFor();
+      check((await note()) === sentence, `with the pin in Zürich the form should say "${sentence}", it says "${await note()}"`);
+    } else {
+      await page.waitForTimeout(400);
+      check((await note()) === '', `a host on the clock of Zürich with a pin in Zürich is told "${await note()}"`);
+    }
+    check((await preview()).startsWith(`${told.card} · `) && (await preview()).includes(LOCAL_TIME) === told.there, `with the pin in Zürich the preview should begin "${told.card} · ", it says "${await preview()}"`);
+
+    // The pin moves to Tokyo: Japan keeps one clock, and none of the three readers keeps it.
+    await v.pinAt('check tokyo');
+    await page.waitForFunction(() => document.querySelector('.moneyinput span')?.textContent === 'JPY');
+    times = await typed();
+    pinClock = clockOfZone('Asia/Tokyo', Date.parse(times.startsAt));
+    told = timesToRead(times, pinClock, zone, await pageNow());
+    check(told.there, 'the clock of Tokyo should be another one than the host\'s');
+    const sentence = `These are times on your own clock. At the pin it starts ${told.full}.`;
+    await page.waitForFunction((want) => (document.querySelector('.clocknote')?.textContent ?? '').replace(/[\u202f\u00a0\s]+/g, ' ').trim() === want, sentence, { timeout: 5_000 }).catch(() => {});
+    check((await note()) === sentence, `with the pin in Tokyo the form should say "${sentence}", it says "${await note()}"`);
+    await insideScreen(page, page.locator('.clocknote'), 'what the host form says about the clock at the pin');
+    check((await preview()).startsWith(`${told.card} · `), `with the pin in Tokyo the preview should begin "${told.card} · ", it says "${await preview()}"`);
+    await fitsScreen(page, 'the host form with its note about the clock');
+
+    // Published, it is on the clock of the pin for the server too, and the page says what the preview said.
+    await page.locator('.moneyinput input').fill('1800');
+    await page.getByRole('button', { name: /^Continue/ }).click();
+    await page.getByRole('dialog', { name: 'Put it on the map' }).getByRole('button', { name: /Pay .* & publish/ }).click();
+    await page.getByRole('heading', { level: 1, name: title }).waitFor();
+    const posted = (await ask(`/activities/${/\/a\/(\d+)/.exec(v.here())[1]}`)).activity;
+    check(posted.startsAt === times.startsAt && posted.endsAt === times.endsAt, `the form had ${times.startsAt} to ${times.endsAt} in its fields, the server keeps ${posted.startsAt} to ${posted.endsAt}`);
+    check(posted.utcOffsetMinutes === pinClock, `the server should stand behind the clock of Tokyo, ${pinClock} minutes from UTC, for what was posted; it says ${posted.utcOffsetMinutes}`);
+    const says = timesToRead(posted, pinClock, zone, await pageNow());
+    const onPage = await whenOnPage();
+    check(onPage === says.when && says.card === told.card, `the page of what was posted should say "${says.when}", it says "${onPage}"; the preview said "${told.card}"`);
+  });
+
+  await context.close();
+}
+
 // ---- The real server: what the app sends ------------------------------------
 
 async function serverVisit(browser) {
@@ -2833,6 +4216,39 @@ async function serverVisit(browser) {
     check(sent && sent.startsAt === stored.startsAt && sent.endsAt === stored.endsAt, `the edit sent ${sent && sent.startsAt} to ${sent && sent.endsAt}, the activity runs from ${stored.startsAt} to ${stored.endsAt}`);
   });
 
+  await step('server: an edit from another clock leaves the clock of the activity as it was written down', page, async () => {
+    // Listed where it is, in New York, with the clock on the wall there. The form it is then edited in is in India.
+    const start = Math.floor(Date.now() / 3_600_000) * 3_600_000 + 30 * 3_600_000;
+    const there = clockOfZone('America/New_York', start);
+    const listing = {
+      title: `On its own clock ${stamp}`, description: '', category: 'music', vibe: 'calm', tags: [], lat: 40.7359, lng: -73.9911, address: '1 Check Square', hideExact: false,
+      startsAt: new Date(start).toISOString(), endsAt: new Date(start + 5_400_000).toISOString(), utcOffsetMinutes: there, capacity: 8, priceCents: 0, security: 'open', minAge: null, photos: [], featured: false, paymentMethod: 'demo_card_ok',
+    };
+    const made = await page.evaluate(async (body) => {
+      const res = await fetch('/api/activities', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      return { status: res.status, body: await res.json() };
+    }, listing);
+    check(made.status === 201, `could not list an activity to edit: ${made.status} ${JSON.stringify(made.body)}`);
+    const kept = async () => (await (await context.request.get(new URL(`api/activities/${made.body.id}`, serverUrl).href)).json()).activity;
+    const stored = await kept();
+    check(stored.utcOffsetMinutes === there, `the server should stand behind the clock of New York, ${there} minutes from UTC; it says ${stored.utcOffsetMinutes}`);
+    const edits = watch(api(new RegExp(`/activities/${made.body.id}$`)));
+    await v.go(`/a/${made.body.id}/edit`);
+    await page.getByLabel(/^Description/).waitFor();
+    // The United States keep several clocks, and the form could not say which is New York's. For this activity it is known.
+    const told = timesToRead(stored, there, 'Asia/Kolkata', Date.now());
+    const sentence = `These are times on your own clock. At the pin it starts ${told.full}.`;
+    const note = words((await page.locator('.clocknote').allInnerTexts()).join(' '));
+    check(note === sentence, `the form should say "${sentence}", it says "${note}"`);
+    await page.getByLabel(/^Description/).fill('Bring a friend.');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await toastSaying(page, 'Changes saved.').waitFor();
+    const sent = edits.find((r) => r.method === 'PATCH')?.body;
+    check(sent && sent.utcOffsetMinutes === there, `the edit should send the clock of New York back, ${there} minutes from UTC; it sent ${sent && sent.utcOffsetMinutes}`);
+    const after = await kept();
+    check(after.utcOffsetMinutes === there && after.description === 'Bring a friend.', `after the edit the server says the clock of the activity is ${after.utcOffsetMinutes} minutes from UTC, it was ${there}`);
+  });
+
   await step('server: somebody watching a group from outside is not told "You\'re all in" when it gets in', page, async () => {
     check(hostedPath, 'needs the activity hosted earlier');
     // Maya, in a browser of her own, starts a group for Demo's activity and brings sample friends.
@@ -2974,6 +4390,7 @@ async function serverVisit(browser) {
   const browser = await chromium.launch();
   try {
     for (const size of SIZES) await demoVisit(browser, size);
+    for (const size of SIZES) for (const zone of READERS) await timesVisit(browser, size, zone);
     if (serverUrl) await serverVisit(browser);
     else console.log('  skip  what the app sends over the network (give the address of a real server as the second argument)');
   } finally {

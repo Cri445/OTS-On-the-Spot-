@@ -1,5 +1,5 @@
 import { countryAt, placeAt, type PlaceMoney } from '../shared/currencies';
-import { CURRENCIES, comparableAmount, formatMoney, localAmount } from '../shared/money';
+import { CURRENCIES, formatMoney, highestWithin, localAmount } from '../shared/money';
 import type { PlaceDTO } from '../shared/types';
 import type { Ctx } from './util';
 
@@ -84,7 +84,7 @@ export function describePlace(ctx: Ctx, lat: number, lng: number, said?: string 
  */
 export function ceilingByCurrency(ctx: Ctx, amount: number, currency: string): string {
   const codes = new Set([...CURRENCIES, ctx.config.currency, currency]);
-  return JSON.stringify(Object.fromEntries([...codes].map((code) => [code, Math.floor(comparableAmount(amount, currency, code) + 1e-6)])));
+  return JSON.stringify(Object.fromEntries([...codes].map((code) => [code, highestWithin(amount, currency, code)])));
 }
 
 /** An amount in words for a message from the server, which does not know the reader's language: "CHF 12", "$1". */

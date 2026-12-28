@@ -277,6 +277,47 @@ async function groundAgrees(scope, view) {
   };
 }
 
+/**
+ * The field of stars around the Earth as it is painted right now, or nothing while the flat map is up: how many
+ * of its pixels are lit, how many of those lie beside the Earth, how many of them are bright and how many faint,
+ * how many lie where the Earth should cover them and is not solid, and a number that changes when any pixel does.
+ */
+function skyNow(scope) {
+  return scope.locator('body').evaluate((body) => {
+    const globe = body.querySelector('.explore__map .globe:not(.is-leaving)');
+    const sky = globe?.querySelector('.globe__stars');
+    const earth = globe?.querySelector('.globe__canvas');
+    if (!sky || !earth || !sky.width) return null;
+    const box = earth.getBoundingClientRect();
+    const radius = Number(globe.dataset.radius);
+    const [cx, cy] = [box.width / 2, box.height / 2];
+    const fine = sky.width / box.width;
+    const stars = sky.getContext('2d').getImageData(0, 0, sky.width, sky.height).data;
+    const ground = earth.getContext('2d').getImageData(0, 0, earth.width, earth.height).data;
+    const solidAt = (x, y) => ground[(Math.min(earth.height - 1, Math.floor((y * earth.height) / box.height)) * earth.width + Math.min(earth.width - 1, Math.floor((x * earth.width) / box.width))) * 4 + 3] === 255;
+    const seen = { stars: Number(sky.dataset.stars), lit: 0, beside: 0, bright: 0, faint: 0, uncovered: 0, sky: 0, mark: 2166136261, width: sky.width, height: sky.height };
+    for (let row = 0; row < sky.height; row++) {
+      for (let column = 0; column < sky.width; column++) {
+        const light = stars[(row * sky.width + column) * 4 + 3];
+        seen.mark = Math.imul(seen.mark ^ light, 16777619) >>> 0;
+        const [x, y] = [(column + 0.5) / fine, (row + 0.5) / fine];
+        const out = Math.hypot(x - cx, y - cy) - radius;
+        if (out > 2) seen.sky++;
+        if (!light) continue;
+        seen.lit++;
+        if (out > 2) {
+          seen.beside++;
+          if (light > 190) seen.bright++;
+          else if (light < 110) seen.faint++;
+        } else if (out < -2 && !solidAt(x, y)) seen.uncovered++;
+      }
+    }
+    // The stars lie under the Earth: their canvas comes first, and neither has a place in the stack of its own.
+    seen.under = Boolean(sky.compareDocumentPosition(earth) & Node.DOCUMENT_POSITION_FOLLOWING) && getComputedStyle(sky).zIndex === 'auto' && getComputedStyle(earth).zIndex === 'auto';
+    return seen;
+  });
+}
+
 module.exports = {
   FACES_FROM,
   GLOBE_STEP,
@@ -296,4 +337,5 @@ module.exports = {
   radiusAtZoom,
   seenAt,
   seenOnFlat,
+  skyNow,
 };

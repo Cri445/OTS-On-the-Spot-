@@ -558,6 +558,22 @@ function resolveStart(ctx: Ctx, when: When, tzOffsetMinutes: number): Date {
   return new Date(start);
 }
 
+/**
+ * The clock a sample is written down with: the visitor's own at its start,
+ * in minutes east of UTC. All that is known of the visitor is how far their
+ * clock is from UTC now, and by the start it may have gone over to summer
+ * time or back. Where this machine keeps the same clock now it is taken to
+ * be the visitor's, as it is in the browser, and asked what it shows at the
+ * start. Otherwise the clock of now is all there is. Written down as the
+ * clock of now, a sample in New York planted two days before summer time
+ * began carried the clock of Chicago in summer, which is one the country
+ * keeps, and was read an hour early and marked as the time there.
+ */
+function clockAtStart(ctx: Ctx, start: Date, tzOffsetMinutes: number): number {
+  const own = ctx.now().getTimezoneOffset() === tzOffsetMinutes ? start.getTimezoneOffset() : tzOffsetMinutes;
+  return -own + 0;
+}
+
 // ---- Where the pins go -----------------------------------------------------
 
 interface Point {
@@ -732,7 +748,7 @@ function plantSamples(ctx: Ctx, lat: number, lng: number, tzOffsetMinutes: numbe
           priceCents: fromUsd(s.price, currency),
           security: s.security ?? 'open',
           minAge: s.minAge ?? null,
-          utcOffsetMinutes: -tzOffsetMinutes,
+          utcOffsetMinutes: clockAtStart(ctx, start, tzOffsetMinutes),
           // A set, because a page never shows the same picture twice — should two scenes ever look alike.
           photos: [...new Set(s.scenes.map((sceneId) => saveSeedImage(ctx, hostId, 'venue', ctx.photos?.(sceneId) ?? scene(sceneId))))],
         },

@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import { CATEGORY_IDS, TAG_IDS, VIBE_IDS, type CategoryId, type TagId, type VibeId } from '../shared/catalog';
+import { canBeClockAt } from '../shared/clock';
 import type { ActivityInput, ActivitySummary, Security } from '../shared/types';
 import type { UserRow } from './auth';
 import { checkVenuePhotos, imageUrl } from './images';
 import { ceilingByCurrency, countryOfPin, currencyOf, currencySql, listingFeeCents, moneyAt, priceLimits, say } from './money';
+import { currencyName } from '../shared/money';
 import { HttpError, iso, nowIso, type Ctx } from './util';
 
 export interface ActivityRow {
@@ -71,6 +73,21 @@ export function getActivityView(ctx: Ctx, id: number, viewerId?: number): Activi
   return row;
 }
 
+/**
+ * The clock of the place an activity is in, at its start, in minutes east of
+ * UTC. What is written down with an activity is the clock of whoever posted
+ * it, which is the clock of the place when they posted where they were. It is
+ * believed only where it can be the clock of the place (see canBeClockAt): a
+ * party in Seoul posted from a laptop in Zürich, a sample that keeps the
+ * visitor's own clock in every city, and a row from before clocks were kept
+ * all come out as null, and the app then says no more than it knows. Two
+ * clocks an hour apart in one country cannot be told from each other.
+ */
+export function clockOfPlace(row: Pick<ActivityRow, 'lat' | 'lng' | 'starts_at' | 'utc_offset_minutes'>): number | null {
+  const place = { lng: row.lng, country: countryOfPin(row.lat, row.lng) };
+  return canBeClockAt(row.utc_offset_minutes, place, Date.parse(row.starts_at)) ? row.utc_offset_minutes : null;
+}
+
 export function toSummary(ctx: Ctx, row: ActivityView, viewerId?: number): ActivitySummary {
   // The exact spot of a hide_exact activity is only for the host and people who are going.
   const exact = !row.hide_exact || row.host_id === viewerId || Boolean(row.viewer_ticket);
@@ -91,6 +108,7 @@ export function toSummary(ctx: Ctx, row: ActivityView, viewerId?: number): Activ
     priceCents: row.price_cents,
     currency: currencyOf(ctx, row),
     country: countryOfPin(row.lat, row.lng),
+    utcOffsetMinutes: clockOfPlace(row),
     security: row.security as Security,
     minAge: row.min_age,
     featured: Boolean(row.featured),
@@ -236,9 +254,12 @@ function checkPrice(ctx: Ctx, priceCents: number, currency: string): void {
  * that is not the currency the pin is in, the amounts mean something else than what was on the screen:
  * nothing is charged or saved, and the form is told to ask again.
  */
+/** "Swiss francs (CHF)": a host reads the answer, and knows the money by its name before its code. */
+const named = (currency: string): string => `${currencyName(currency, 'en')} (${currency})`;
+
 function checkShown(shown: string | undefined, currency: string): void {
   if (shown !== undefined && shown !== currency) {
-    throw new HttpError(409, `This place pays in ${currency}, not ${shown}. Check the price, then send it again.`, 'currency_changed');
+    throw new HttpError(409, `This place pays in ${named(currency)}, not ${named(shown)}. Check the price, then send it again.`, 'currency_changed');
   }
 }
 
@@ -425,9 +446,10 @@ export function updateActivity(ctx: Ctx, host: UserRow, id: number, body: unknow
   const before = currencyOf(ctx, row);
   const placedAnew = changed('lat') || changed('lng') || next.country !== undefined;
   const currency = row.taken === 0 && placedAnew ? moneyAt(ctx, next.lat, next.lng, next.country).currency : before;
-  if (currency !== before && next.priceCents !== 0 && !sent.has('priceCents')) {
-    // 12 dollars are not 12 yen. An amount is never carried into another currency by itself.
-    throw new HttpError(409, `The pin is now in a place that pays in ${currency}, not ${before}. Set the price again in ${currency}.`, 'currency_changed');
+  if (currency !== before && next.priceCents !== 0 && (!sent.has('priceCents') || next.expectedCurrency === undefined)) {
+    // 12 dollars are not 12 yen. An amount is never carried into another currency by itself. A price that comes
+    // without the money it is meant in cannot be told from one that was carried over, and is not guessed at either.
+    throw new HttpError(409, `The pin is now in a place that pays in ${named(currency)}, not ${named(before)}. Set the price again in ${named(currency)}.`, 'currency_changed');
   }
   checkShown(next.expectedCurrency, currency);
   if (currency !== before || changed('priceCents')) checkPrice(ctx, next.priceCents, currency);

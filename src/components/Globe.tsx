@@ -4,8 +4,8 @@ import { VIBES, type VibeId } from '../../shared/catalog';
 import type { ActivitySummary, DemoCity } from '../../shared/types';
 import { useApp } from '../app-context';
 import { plural, type LatLng } from '../lib/format';
-import { paintGlobe } from '../lib/globe-draw';
-import { BEHIND, easeOut, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, turnedTo, viewBetween, wholeEarthZoom, wrapLng, type FlatView, type GlobeView } from '../lib/globe-math';
+import { paintGlobe, paintStars } from '../lib/globe-draw';
+import { BEHIND, WELL_SEEN, angleBetween, depthOf, easeOut, facingMost, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, stepTowards, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomAtDepth, type FlatView, type GlobeView } from '../lib/globe-math';
 import { placeName } from '../lib/globe-world';
 import { cx } from './ui';
 import './globe.css';
@@ -20,8 +20,14 @@ import './globe.css';
  *
  * The picture is a canvas (src/lib/globe-draw.ts paints it, from the map of
  * the world in src/lib/globe-world.ts); the marks are buttons laid over it, so
- * the keyboard and a screen reader reach them like any other button. Nothing
- * is painted unless something has changed.
+ * a screen reader finds each of them as a button with its name. Nothing is
+ * painted unless something has changed.
+ *
+ * For the keyboard the globe is three stops, not one for every mark: the globe
+ * itself, where the arrow keys turn it; its marks, where the arrow keys step
+ * from mark to mark by where they stand, and turn the globe on where no mark
+ * lies that way; and the zoom buttons. Tab comes to the marks at the one
+ * nearest the middle. Escape goes from a mark back to the globe itself.
  */
 
 /** How the globe comes up. */
@@ -65,8 +71,8 @@ export interface GlobeLeave {
 
 export interface GlobeHandle {
   view(): GlobeView;
-  /** Draw back until the whole Earth is in view, turned to a place if one is given. */
-  showWhole(centre?: LatLng): void;
+  /** Draw back until the whole Earth is in view, turned to a place if one is given. With `focus` the keyboard goes to the globe. */
+  showWhole(centre?: LatLng, focus?: boolean): void;
 }
 
 interface GlobeProps {
@@ -78,6 +84,15 @@ interface GlobeProps {
   leaving: boolean;
   /** The element that says in words what the globe shows: the list of activities. */
   listId?: string;
+  /**
+   * How many times `activities` has become the answer to another question than the one before (ExploreMap counts).
+   * To each such answer the globe turns, if nothing of it faces the visitor. `newsSeen` is the count the globe
+   * came up at: what was answered before that is no news to it.
+   */
+  news?: number;
+  newsSeen?: number;
+  /** The parts of the map that are out of sight under something else, in pixels from its top left corner: what was found there is not in sight. */
+  covered?: () => { left: number; top: number; right: number; bottom: number }[];
   onLeave: (leave: GlobeLeave) => void;
   /** The globe has come to rest at a view. */
   onRest: (view: GlobeView) => void;
@@ -97,6 +112,10 @@ const STEP_MS = 220;
 const DRAG_FROM = { mouse: 3, touch: 8 };
 /** Two taps this close together in time and place are a double tap. */
 const DOUBLE_TAP = { ms: 320, px: 36 };
+/** How far two fingers can take the globe beyond the whole Earth before it is brought back, in zoom steps. */
+const PINCH_BEYOND = 0.35;
+/** The canvas of the stars holds this many pixels at the most: they are soft points, and need not be as fine as the Earth on a large screen. */
+const STAR_PIXELS = 1_600_000;
 
 const calm = (): boolean => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 const clamp = (n: number, low: number, high: number) => Math.min(high, Math.max(low, n));
@@ -180,6 +199,8 @@ interface Flight {
 }
 
 interface Told {
+  /** The parts of the globe's box that are out of sight under something else, in pixels from its top left corner. */
+  covered: () => { left: number; top: number; right: number; bottom: number }[];
   onBand: (band: number) => void;
   onLeave: (leave: GlobeLeave) => void;
   onRest: (view: GlobeView) => void;
@@ -209,6 +230,10 @@ class Engine {
   private gone = false;
   private marks: ReadonlyArray<GlobeMark> = [];
   private dots: (HTMLElement | null)[] = [];
+  /** Where each mark stands in the globe's box, in pixels; nothing for one that does not show. */
+  private spots: ([number, number] | null)[] = [];
+  /** The mark the Tab key comes to: the one the keyboard is on or, with the keyboard elsewhere, the one nearest the middle of the disc. */
+  private entry: HTMLElement | null = null;
   /** The mark a note is shown for, by its place among the marks. */
   noted = -1;
   /** The fingers on the globe, by the number the browser gives each. */
@@ -218,12 +243,15 @@ class Engine {
   private lastTap: { at: number; x: number; y: number } | null = null;
   /** A drag has just ended on a mark: the click that follows is not a press of that mark. */
   dragged = false;
+  /** What a new question found while the visitor was turning the globe: looked at again once it is at rest. */
+  private found: ReadonlyArray<LatLng> | null = null;
   private observer: ResizeObserver;
   private ctx: CanvasRenderingContext2D | null;
 
   constructor(
     private root: HTMLElement,
     private canvas: HTMLCanvasElement,
+    private sky: HTMLCanvasElement,
     private note: HTMLElement,
     private told: Told,
     opening: GlobeOpening,
@@ -233,12 +261,9 @@ class Engine {
     this.open(opening);
     this.observer = new ResizeObserver(() => {
       if (this.gone) return;
+      const before = { whole: this.whole, floor: this.floor };
       this.measure();
-      if (!this.flight) {
-        this.view.zoom = Math.max(this.view.zoom, this.whole);
-        // On a smaller map the flat map takes over further out: the globe may be closer than it goes now.
-        if (this.view.zoom > this.ceiling() + 0.02) return this.leave({ flat: flatViewOf(this.view), focus: null });
-      }
+      if (before.whole !== this.whole || before.floor !== this.floor) this.refit(before);
       this.dirty();
     });
     this.observer.observe(root);
@@ -264,7 +289,7 @@ class Engine {
   /** Stop answering: the flat map has taken over. */
   letGo(): void {
     this.gone = true;
-    this.flight = this.spin = this.drag = this.pinch = null;
+    this.flight = this.spin = this.drag = this.pinch = this.found = null;
   }
 
   private measure(): void {
@@ -276,10 +301,44 @@ class Engine {
       [this.width, this.height, this.ratio] = [width, height, ratio];
       this.canvas.width = Math.round(width * ratio);
       this.canvas.height = Math.round(height * ratio);
+      this.paintSky();
     }
     this.floor = flatFrom(width, height);
     this.whole = wholeEarthZoom(width, height);
     this.root.dataset.flatFrom = String(this.floor);
+  }
+
+  /**
+   * The map has a new size: a window was resized, or a phone turned. The globe stays turned as it is and as far in
+   * as it was between the whole Earth and the flat map's scale, so a whole Earth fits its new box and is not
+   * cropped by a smaller one. It follows the box at once, as everything else on the page does. A flight that is
+   * under way goes on to where it was going, in the new size.
+   */
+  private refit(before: { whole: number; floor: number }): void {
+    const fitted = (at: GlobeView): number => {
+      const ceilingBefore = globeViewOf({ lat: at.lat, lng: 0, zoom: before.floor }).zoom;
+      return zoomAtDepth(depthOf(at.zoom, before.whole, ceilingBefore), this.whole, this.ceiling(at.lat));
+    };
+    if (this.pinch) this.pinch.zoom = fitted({ ...this.view, zoom: this.pinch.zoom });
+    if (this.flight) {
+      this.flight.from.zoom = fitted(this.flight.from);
+      this.flight.to.zoom = fitted(this.flight.to);
+    }
+    this.view.zoom = fitted(this.view);
+  }
+
+  /** The stars around the Earth. They are painted when the map has a new size and at no other time: nothing about them moves. */
+  private paintSky(): void {
+    const { width, height } = this;
+    const ctx = this.sky.getContext('2d');
+    if (!ctx) return;
+    const ratio = Math.max(1, Math.min(this.ratio, Math.sqrt(STAR_PIXELS / (width * height))));
+    this.sky.width = Math.round(width * ratio);
+    this.sky.height = Math.round(height * ratio);
+    // What the Earth covers however far out it is, is left out. The rest it covers and uncovers as it grows and shrinks.
+    const stars = starsFor(width, height, radiusAt(wholeEarthZoom(width, height) - PINCH_BEYOND) - 2);
+    paintStars(ctx, width, height, ratio, stars);
+    this.sky.dataset.stars = String(stars.length);
   }
 
   /** The zoom of the globe at which the flat map takes over, with a latitude in the middle. */
@@ -289,7 +348,9 @@ class Engine {
 
   private open(opening: GlobeOpening): void {
     if (opening.kind === 'back') {
-      this.view = { ...opening.view, zoom: clamp(opening.view.zoom, this.whole, this.ceiling(opening.view.lat)) };
+      const { lat, lng, zoom, depth } = opening.view;
+      // As far in as it was left, which on a map of another size is another zoom.
+      this.view = { lat, lng, zoom: clamp(depth === undefined ? zoom : zoomAtDepth(depth, this.whole, this.ceiling(lat)), this.whole, this.ceiling(lat)) };
       return;
     }
     const start = globeViewOf(opening.from);
@@ -364,7 +425,14 @@ class Engine {
 
   private rest(): void {
     this.root.dataset.rest = 'true';
-    this.told.onRest({ ...this.view });
+    // What was found while the visitor had the globe in hand is turned to now, if it is still out of sight.
+    const found = this.found;
+    this.found = null;
+    if (found) {
+      this.face(found);
+      if (this.flight) return;
+    }
+    this.told.onRest({ ...this.view, depth: depthOf(this.view.zoom, this.whole, this.ceiling()) });
   }
 
   private draw(): void {
@@ -392,18 +460,26 @@ class Engine {
     const [cx, cy] = [this.width / 2, this.height / 2];
     const taken: [number, number, number][] = [];
     let noteAt: [number, number] | null = null;
+    const focused = document.activeElement;
+    let entry: HTMLElement | null = null;
+    let nearest = Infinity;
+    this.spots.length = this.marks.length;
     this.marks.forEach((mark, i) => {
       const dot = this.dots[i];
+      this.spots[i] = null;
       if (!dot) return;
       const seen = onGlobe(this.view, mark);
       const [x, y] = [cx + seen.x * radius, cy + seen.y * radius];
       const shows = seen.facing > BEHIND && x > -40 && x < this.width + 40 && y > -40 && y < this.height + 40;
       if (!shows) {
         // The keyboard is not left on a mark that has gone round the back: it moves to the globe itself.
-        if (dot === document.activeElement) this.root.focus({ preventScroll: true });
+        if (dot === focused) this.root.focus({ preventScroll: true });
         if (!dot.hidden) dot.hidden = true;
         return;
       }
+      this.spots[i] = [x, y];
+      const fromMiddle = dot === focused ? -1 : Math.hypot(x - cx, y - cy);
+      if (fromMiddle < nearest) [entry, nearest] = [dot, fromMiddle];
       if (dot.hidden) dot.hidden = false;
       // Towards the edge of the disc a mark is seen at a slant: it shrinks and pales, as the ground under it does,
       // and comes round the edge out of nothing rather than all at once.
@@ -413,8 +489,30 @@ class Engine {
       taken.push([x, y, 16]);
       if (i === this.noted) noteAt = [x, y];
     });
+    this.enterAt(entry);
     this.placeNote(noteAt);
     return taken;
+  }
+
+  /** All the marks are one stop for the Tab key: it comes to this one, and no other mark takes it. */
+  enterAt(dot: HTMLElement | null): void {
+    if (dot === this.entry) return;
+    if (this.entry) this.entry.tabIndex = -1;
+    if (dot) dot.tabIndex = 0;
+    this.entry = dot;
+  }
+
+  /**
+   * An arrow key was pressed on a mark: the keyboard steps to the nearest mark in that direction. Answers whether
+   * there was one; where there is none the globe is turned that way instead, which brings more of them round.
+   */
+  step(from: HTMLElement, right: number, down: number): boolean {
+    if (this.gone) return false;
+    const to = this.dots[stepTowards(this.spots, this.dots.indexOf(from), right, down)];
+    if (!to || to.hidden) return false;
+    to.focus({ preventScroll: true });
+    this.enterAt(to);
+    return true;
   }
 
   /** The note about a mark stands above it, or below where there is no room above, and never runs off the globe's box. */
@@ -435,6 +533,9 @@ class Engine {
   setMarks(marks: ReadonlyArray<GlobeMark>, dots: (HTMLElement | null)[]): void {
     this.marks = marks;
     this.dots = dots;
+    // A mark that was there before may have been the one for the Tab key: which one it is now is found anew.
+    for (const dot of dots) if (dot && dot.tabIndex !== -1) dot.tabIndex = -1;
+    this.entry = null;
     if (this.width) this.place();
     this.dirty();
   }
@@ -457,6 +558,8 @@ class Engine {
       then,
     };
     this.lastTick = 0;
+    // On its way from this moment, not from the next frame: nobody takes it for a globe at rest in between.
+    this.root.dataset.rest = 'false';
     this.dirty();
   }
 
@@ -502,6 +605,40 @@ class Engine {
 
   showWhole(centre: LatLng = this.view): void {
     if (!this.gone) this.fly({ lat: centre.lat, lng: centre.lng, zoom: this.whole }, 600);
+  }
+
+  /**
+   * Whether a place would be seen well with the globe at a view: facing the visitor, clear of the edge of the disc,
+   * inside the globe's box and not under anything that lies over it, as the search field does on a phone.
+   */
+  private inSight(at: GlobeView, place: LatLng, covered: ReturnType<Told['covered']>): boolean {
+    const seen = onGlobe(at, place);
+    const radius = radiusAt(at.zoom);
+    const [x, y] = [this.width / 2 + seen.x * radius, this.height / 2 + seen.y * radius];
+    if (seen.facing < WELL_SEEN || x < 20 || x > this.width - 20 || y < 20 || y > this.height - 20) return false;
+    return !covered.some((part) => x > part.left - 8 && x < part.right + 8 && y > part.top - 8 && y < part.bottom + 8);
+  }
+
+  /**
+   * Another question has been answered. When nothing of what was found would be seen where the globe is, or is
+   * on its way to, it turns to where most of it is, as far in as it is. Never under the visitor's fingers:
+   * while they turn or pinch it, or it still glides from their push, the turn waits until the globe is at rest.
+   */
+  face(places: ReadonlyArray<LatLng>): void {
+    if (this.gone || !this.width || !places.length) return;
+    // On its way down to the flat map it is not turned away again.
+    if (this.flight?.then) return;
+    if (this.drag?.moved || this.pinch || this.spin) {
+      this.found = places;
+      return;
+    }
+    const at: GlobeView = this.flight ? { ...(this.flight.about ? this.view : this.flight.to), zoom: this.flight.to.zoom } : this.view;
+    const covered = this.told.covered();
+    if (places.some((place) => this.inSight(at, place, covered))) return;
+    const to = facingMost(at, places);
+    if (!to) return;
+    const far = angleBetween(at, to) * (180 / Math.PI);
+    this.fly({ ...to, zoom: at.zoom }, clamp(300 + far * 3, 400, 850));
   }
 
   /** Turn by so many pixels at the middle of the disc: to the right and down. */
@@ -608,7 +745,7 @@ class Engine {
     if (this.pinch && this.fingers.size >= 2) {
       const [a, b] = [...this.fingers.values()];
       // A pinch may go a little beyond both ends; it is brought back, or handed to the flat map, when the fingers let go.
-      this.view.zoom = clamp(this.pinch.zoom + Math.log2(Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) / this.pinch.apart), this.whole - 0.35, this.ceiling() + 0.75);
+      this.view.zoom = clamp(this.pinch.zoom + Math.log2(Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) / this.pinch.apart), this.whole - PINCH_BEYOND, this.ceiling() + 0.75);
       const radius = radiusAt(this.view.zoom);
       if (this.pinch.place) Object.assign(this.view, turnedTo(this.view, this.pinch.place, (a.x + b.x) / 2 / radius, (a.y + b.y) / 2 / radius));
       this.dirty();
@@ -688,15 +825,16 @@ class Engine {
 }
 
 /** The globe of the Explore screen. */
-export default function Globe({ activities, hoverId, opening, leaving, listId, onLeave, onRest, ref }: GlobeProps) {
+export default function Globe({ activities, hoverId, opening, leaving, listId, news, newsSeen, covered, onLeave, onRest, ref }: GlobeProps) {
   const { config, money } = useApp();
   const root = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const sky = useRef<HTMLCanvasElement>(null);
   const note = useRef<HTMLDivElement>(null);
   const dots = useRef<(HTMLButtonElement | null)[]>([]);
   const engine = useRef<Engine | null>(null);
-  const told = useRef({ onLeave, onRest });
-  told.current = { onLeave, onRest };
+  const told = useRef({ onLeave, onRest, covered });
+  told.current = { onLeave, onRest, covered };
   const [band, setBand] = useState<number | null>(null);
   const [furthest, setFurthest] = useState(false);
   /** The mark the pointer or the keyboard is on, by its key. */
@@ -709,7 +847,8 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, o
   const noted = marks.findIndex((mark) => mark.key === notedKey);
 
   useEffect(() => {
-    const made = new Engine(root.current!, canvas.current!, note.current!, {
+    const made = new Engine(root.current!, canvas.current!, sky.current!, note.current!, {
+      covered: () => told.current.covered?.() ?? [],
       onBand: (next) => {
         const on = document.activeElement;
         keptFocus.current = on instanceof HTMLElement && on.classList.contains('globe__mark') ? Number(on.dataset.first) : null;
@@ -731,7 +870,17 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useImperativeHandle(ref, () => ({ view: () => ({ ...engine.current!.view }), showWhole: (centre) => engine.current?.showWhole(centre) }), []);
+  useImperativeHandle(
+    ref,
+    () => ({
+      view: () => ({ ...engine.current!.view }),
+      showWhole: (centre, focus) => {
+        engine.current?.showWhole(centre);
+        if (focus) root.current?.focus({ preventScroll: true });
+      },
+    }),
+    [],
+  );
 
   // The marks have been made anew: put them where they belong before the browser paints them anywhere else.
   useLayoutEffect(() => {
@@ -751,6 +900,15 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, o
     if (leaving) engine.current?.letGo();
   }, [leaving]);
 
+  // The answer to another question: the globe turns to what was found, if none of it faces the visitor. It sets
+  // off before the new marks are painted, so that with less motion asked for it is there in one go.
+  const newsTold = useRef(newsSeen ?? news);
+  useLayoutEffect(() => {
+    if (news === newsTold.current) return;
+    newsTold.current = news;
+    engine.current?.face(activities);
+  }, [news, activities]);
+
   /** Which of the things both maps have the keyboard is on right now. */
   const focusNow = (): GlobeFocus | null => {
     const on = document.activeElement;
@@ -761,9 +919,14 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, o
   function onKeyDown(e: KeyboardEvent) {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
     const far = e.shiftKey ? 3 : 1;
-    const turns: Record<string, [number, number] | undefined> = { ArrowLeft: [-TURN_PX, 0], ArrowRight: [TURN_PX, 0], ArrowUp: [0, -TURN_PX], ArrowDown: [0, TURN_PX] };
+    const turns: Record<string, [number, number] | undefined> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
     const turn = turns[e.key];
-    if (turn) engine.current?.turnBy(turn[0] * far, turn[1] * far);
+    const mark = (e.target as HTMLElement).classList.contains('globe__mark') ? (e.target as HTMLElement) : null;
+    if (turn) {
+      // On a mark the arrow keys step to the next mark that way. With Shift, or with no mark that way, they turn the globe as they do on the globe itself.
+      const stepped = mark && !e.shiftKey && engine.current?.step(mark, turn[0], turn[1]);
+      if (!stepped) engine.current?.turnBy(turn[0] * TURN_PX * far, turn[1] * TURN_PX * far);
+    } else if (e.key === 'Escape' && mark) root.current?.focus({ preventScroll: true });
     else if (e.key === '+' || e.key === '=') engine.current?.zoomBy(STEP, null, focusNow());
     else if (e.key === '-' || e.key === '_') engine.current?.zoomBy(-STEP, null, focusNow());
     else return;
@@ -783,9 +946,10 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, o
       tabIndex={0}
       onKeyDown={onKeyDown}
     >
+      <canvas ref={sky} className="globe__stars" aria-hidden />
       <canvas ref={canvas} className="globe__canvas" aria-hidden />
       <p id={hintId} className="globe__hint">
-        Turn the globe with the arrow keys, zoom with plus and minus. Each mark is a button that takes you there. The list of activities names everything that is marked.
+        Turn the globe with the arrow keys, zoom with plus and minus. Tab goes on to the marks: there the arrow keys move from mark to mark, Enter takes you to the place, and Escape comes back to the globe. The list of activities names everything that is marked.
       </p>
       {marks.map((mark, i) => {
         const many = mark.activities.length > 1;
@@ -797,6 +961,7 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, o
             }}
             type="button"
             hidden
+            tabIndex={-1}
             className={cx('globe__mark', `globe__mark--${mark.vibe}`, many && 'is-many', mark.featured && 'is-featured', mark.activities.some((a) => a.id === hoverId) && 'is-hover', mark.key === notedKey && 'is-noted')}
             aria-label={mark.label}
             data-first={mark.activities[0].id}
@@ -810,7 +975,11 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, o
             }}
             onPointerEnter={(e) => e.pointerType === 'mouse' && setNotedKey(mark.key)}
             onPointerLeave={() => setNotedKey((key) => (key === mark.key ? null : key))}
-            onFocus={(e) => e.currentTarget.matches(':focus-visible') && setNotedKey(mark.key)}
+            onFocus={(e) => {
+              // Wherever the keyboard came to this mark from, Tab leaves the marks from here.
+              engine.current?.enterAt(e.currentTarget);
+              if (e.currentTarget.matches(':focus-visible')) setNotedKey(mark.key);
+            }}
             onBlur={() => setNotedKey((key) => (key === mark.key ? null : key))}
           >
             <span className="globe__dot" style={many ? ({ '--ring': mark.ring, '--digits': String(mark.activities.length).length } as CSSProperties) : undefined}>

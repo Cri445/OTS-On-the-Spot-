@@ -134,7 +134,59 @@ export function comparableAmount(amount: number, from: string, to: string): numb
   return (amount * dollarIn(to) * minorPerMajor(to)) / (dollarIn(from) * minorPerMajor(from));
 }
 
+/**
+ * The highest amount of `to` that is worth no more than `amount` of `from` by OTS's table, both in their smallest
+ * units. For the "Up to ..." filter: a price in `to` is within the limit when it is not above this. Worked out in
+ * whole numbers, so that a limit one hundredth of a rial short of twenty dollars does not let twenty dollars
+ * through. An amount that is no whole number of smallest units counts as the whole number below it, and nothing
+ * is within a limit below zero.
+ */
+export function highestWithin(amount: number, from: string, to: string): number {
+  if (!(amount >= 0)) return -1;
+  if (!Number.isFinite(amount)) return Number.MAX_SAFE_INTEGER;
+  // The table has tenths at the finest (0.3 dinars to the dollar): in thousandths every entry is a whole number.
+  const worth = (currency: string) => BigInt(Math.round(dollarIn(currency) * 1000)) * BigInt(minorPerMajor(currency));
+  const highest = from === to ? BigInt(Math.floor(amount)) : (BigInt(Math.floor(amount)) * worth(to)) / worth(from);
+  return highest > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(highest);
+}
+
 // ---- Writing amounts --------------------------------------------------------
+
+/** The sign a currency is written with in a language, with what the eye does not tell apart taken out: "F CFA" and "FCFA" are both "fcfa". */
+const signOf = (currency: string, locale: string | undefined): string =>
+  new Intl.NumberFormat(locale, { style: 'currency', currency })
+    .formatToParts(1)
+    .filter((part) => part.type === 'currency')
+    .map((part) => part.value)
+    .join('')
+    .replace(/[\s.]/g, '')
+    .toLowerCase();
+
+const alikeIn = new Map<string, ReadonlySet<string>>();
+
+/**
+ * The currencies that are written alike in a language. The two CFA francs are "F CFA" and "FCFA" nearly everywhere:
+ * two different monies, of West and of Central Africa, whose activities lie side by side on the map. Looked for
+ * among every currency OTS prices in, once per language, so that no other pair goes unnoticed where a language
+ * has one.
+ */
+function writtenAlike(locale: string | undefined): ReadonlySet<string> {
+  const key = locale ?? '';
+  let found = alikeIn.get(key);
+  if (!found) {
+    const bySign = new Map<string, string[]>();
+    for (const code of CURRENCIES) {
+      const sign = signOf(code, locale);
+      bySign.set(sign, [...(bySign.get(sign) ?? []), code]);
+    }
+    found = new Set([...bySign.values()].filter((codes) => codes.length > 1).flat());
+    alikeIn.set(key, found);
+  }
+  return found;
+}
+
+/** A currency is written with its sign, and with its code where the sign is another currency's too: "XOF 5,000", "XAF 5,000". */
+const written = (currency: string, locale: string | undefined): 'symbol' | 'code' => (writtenAlike(locale).has(currency) ? 'code' : 'symbol');
 
 /** "$12", "$12.50", "CHF 12", "¥1,800": a round amount without its decimals. `locale` is the reader's unless given. */
 export function formatMoney(cents: number, currency: string, locale?: string): string {
@@ -143,6 +195,7 @@ export function formatMoney(cents: number, currency: string, locale?: string): s
   return new Intl.NumberFormat(locale, {
     style: 'currency',
     currency,
+    currencyDisplay: written(currency, locale),
     minimumFractionDigits: whole ? 0 : decimals,
     maximumFractionDigits: decimals,
   }).format(cents / minorPerMajor(currency));
@@ -151,7 +204,7 @@ export function formatMoney(cents: number, currency: string, locale?: string): s
 /** "$12.00": every decimal the currency has, also for a round amount. */
 export function formatMoneyExact(cents: number, currency: string, locale?: string): string {
   const decimals = currencyDecimals(currency);
-  return new Intl.NumberFormat(locale, { style: 'currency', currency, minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(cents / minorPerMajor(currency));
+  return new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: written(currency, locale), minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(cents / minorPerMajor(currency));
 }
 
 /** An amount as plain digits in the currency's own decimals, for a form field or a spreadsheet: "12.50", "1800", "0.300". */
@@ -159,14 +212,51 @@ export function plainAmount(cents: number, currency: string): string {
   return (cents / minorPerMajor(currency)).toFixed(currencyDecimals(currency));
 }
 
-/** "12", "12.5" or "12,50" as an amount of the currency's smallest unit. Empty is 0. Null when it is no amount this currency can have. */
+/** Digits as other keyboards write them: the wide ones of an East Asian keyboard, Arabic and Persian ones. */
+const plainDigits = (text: string): string =>
+  text
+    .normalize('NFKC')
+    .replace(/[\u0660-\u0669\u06f0-\u06f9]/g, (digit) => String(digit.charCodeAt(0) & 0xf))
+    .replace(/\u066b/g, '.')
+    .replace(/\u066c/g, ',');
+
+/**
+ * "12", "12.5" or "12,50" as an amount of the currency's smallest unit. Empty is 0. Null when it is no amount this
+ * currency can have.
+ *
+ * Thousands may be set apart the way people write them, where that can be read one way only: "1 800" and "1'800"
+ * anywhere, "1,800" and "1.800" in a currency without a smaller unit, "1,800.50" and "1.800,50" where two marks
+ * tell which is which. "12.345" dollars could be twelve dollars and a slip of the finger or twelve thousand: it
+ * is not guessed at.
+ */
 export function parseAmount(text: string, currency: string): number | null {
-  const typed = text.trim().replace(',', '.');
+  let typed = plainDigits(text).trim().replace(/\s/g, ' ');
   if (typed === '') return 0;
+  // A space or an apostrophe before every three digits sets thousands apart, and nothing else: "12 50" is no amount.
+  const spaced = /^(\d{1,3}(?:[ '\u2019]\d{3})+)([.,]\d*)?$/.exec(typed);
+  if (spaced) typed = spaced[1].replace(/\D/g, '') + (spaced[2] ?? '');
   const decimals = currencyDecimals(currency);
-  const shape = decimals === 0 ? /^\d+$/ : new RegExp(`^\\d+(\\.\\d{1,${decimals}})?$`);
-  if (!shape.test(typed)) return null;
-  return Math.round(Number(typed) * minorPerMajor(currency));
+  let whole = typed;
+  let fraction = '';
+  const both = /^(\d{1,3}(?:([.,])\d{3})(?:\2\d{3})*)([.,])(\d*)$/.exec(typed);
+  if (both && both[2] !== both[3]) {
+    // Two different marks: the first sets thousands apart, the last one is the decimal point.
+    whole = both[1].split(both[2]).join('');
+    fraction = both[4];
+  } else if (/^\d{1,3}([.,])\d{3}(\1\d{3})+$/.test(typed)) {
+    // The same mark more than once can only set thousands apart.
+    whole = typed.replace(/[.,]/g, '');
+  } else if (decimals === 0 && /^\d{1,3}[.,]\d{3}$/.test(typed)) {
+    // Where there is no smaller unit, a mark before three digits sets thousands apart: "1,800" yen.
+    whole = typed.replace(/[.,]/g, '');
+  } else {
+    const plain = /^(\d+)(?:[.,](\d*))?$/.exec(typed);
+    if (!plain) return null;
+    whole = plain[1];
+    fraction = plain[2] ?? '';
+  }
+  if (fraction.length > decimals) return null;
+  return Math.round(Number(`${whole}.${fraction || '0'}`) * minorPerMajor(currency));
 }
 
 /**

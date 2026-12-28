@@ -10,7 +10,7 @@ import { VerifyIdModal } from '../components/VerifyIdModal';
 import { CategoryIcon, DemoNote, Empty, LoadState, Spinner, UserAvatar, VerifiedBadge, cx } from '../components/ui';
 import { appUrl, linksStayInThisBrowser, routerKind } from '../lib/app-url';
 import { copyText } from '../lib/clipboard';
-import { plural } from '../lib/format';
+import { plural, startElsewhere } from '../lib/format';
 import { useNow } from '../lib/use-load';
 import { shareLink } from './ActivityPage';
 
@@ -304,6 +304,8 @@ export function GroupLobby() {
   }
 
   const canInvite = group.status === 'open' && viewer.isMember;
+  // Said once more on the sheet somebody pays on, where the hour is that of the place and not their own.
+  const elsewhere = startElsewhere(a);
 
   return (
     <div className="page">
@@ -430,6 +432,7 @@ export function GroupLobby() {
           title="Pay for the group"
           lines={members.map((m) => ({ label: `1 spot · ${m.user.displayName}`, cents: group.shareCents }))}
           currency={group.currency}
+          note={elsewhere ? <p className="clocknote">{elsewhere}</p> : undefined}
           onPay={payForAll}
           onClose={() => setSheet(null)}
         />
@@ -439,7 +442,12 @@ export function GroupLobby() {
           title="Pay your share"
           lines={[{ label: `1 spot · ${a.title}`, cents: group.shareCents }]}
           currency={group.currency}
-          note={<p>Your card is only charged once everyone in the group has paid.</p>}
+          note={
+            <>
+              {elsewhere && <p className="clocknote">{elsewhere}</p>}
+              <p>Your card is only charged once everyone in the group has paid.</p>
+            </>
+          }
           onPay={payShare}
           onClose={() => setSheet(null)}
         />
