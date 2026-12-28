@@ -219,6 +219,8 @@ export function Explore() {
   // The price filter is in the money of the place the map is looking at. Asked only while a limit is set or being chosen.
   const viewCurrency = useViewCurrency(filters.price === 'max' || sheetOpen ? bounds : null, config.currency);
   const query = toQuery(filters, viewCurrency);
+  // What the visitor asks for, whatever money the place in view has: the same filters over another country are the same question.
+  const question = toQuery(filters, config.currency);
   const request = useRef(0);
   const load = useCallback(async () => {
     // The map says what it shows as soon as it is drawn; there is nothing to ask for before that.
@@ -234,8 +236,8 @@ export function Explore() {
         const all = await ask();
         if (mine !== request.current) return;
         setEverywhere(all);
-        if (answered.current !== undefined && answered.current !== query) setWorldNews((n) => n + 1);
-        answered.current = query;
+        if (answered.current !== undefined && answered.current !== question) setWorldNews((n) => n + 1);
+        answered.current = question;
         setError(null);
         return;
       }
@@ -251,7 +253,7 @@ export function Explore() {
     } catch (err) {
       if (mine === request.current) setError(errorMessage(err));
     }
-  }, [query, bounds, onGlobe]);
+  }, [query, question, bounds, onGlobe]);
 
   // Reload shortly after the filters or the map settle, and keep spots and times fresh while the map is open.
   useEffect(() => {
