@@ -16,17 +16,17 @@
   --card: #ffffff;
 
   /* The light end: baby blue. Dark text goes on it. */
-  --spot: #9bd7ff;
-  --spot-deep: #74c2ff;
-  --spot-wash: #e8f4ff;
-  --sky: #d3edff;
+  --spot: #b8e3ff;
+  --spot-deep: #93d2ff;
+  --spot-wash: #eef7ff;
+  --sky: #e1f3ff;
   --azure: #3f8bf5;
   --royal: #1c47b3;
   --navy: #0a1650;
 
   /* The fade itself, in the three strengths the interface uses. */
-  --grad-brand: linear-gradient(135deg, #bfe6ff 0%, #8bcdff 16%, #4a97f3 40%, #1d49b6 64%, #0a1856 85%, #050a28 100%);
-  --grad-accent: linear-gradient(135deg, #cdecff 0%, #9bd7ff 48%, #72bfff 100%);
+  --grad-brand: linear-gradient(135deg, #daf0ff 0%, #a8dcff 16%, #4a97f3 40%, #1d49b6 64%, #0a1856 85%, #050a28 100%);
+  --grad-accent: linear-gradient(135deg, #e6f5ff 0%, #bde5ff 48%, #98d4ff 100%); /* the light end is the logo's own */
   --grad-action: linear-gradient(135deg, #2b6de0 0%, #1c4fc0 44%, #0b1a5c 100%); /* white text reads on all of it */
   --grad-deep: linear-gradient(120deg, #050a28 0%, #0a1650 52%, #153591 100%);
 
@@ -37,17 +37,17 @@
     linear-gradient(165deg, #0b1a5c 0%, #070c2e 48%, #050a28 100%);
 
   /* The pyramid field in three sizes: for the page, for bars and cards, for buttons and pills. */
-  --facets-page: var(--facets-faint-img) 50% 0 / 240px 208px;
-  --facets-lg: var(--facets-img) 50% 0 / 240px 208px;
-  --facets-md: var(--facets-img) 50% 0 / 150px 130px;
-  --facets-sm: var(--facets-img) 50% 0 / 90px 78px;
+  --facets-page: var(--facets-faint-img) 50% 0 / var(--facets-size-lg);
+  --facets-lg: var(--facets-img) 50% 0 / var(--facets-size-lg);
+  --facets-md: var(--facets-img) 50% 0 / var(--facets-size-md);
+  --facets-sm: var(--facets-img) 50% 0 / var(--facets-size-sm);
 
   /* Text. On the galaxy it is light; on a light surface it goes back to ink (see "Light surfaces"). */
   --text: #f0f7ff;
   --text-soft: #d5e3f9;
   --text-muted: #b5c6e9;
   /* A hairline on the galaxy. */
-  --rule: rgba(155, 215, 255, 0.2);
+  --rule: rgba(184, 227, 255, 0.2);
 
   --calm: #0b8f9c;
   --calm-wash: #def4f5;
@@ -95,7 +95,7 @@ html {
   /* The darkest blue of the galaxy, for the moment before it is drawn and for the edges a phone shows when a page is pulled. */
   background: #050a28;
   /* Scroll bars belong to the galaxy too; a light surface that scrolls gets the browser's own back (see "Light surfaces"). */
-  scrollbar-color: rgba(155, 215, 255, 0.42) #070c2e;
+  scrollbar-color: rgba(184, 227, 255, 0.42) #070c2e;
 }
 
 body {
@@ -696,7 +696,7 @@ small {
   position: relative;
   width: min(44vw, 200px);
   aspect-ratio: 1;
-  filter: drop-shadow(0 0 26px rgba(155, 215, 255, 0.45));
+  filter: drop-shadow(0 0 26px rgba(184, 227, 255, 0.45));
 }
 
 .opening__paint {
@@ -1409,7 +1409,7 @@ textarea.input {
   color: #fff;
   /* A line of baby blue light along the foot sets the bar off from the galaxy behind it. */
   box-shadow:
-    inset 0 -1px 0 rgba(155, 215, 255, 0.34),
+    inset 0 -1px 0 rgba(184, 227, 255, 0.34),
     0 14px 34px -14px rgba(63, 139, 245, 0.55);
 }
 
@@ -1522,7 +1522,7 @@ textarea.input {
 
 .toast {
   padding: 13px 16px;
-  border: 1px solid rgba(155, 215, 255, 0.4);
+  border: 1px solid rgba(184, 227, 255, 0.4);
   border-radius: 20px;
   /* The lighter end of the dark fade, so that a toast stands out from the galaxy as well as from a white card. */
   background: var(--facets-sm), var(--grad-action) border-box;
@@ -4066,7 +4066,7 @@ a.hostline:hover strong {
     border-radius: 26px 26px 0 0;
     background: var(--facets-md), var(--grad-deep);
     box-shadow:
-      inset 0 1px 0 rgba(155, 215, 255, 0.34),
+      inset 0 1px 0 rgba(184, 227, 255, 0.34),
       0 -10px 30px -12px rgba(63, 139, 245, 0.5);
   }
 
