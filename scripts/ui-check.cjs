@@ -1132,6 +1132,113 @@ async function globeSteps(browser, page, v, size) {
     check(Math.abs(wrapLng(after.lng - view.lng)) > 5, 'the right arrow did not turn the globe after "See the whole world"');
   });
 
+  await step('globe: a search that finds something on the far side only turns the globe to face it, but not under a hand that is turning it, and not when the same question is answered again', page, async () => {
+    const search = page.getByLabel('Search activities');
+    const countSays = (n) => page.waitForFunction((count) => new RegExp(`^${count} activit(?:y|ies) around the world$`).test(document.querySelector('.listhead h1')?.textContent ?? ''), n);
+    /** Turn the globe with the arrow keys towards a place until it shows what is asked of it. */
+    const turnUntil = async (place, done) => {
+      await ball.focus();
+      let view = await globeAtRest(page);
+      for (let turns = 0; turns < 60 && !done(view); turns++) {
+        const up = place.lat - view.lat;
+        await page.keyboard.press(Math.abs(up) > 20 ? (up > 0 ? 'ArrowUp' : 'ArrowDown') : wrapLng(place.lng - view.lng) > 0 ? 'ArrowRight' : 'ArrowLeft');
+        await page.waitForTimeout(80);
+        view = await globeAtRest(page);
+      }
+      return view;
+    };
+    const sameView = (a, b) => Math.abs(a.lat - b.lat) < 0.01 && Math.abs(wrapLng(a.lng - b.lng)) < 0.01 && Math.abs(a.zoom - b.zoom) < 0.01;
+    /** The globe has set off, or a mark is in sight already. A globe that does neither is found out by the check that follows. */
+    const onItsWay = () =>
+      page.waitForFunction(() => document.querySelector('.explore__map .globe')?.dataset.rest === 'false' || document.querySelectorAll('.explore__map .globe__mark:not([hidden])').length > 0, null, { timeout: 4000 }).catch(() => {});
+    try {
+      await overHome();
+      let view = await wholeWorld();
+      const listed = await listedByServer();
+      // Something that is found in one part of the world only, whatever world this demo has made up.
+      const counts = new Map();
+      for (const activity of listed) counts.set(activity.title, (counts.get(activity.title) ?? 0) + 1);
+      let found = null;
+      let title = null;
+      for (const candidate of [...counts.keys()].sort((a, b) => counts.get(a) - counts.get(b)).slice(0, 12)) {
+        const answer = await listedByServer(`?q=${encodeURIComponent(candidate)}`);
+        if (answer.length && answer.every((activity) => kmBetween(activity, answer[0]) < 2000)) [found, title] = [answer, candidate];
+        if (found) break;
+      }
+      check(found, 'no title of this world is found in one part of it only');
+      const middle = middleOf(found);
+      const farSide = { lat: -middle.lat, lng: wrapLng(middle.lng + 180) };
+      const allBehind = (seen) => found.every((activity) => seenAt(seen, activity).facing < -0.2);
+      /** The marks of what was found that are seen well: facing the visitor, clear of the edge of the disc, inside the globe's box. */
+      const inSight = (seen) =>
+        showing(seen).filter((mark) => mark.ids.some((id) => found.some((activity) => activity.id === id)) && seenAt(seen, mark).facing >= 0.3 && Math.abs(mark.x - seen.x) < seen.box.width / 2 - 20 && Math.abs(mark.y - seen.y) < seen.box.height / 2 - 20);
+      view = await turnUntil(farSide, allBehind);
+      check(allBehind(view), `the arrow keys did not bring "${title}" to the far side: the globe looks at ${view.lat}, ${view.lng}`);
+
+      // The search: all that is found is on the far side, so the globe turns to it, as far in as it was.
+      const turned = await watchGlobeViews(page);
+      await search.fill(title);
+      await countSays(found.length);
+      await onItsWay();
+      let after = await globeAtRest(page);
+      check(inSight(after).length > 0, `"${title}" was searched for with all ${found.length} of it on the far side: the globe looks at ${after.lat.toFixed(1)}, ${after.lng.toFixed(1)}, and ${middle.lat.toFixed(1)}, ${middle.lng.toFixed(1)} is where it is`);
+      check(Math.abs(after.zoom - view.zoom) < 0.01, `the turn to what was found changed the zoom from ${view.zoom} to ${after.zoom}`);
+      check((await turned()).length >= 3, 'the globe did not fly to what was found, it was simply there');
+
+      // The search is cleared: what is in view is part of the answer, and the globe stays.
+      await search.fill('');
+      await countSays(listed.length);
+      await page.waitForTimeout(600);
+      check(sameView(await globeAtRest(page), after), 'clearing the search turned the globe, with a part of the answer in view');
+
+      // The same question answered again turns nothing: the visitor has turned away from what was found, and a
+      // filter is switched on and off again before the list asks, so that it asks what it asked before.
+      await search.fill(title);
+      await countSays(found.length);
+      view = await turnUntil(farSide, allBehind);
+      check(allBehind(view), `the arrow keys did not bring "${title}" to the far side again: the globe looks at ${view.lat}, ${view.lng}`);
+      const pressed = await page.evaluate(async () => {
+        const chip = document.querySelector('.chiprow .chip');
+        chip.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const on = chip.getAttribute('aria-pressed');
+        chip.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        return [on, chip.getAttribute('aria-pressed')];
+      });
+      check(pressed[0] === 'true' && pressed[1] === 'false', `a filter pressed twice was ${pressed[0]} and then ${pressed[1]}`);
+      await page.waitForTimeout(900);
+      await countSays(found.length);
+      check(sameView(await globeAtRest(page), view), 'the same question answered again turned the globe away from where the visitor had put it');
+
+      // While the visitor is turning the globe it is theirs: the answer waits until they let go.
+      await search.fill('');
+      await countSays(listed.length);
+      await page.waitForTimeout(600);
+      view = await turnUntil(farSide, allBehind);
+      check(allBehind(view), `the arrow keys did not bring "${title}" to the far side a third time: the globe looks at ${view.lat}, ${view.lng}`);
+      const grip = { x: view.x + 30, y: view.y - 20 };
+      await page.mouse.move(grip.x, grip.y);
+      await page.mouse.down();
+      await page.mouse.move(grip.x + 12, grip.y, { steps: 3 });
+      await page.waitForTimeout(150);
+      const held = await globeNow(page);
+      await search.fill(title);
+      await countSays(found.length);
+      await page.waitForTimeout(700);
+      const still = await globeNow(page);
+      check(sameView(still, held), `the globe turned under the pointer that held it: from ${held.lat}, ${held.lng} to ${still.lat}, ${still.lng}`);
+      await page.mouse.up();
+      await onItsWay();
+      after = await globeAtRest(page);
+      check(inSight(after).length > 0, `let go of, the globe did not turn to "${title}": it looks at ${after.lat.toFixed(1)}, ${after.lng.toFixed(1)}`);
+    } finally {
+      await page.mouse.up();
+      await showMap();
+      await search.fill('');
+    }
+  });
+
   await step('globe: a still field of stars lies around the Earth and never on it, is painted once, and is the same on every visit', page, async () => {
     await overHome();
     let view = await wholeWorld();
@@ -1364,6 +1471,27 @@ async function globeSteps(browser, page, v, size) {
         seen.gliding = (await views()).length;
         // What the style sheets animate around the globe: how long the longest of it takes, in milliseconds.
         seen.styled = await p.evaluate(() => Math.max(0, ...document.getAnimations().filter((animation) => animation.effect?.target?.closest?.('.explore__map')).map((animation) => Number(animation.effect.getComputedTiming().duration) || 0)));
+        // A search for something that is on the far side only: the globe turns to it.
+        const now = await globeAtRest(p);
+        const ask = (query) => p.evaluate((q) => window.otsDemo.ask(`/activities${q}`), query);
+        let behind = null;
+        for (const activity of (await ask('')).activities.filter((one) => seenAt(now, one).facing < -0.3).slice(0, 12)) {
+          const found = (await ask(`?q=${encodeURIComponent(activity.title)}`)).activities;
+          if (found.every((one) => seenAt(now, one).facing < -0.2)) behind = { title: activity.title, found };
+          if (behind) break;
+        }
+        check(behind, 'nothing of this world is found on the far side only');
+        // The marks are made anew for the answer, which the watch notes with the view the globe still has: that one is no move.
+        await views();
+        const before = await p.evaluate(() => ['lat', 'lng', 'zoom'].map((name) => document.querySelector('.explore__map .globe').dataset[name]).join(' '));
+        await p.getByLabel('Search activities').fill(behind.title);
+        await p.waitForFunction((count) => new RegExp(`^${count} activit(?:y|ies) around the world$`).test(document.querySelector('.listhead h1')?.textContent ?? ''), behind.found.length);
+        await p.waitForTimeout(1200);
+        seen.finding = (await views()).filter((view) => view !== before).length;
+        const turned = await globeAtRest(p);
+        seen.found = behind.found.some((one) => seenAt(turned, one).facing >= 0.3);
+        await p.getByLabel('Search activities').fill('');
+        await p.waitForFunction((count) => !new RegExp(`^${count} activit`).test(document.querySelector('.listhead h1')?.textContent ?? ''), behind.found.length);
         return seen;
       };
       await calm.page.goto(`${baseUrl}?nointro`);
@@ -1374,8 +1502,9 @@ async function globeSteps(browser, page, v, size) {
       check(still.zooming <= 1, `with less motion asked for, one press of the plus key took the globe through ${still.zooming} views`);
       check(still.gliding === 0, `with less motion asked for, the globe turned on by itself after a drag (${still.gliding} views)`);
       check(still.styled <= 1, `with less motion asked for, something around the globe is animated for ${still.styled} ms`);
+      check(still.found && still.finding === 1, `with less motion asked for, the globe should be turned to what a search found at once: it passed through ${still.finding} views and what was found ${still.found ? 'faces' : 'does not face'} the visitor`);
       const lively = await moves(page, v);
-      check(lively.arriving >= 4 && lively.turning >= 3 && lively.zooming >= 3 && lively.gliding >= 3, `without that wish the same moves should animate; the globe passed through ${JSON.stringify(lively)} views`);
+      check(lively.arriving >= 4 && lively.turning >= 3 && lively.zooming >= 3 && lively.gliding >= 3 && lively.finding >= 3 && lively.found, `without that wish the same moves should animate; the globe passed through ${JSON.stringify(lively)} views`);
     });
     await calm.context.close();
   }

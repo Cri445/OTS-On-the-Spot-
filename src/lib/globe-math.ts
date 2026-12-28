@@ -181,6 +181,36 @@ export function angleBetween(a: LatLng, b: LatLng): number {
   return Math.acos(clamp(p[0] * q[0] + p[1] * q[1] + p[2] * q[2], -1, 1));
 }
 
+/** A place that faces the viewer at least this squarely, as `onGlobe` counts it, is seen well: its mark stands clear of the edge of the disc, close to its full size. */
+export const WELL_SEEN = 0.3;
+
+/**
+ * Where to turn the globe to see what was found: to the place around which most of it lies, within a third of
+ * the way to the far side, and where two places have as much around them, to the one the globe turns least
+ * for. The answer is the middle of what lies around that place. Nothing where nothing was found.
+ */
+export function facingMost(now: LatLng, places: ReadonlyArray<LatLng>): LatLng | null {
+  if (!places.length) return null;
+  const vectors = places.map(vectorOf);
+  const here = vectorOf(now);
+  const along = (a: Vector, b: Vector): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const around = Math.cos(60 * RAD);
+  let best = vectors[0];
+  let [most, nearest] = [0, -Infinity];
+  for (const middle of vectors) {
+    const count = vectors.filter((other) => along(middle, other) >= around).length;
+    const near = along(here, middle);
+    if (count > most || (count === most && near > nearest)) [best, most, nearest] = [middle, count, near];
+  }
+  const sum: Vector = [0, 0, 0];
+  for (const other of vectors) {
+    if (along(best, other) >= around) for (const axis of [0, 1, 2]) sum[axis] += other[axis];
+  }
+  const length = Math.hypot(sum[0], sum[1], sum[2]);
+  const [x, y, z] = length > 1e-9 ? [sum[0] / length, sum[1] / length, sum[2] / length] : best;
+  return { lat: Math.asin(clamp(z, -1, 1)) / RAD, lng: Math.atan2(y, x) / RAD };
+}
+
 /** A view part of the way from one to another, the short way round the globe. `share` runs from 0 to 1. */
 export function viewBetween(from: GlobeView, to: GlobeView, share: number): GlobeView {
   const turn = wrapLng(to.lng - from.lng);

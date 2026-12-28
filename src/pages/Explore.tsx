@@ -148,6 +148,16 @@ export function Explore() {
   const [onGlobe, setOnGlobe] = useState(Boolean(startOnGlobe));
   const [everywhere, setEverywhere] = useState<ActivitySummary[] | null>(null);
   const [worldCards, setWorldCards] = useState(WORLD_CARDS);
+  /**
+   * The question the globe last showed the answer to, since it came up: `undefined` before the first answer of
+   * a globe that came up under a zoom or is back as it was left, `null` before the first of one the visitor
+   * asked for. An answer to another question is news, and the globe turns to what was found if none of it
+   * faces the visitor. The same question answered again, as it is to keep the list fresh, turns nothing.
+   */
+  const answered = useRef<string | null | undefined>(undefined);
+  const globeIsUp = useRef(Boolean(startOnGlobe));
+  const askingForWorld = useRef(false);
+  const [worldNews, setWorldNews] = useState(0);
   /** What a place is called: it comes with the globe's map of the world, which is fetched when the globe is. */
   const [placeOf, setPlaceOf] = useState<typeof import('../lib/globe-world').placeName | null>(null);
   useEffect(() => {
@@ -197,6 +207,8 @@ export function Explore() {
         const all = await ask();
         if (mine !== request.current) return;
         setEverywhere(all);
+        if (answered.current !== undefined && answered.current !== query) setWorldNews((n) => n + 1);
+        answered.current = query;
         setError(null);
         return;
       }
@@ -287,7 +299,14 @@ export function Explore() {
    */
   function seeWorld() {
     setView('map');
-    map.current?.showWorld({ focus: true });
+    showWorld(true);
+  }
+
+  /** The whole world, because the visitor asked for it: whatever is in it is news to them (see `answered`). */
+  function showWorld(focus = false) {
+    askingForWorld.current = true;
+    map.current?.showWorld({ focus });
+    askingForWorld.current = false;
   }
 
   const sampleButton = config.demoMode && !filtered && (
@@ -500,8 +519,11 @@ export function Explore() {
             fromGlobe.current = false;
           }}
           world={everywhere ?? activities ?? []}
+          worldNews={worldNews}
           initialGlobe={startOnGlobe}
           onGlobe={(globe) => {
+            if (globe && !globeIsUp.current) answered.current = askingForWorld.current ? null : undefined;
+            globeIsUp.current = Boolean(globe);
             memory.globe = globe;
             fromGlobe.current = !globe;
             setOnGlobe(Boolean(globe));
@@ -516,7 +538,7 @@ export function Explore() {
               aria-label="Jump to a demo city"
               value=""
               onChange={(e) => {
-                if (e.target.value === WHOLE_WORLD) return map.current?.showWorld();
+                if (e.target.value === WHOLE_WORLD) return showWorld();
                 const city = config.demoCities.find((c) => c.id === e.target.value);
                 if (city) goTo(city);
               }}

@@ -5,7 +5,7 @@ import type { ActivitySummary, DemoCity } from '../../shared/types';
 import { useApp } from '../app-context';
 import { plural, type LatLng } from '../lib/format';
 import { paintGlobe, paintStars } from '../lib/globe-draw';
-import { BEHIND, depthOf, easeOut, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomAtDepth, type FlatView, type GlobeView } from '../lib/globe-math';
+import { BEHIND, WELL_SEEN, angleBetween, depthOf, easeOut, facingMost, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomAtDepth, type FlatView, type GlobeView } from '../lib/globe-math';
 import { placeName } from '../lib/globe-world';
 import { cx } from './ui';
 import './globe.css';
@@ -78,6 +78,13 @@ interface GlobeProps {
   leaving: boolean;
   /** The element that says in words what the globe shows: the list of activities. */
   listId?: string;
+  /**
+   * How many times `activities` has become the answer to another question than the one before (ExploreMap counts).
+   * To each such answer the globe turns, if nothing of it faces the visitor. `newsSeen` is the count the globe
+   * came up at: what was answered before that is no news to it.
+   */
+  news?: number;
+  newsSeen?: number;
   onLeave: (leave: GlobeLeave) => void;
   /** The globe has come to rest at a view. */
   onRest: (view: GlobeView) => void;
@@ -222,6 +229,8 @@ class Engine {
   private lastTap: { at: number; x: number; y: number } | null = null;
   /** A drag has just ended on a mark: the click that follows is not a press of that mark. */
   dragged = false;
+  /** What a new question found while the visitor was turning the globe: looked at again once it is at rest. */
+  private found: ReadonlyArray<LatLng> | null = null;
   private observer: ResizeObserver;
   private ctx: CanvasRenderingContext2D | null;
 
@@ -266,7 +275,7 @@ class Engine {
   /** Stop answering: the flat map has taken over. */
   letGo(): void {
     this.gone = true;
-    this.flight = this.spin = this.drag = this.pinch = null;
+    this.flight = this.spin = this.drag = this.pinch = this.found = null;
   }
 
   private measure(): void {
@@ -402,6 +411,13 @@ class Engine {
 
   private rest(): void {
     this.root.dataset.rest = 'true';
+    // What was found while the visitor had the globe in hand is turned to now, if it is still out of sight.
+    const found = this.found;
+    this.found = null;
+    if (found) {
+      this.face(found);
+      if (this.flight) return;
+    }
     this.told.onRest({ ...this.view, depth: depthOf(this.view.zoom, this.whole, this.ceiling()) });
   }
 
@@ -495,6 +511,8 @@ class Engine {
       then,
     };
     this.lastTick = 0;
+    // On its way from this moment, not from the next frame: nobody takes it for a globe at rest in between.
+    this.root.dataset.rest = 'false';
     this.dirty();
   }
 
@@ -540,6 +558,34 @@ class Engine {
 
   showWhole(centre: LatLng = this.view): void {
     if (!this.gone) this.fly({ lat: centre.lat, lng: centre.lng, zoom: this.whole }, 600);
+  }
+
+  /** Whether a place would be seen well with the globe at a view: facing the visitor, clear of the edge of the disc and inside the globe's box. */
+  private inSight(at: GlobeView, place: LatLng): boolean {
+    const seen = onGlobe(at, place);
+    const radius = radiusAt(at.zoom);
+    return seen.facing >= WELL_SEEN && Math.abs(seen.x * radius) < this.width / 2 - 20 && Math.abs(seen.y * radius) < this.height / 2 - 20;
+  }
+
+  /**
+   * Another question has been answered. When nothing of what was found would be seen where the globe is, or is
+   * on its way to, it turns to where most of it is, as far in as it is. Never under the visitor's fingers:
+   * while they turn or pinch it, or it still glides from their push, the turn waits until the globe is at rest.
+   */
+  face(places: ReadonlyArray<LatLng>): void {
+    if (this.gone || !this.width || !places.length) return;
+    // On its way down to the flat map it is not turned away again.
+    if (this.flight?.then) return;
+    if (this.drag?.moved || this.pinch || this.spin) {
+      this.found = places;
+      return;
+    }
+    const at: GlobeView = this.flight ? { ...(this.flight.about ? this.view : this.flight.to), zoom: this.flight.to.zoom } : this.view;
+    if (places.some((place) => this.inSight(at, place))) return;
+    const to = facingMost(at, places);
+    if (!to) return;
+    const far = angleBetween(at, to) * (180 / Math.PI);
+    this.fly({ ...to, zoom: at.zoom }, clamp(300 + far * 3, 400, 850));
   }
 
   /** Turn by so many pixels at the middle of the disc: to the right and down. */
@@ -726,7 +772,7 @@ class Engine {
 }
 
 /** The globe of the Explore screen. */
-export default function Globe({ activities, hoverId, opening, leaving, listId, onLeave, onRest, ref }: GlobeProps) {
+export default function Globe({ activities, hoverId, opening, leaving, listId, news, newsSeen, onLeave, onRest, ref }: GlobeProps) {
   const { config, money } = useApp();
   const root = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -799,6 +845,15 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, o
   useEffect(() => {
     if (leaving) engine.current?.letGo();
   }, [leaving]);
+
+  // The answer to another question: the globe turns to what was found, if none of it faces the visitor. It sets
+  // off before the new marks are painted, so that with less motion asked for it is there in one go.
+  const newsTold = useRef(newsSeen ?? news);
+  useLayoutEffect(() => {
+    if (news === newsTold.current) return;
+    newsTold.current = news;
+    engine.current?.face(activities);
+  }, [news, activities]);
 
   /** Which of the things both maps have the keyboard is on right now. */
   const focusNow = (): GlobeFocus | null => {

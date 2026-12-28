@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { angleBetween, boxAround, depthOf, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomAtDepth, zoomOfRadius } from '../../src/lib/globe-math';
+import { WELL_SEEN, angleBetween, boxAround, depthOf, facingMost, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomAtDepth, zoomOfRadius } from '../../src/lib/globe-math';
 import { countryAt, placeName, theWorld } from '../../src/lib/globe-world';
 
 /*
@@ -336,6 +336,32 @@ test('globe: at the hand-over the place under the pointer is the same on both ma
   const middle = flatWith(BERLIN, 0, 0, 4);
   close(middle.lat, BERLIN.lat, 1e-9, 'the latitude of a hand-over about the middle');
   close(middle.lng, BERLIN.lng, 1e-9, 'the longitude of a hand-over about the middle');
+});
+
+// ---- Turning to what was found ----
+
+test('globe: to see what was found it turns to where most of it is, and of two such places to the nearer one', () => {
+  assert.equal(facingMost(BERLIN, []), null, 'with nothing found there is nowhere to turn to');
+  // One place on the far side: that place, in the middle of the disc.
+  const one = facingMost(NEW_YORK, [SYDNEY])!;
+  close(angleBetween(one, SYDNEY), 0, 1e-9, 'the turn to the only place that was found');
+  // Three places in Europe and one in Australia: the middle of the three, which leaves the fourth on the far side.
+  const europe = facingMost(SYDNEY, [SYDNEY, BERLIN, ZURICH, LONDON])!;
+  for (const place of [BERLIN, ZURICH, LONDON]) assert.ok(onGlobe(europe, place).facing > 0.98, `a place in Europe faces the view on most of what was found by ${onGlobe(europe, place).facing}`);
+  assert.ok(onGlobe(europe, SYDNEY).facing < 0, 'Sydney is seen from the middle of Europe');
+  // As much here as there: the one the globe turns least for.
+  close(angleBetween(facingMost({ lat: -20, lng: 130 }, [BERLIN, SYDNEY])!, SYDNEY), 0, 1e-9, 'the turn from Australia to one place in Berlin and one in Sydney');
+  close(angleBetween(facingMost({ lat: 45, lng: 5 }, [BERLIN, SYDNEY])!, BERLIN), 0, 1e-9, 'the turn from France to one place in Berlin and one in Sydney');
+  // Whatever was found and wherever the globe looks, the place it turns to shows something of it well, and never less than any one place has around it.
+  let seed = 7;
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  for (let round = 0; round < 40; round++) {
+    const places = Array.from({ length: 1 + Math.floor(random() * 30) }, () => ({ lat: Math.asin(random() * 2 - 1) / RAD, lng: random() * 360 - 180 }));
+    const to = facingMost({ lat: random() * 160 - 80, lng: random() * 360 - 180 }, places)!;
+    const seen = places.filter((place) => onGlobe(to, place).facing >= WELL_SEEN).length;
+    assert.ok(seen >= 1, `of ${places.length} places none is seen well from ${to.lat}, ${to.lng}`);
+    assert.ok(Number.isFinite(to.lat) && Math.abs(to.lat) <= 90 && Math.abs(to.lng) <= 180, `a turn to ${to.lat}, ${to.lng}`);
+  }
 });
 
 // ---- A map that changes its size ----
