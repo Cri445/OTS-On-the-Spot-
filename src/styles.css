@@ -31,11 +31,13 @@
   --grad-action: linear-gradient(100deg, #2a6ad9 0%, #1c4fc0 42%, #0b1a5c 100%); /* white text reads on all of it */
   --grad-deep: linear-gradient(100deg, #17389a 0%, #0b1a5c 46%, #050a28 100%);
 
-  /* The galaxy behind every page: brightest on the left, the darkest navy on the right. Nowhere brighter than a
-     royal blue, so that light text reads on all of it. */
+  /* The galaxy behind every page: brightest on the left, a dark navy on the right. Nowhere brighter than a royal
+     blue, so that light text reads on all of it. And on the right a shade above the darkest navy the triangles are
+     drawn in: there they are at their largest and carry the dark themselves, and the fade has to stay light enough
+     for the hairlines between them to show. */
   --grad-galaxy:
     radial-gradient(70% 120% at -8% 24%, rgba(47, 116, 230, 0.44) 0%, rgba(28, 71, 179, 0.2) 46%, rgba(28, 71, 179, 0) 78%),
-    linear-gradient(96deg, #122c80 0%, #0b1a5c 34%, #070c2e 66%, #050a28 100%);
+    linear-gradient(96deg, #122c80 0%, #0b1a5c 34%, #0a1650 66%, #08113f 100%);
 
   /* The field of triangles, as wide as whatever it lies on: for the page and the bars across it, for cards and
      banners, for buttons and pills. The "sky" ones are for light fades. */
