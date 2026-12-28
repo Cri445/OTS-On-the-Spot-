@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CloudOff, Globe, List, LocateFixed, Map as MapIcon, MapPin, Minus, Plus, Search, SearchX, SlidersHorizontal, X } from 'lucide-react';
-import { Link, useNavigate } from 'react-router';
+import { Link, useNavigate, useNavigationType } from 'react-router';
 import { CATEGORIES, TAGS, VIBES, type CategoryId, type TagId, type VibeId } from '../../shared/catalog';
 import { fromUsd } from '../../shared/money';
 import type { ActivitySummary } from '../../shared/types';
@@ -40,7 +40,14 @@ interface Filters {
 const NO_FILTERS: Filters = { q: '', vibes: [], categories: [], tags: [], when: 'any', price: 'any', maxPrice: 20, verifiedOnly: false, groupSize: 1 };
 
 // Remembered while the app is open, so coming back from an activity restores the same map, or the globe if that was up.
-const memory: { filters: Filters; view: MapView | null; globe: GlobeView | null } = { filters: NO_FILTERS, view: null, globe: null };
+const memory: { filters: Filters; view: MapView | null; globe: GlobeView | null; world: WorldList | null } = { filters: NO_FILTERS, view: null, globe: null, world: null };
+
+/** How the list of the world stands beside a globe that is up: how many cards it shows, how far down it is scrolled, and whether it is up on a phone. */
+interface WorldList {
+  cards: number;
+  scroll: number;
+  listUp: boolean;
+}
 
 /** The list of the whole world is long: it is shown this many cards at a time. */
 const WORLD_CARDS = 40;
@@ -147,7 +154,14 @@ export function Explore() {
   // While the map is the globe: everything that is on in the world, as far as the server lists it at once.
   const [onGlobe, setOnGlobe] = useState(Boolean(startOnGlobe));
   const [everywhere, setEverywhere] = useState<ActivitySummary[] | null>(null);
-  const [worldCards, setWorldCards] = useState(WORLD_CARDS);
+  // Back from an activity that was opened from the list of the world, the list is where it was left: as long, as
+  // far down, and up on a phone. Any other way to this screen begins it at the top, as a new visit does.
+  const cameBack = useNavigationType() === 'POP';
+  const [leftAt] = useState(() => (startOnGlobe && cameBack ? memory.world : null));
+  const [worldCards, setWorldCards] = useState(leftAt?.cards ?? WORLD_CARDS);
+  const listEl = useRef<HTMLDivElement>(null);
+  /** How far down the list is to be scrolled once its cards are there again. */
+  const scrollBack = useRef(leftAt?.scroll ?? 0);
   /** The place in the middle of the globe where it last came to rest: the list of the world begins with what is nearest to it. */
   const [globeMiddle, setGlobeMiddle] = useState<LatLng | null>(startOnGlobe ? { lat: startOnGlobe.lat, lng: startOnGlobe.lng } : null);
   const worldList = useMemo(() => (everywhere && globeMiddle ? worldOrder(everywhere, globeMiddle) : everywhere), [everywhere, globeMiddle]);
@@ -182,11 +196,21 @@ export function Explore() {
   const [shownFor, setShownFor] = useState<Bounds | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [hoverId, setHoverId] = useState<number | null>(null);
-  const [view, setView] = useState<'map' | 'list'>('map');
+  const [view, setView] = useState<'map' | 'list'>(leftAt?.listUp ? 'list' : 'map');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [userPos, setUserPos] = useState<LatLng | null>(null);
   const [locating, setLocating] = useState(false);
   const [seeding, setSeeding] = useState(false);
+
+  // What is remembered of the list of the world, while the globe is up. How far down it is, the list says itself as it is scrolled.
+  useEffect(() => {
+    memory.world = onGlobe ? { cards: worldCards, scroll: scrollBack.current || (listEl.current?.scrollTop ?? 0), listUp: view === 'list' } : null;
+  }, [onGlobe, worldCards, view]);
+  useLayoutEffect(() => {
+    if (!scrollBack.current || !worldList || !listEl.current) return;
+    listEl.current.scrollTop = scrollBack.current;
+    scrollBack.current = 0;
+  }, [worldList]);
 
   const setFilters = useCallback((patch: Partial<Filters>) => {
     setFilterState((f) => (memory.filters = { ...f, ...patch }));
@@ -458,7 +482,14 @@ export function Explore() {
           </div>
         </div>
 
-        <div className="explore__list" id="explore-list">
+        <div
+          className="explore__list"
+          id="explore-list"
+          ref={listEl}
+          onScroll={(e) => {
+            if (memory.world && !scrollBack.current) memory.world.scroll = e.currentTarget.scrollTop;
+          }}
+        >
           {!user && (
             <div className="intro">
               <h2>Plans, on the spot.</h2>

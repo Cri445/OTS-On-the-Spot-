@@ -1260,6 +1260,67 @@ async function globeSteps(browser, page, v, size) {
     if (v.phone) check((await page.locator('.viewtoggle').innerText()).includes(String(listed.length)), `the button to the list reads "${await page.locator('.viewtoggle').innerText()}", the world has ${listed.length} activities`);
   });
 
+  await step('globe: back from an activity that was opened far down the list of the world, the list is where it was left', page, async () => {
+    await overHome();
+    await wholeWorld();
+    if (v.phone) await page.locator('.viewtoggle').click();
+    const list = page.locator('.explore__list');
+    const cards = list.locator('.cards > li');
+    await cards.first().waitFor();
+    const total = await headingCount(WORLD_HEADING);
+    check(total > 45, `the world has only ${total} activities: this check needs a list that is longer than what it shows at first`);
+    check((await cards.count()) === 40, `the list of the world begins with ${await cards.count()} cards`);
+    await page.getByRole('button', { name: /^Show \d+ more$/ }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.explore__list .cards > li').length > 40);
+    const shown = await cards.count();
+    // An activity far down, in what was added: opened from there.
+    const card = cards.nth(shown - 4);
+    await card.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(250);
+    const id = await card.getAttribute('id');
+    const left = await list.evaluate((el) => el.scrollTop);
+    check(left > 2000, `card ${shown - 3} of the list of the world is only ${Math.round(left)} px down the list`);
+    await card.locator('.acard').click();
+    await page.locator('.detail__head h1').waitFor();
+    await page.goBack();
+    await headingSays(WORLD_HEADING);
+    if (v.phone) check((await page.locator('.explore').getAttribute('data-view')) === 'list', 'back from an activity that was opened from the list, the phone shows the map and not the list');
+    await cards.first().waitFor();
+    await page.waitForTimeout(400);
+    check((await cards.count()) === shown, `back from an activity the list of the world shows ${await cards.count()} cards, it was left with ${shown}`);
+    const now = await list.evaluate((el) => el.scrollTop);
+    check(Math.abs(now - left) <= 2, `back from an activity the list of the world is ${Math.round(now)} px down, it was left ${Math.round(left)} px down`);
+    // The card the visitor came back from is before their eyes.
+    const [frame, back] = [await list.boundingBox(), await page.locator(`#${id}`).boundingBox()];
+    check(back && back.y + back.height > frame.y + 20 && back.y < frame.y + frame.height - 20, 'the card of the activity the visitor came back from is out of sight');
+    // The globe is as it was, too, and the list still follows it: scrolled further, it remembers that as well.
+    await globeAtRest(page);
+    await list.evaluate((el) => el.scrollBy(0, -300));
+    await page.waitForTimeout(150);
+    // A card that is in full view, so that pressing it does not scroll the list any further.
+    const inView = await list.evaluate((el) => {
+      const frame = el.getBoundingClientRect();
+      return [...el.querySelectorAll('.cards > li')].find((one) => one.getBoundingClientRect().top > frame.top + 80 && one.getBoundingClientRect().bottom < frame.bottom - 120)?.id;
+    });
+    check(inView, 'no card of the list of the world is in full view');
+    await page.locator(`#${inView} .acard`).click();
+    await page.locator('.detail__head h1').waitFor();
+    await page.goBack();
+    await headingSays(WORLD_HEADING);
+    await cards.first().waitFor();
+    await page.waitForTimeout(400);
+    const again = await list.evaluate((el) => el.scrollTop);
+    check(Math.abs(again - (left - 300)) <= 2, `back a second time the list of the world is ${Math.round(again)} px down, it was left ${Math.round(left - 300)} px down`);
+    // A city and the world again is a new look at the world: the list begins at its beginning.
+    await showMap();
+    await v.jumpTo((await picker.locator('option').evaluateAll((all) => all.map((option) => option.value).filter(Boolean)))[0]);
+    await wholeWorld();
+    if (v.phone) await page.locator('.viewtoggle').click();
+    await cards.first().waitFor();
+    check((await cards.count()) === 40, `picked anew, the list of the world begins with ${await cards.count()} cards`);
+    await showMap();
+  });
+
   await step('globe: "The whole world" shows the whole Earth, a city leaves it again, and coming back from an activity finds the globe as it was', page, async () => {
     await overHome();
     const options = await picker.locator('option').evaluateAll((all) => all.map((option) => ({ value: option.value, text: option.textContent })));
@@ -1631,6 +1692,7 @@ async function globeSteps(browser, page, v, size) {
       check(Math.abs(again.radius - (WHOLE_EARTH_SHARE / 2) * Math.min(again.box.width, again.box.height)) < 1.5 && inBox(again), `back from an activity in a window of ${others[0].width}x${others[0].height} the Earth has a radius of ${again.radius} px in a box of ${Math.round(again.box.width)}x${Math.round(again.box.height)}`);
     } finally {
       await page.setViewportSize(size.viewport);
+      await showMap();
     }
   });
 
