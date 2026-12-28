@@ -107,7 +107,16 @@ function saveNow(pageClosing = false): void {
     const news = unsavedNews;
     unsavedNews = false;
     const save: SavedDemo = { database, skippedHours, cookies: allCookies(), welcomed: demoWelcomed() };
-    void writeSave(save, { restamp: news, closing: pageClosing }).then((outcome) => {
+    const worthTelling = (news && touched) || ownDemoUntold;
+    const stampBefore = savedStamp();
+    const writing = writeSave(save, { restamp: news, closing: pageClosing });
+    // A page that closes is usually gone before storage answers, and the other tabs would keep showing the old demo
+    // (and the old login) until they next save. Its save and the new stamp are handed to storage before writeSave
+    // first pauses, so it can tell them now. They read the save only after this write, which is ahead of them in line.
+    const handedOver = pageClosing ? savedStamp() : undefined;
+    const toldAlready = worthTelling && handedOver !== undefined && handedOver !== stampBefore;
+    if (toldAlready) tellOtherTabs(handedOver);
+    void writing.then((outcome) => {
       if (outcome === 'behind' && !pageClosing) return follow();
       // Not stored, so still news for the save that does get through.
       if (outcome !== 'saved') unsavedNews ||= news;
@@ -115,7 +124,7 @@ function saveNow(pageClosing = false): void {
       if (outcome === 'behind') return saveSoon();
       const stamp = savedStamp();
       if (outcome !== 'saved' || !stamp) return;
-      if ((news && touched) || ownDemoUntold) tellOtherTabs(stamp);
+      if (worthTelling && !toldAlready) tellOtherTabs(stamp);
       ownDemoUntold = false;
     });
   } catch (err) {
