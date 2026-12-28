@@ -8,16 +8,12 @@ import { useApp } from '../app-context';
 import { Avatar, Empty, Form, LoadState, Spinner, Stat, VerifiedBadge, cx } from '../components/ui';
 import { formatTime, formatWhen, prettyCode } from '../lib/format';
 import { sandboxed } from '../lib/app-url';
+import { toCsv } from '../lib/csv';
 import { useLoad } from '../lib/use-load';
 
 function downloadCsv(filename: string, rows: string[][]) {
-  const escape = (cell: string) => {
-    // Neutralise spreadsheet formulas in names, then quote.
-    const safe = /^[=+\-@]/.test(cell) ? `'${cell}` : cell;
-    return `"${safe.replace(/"/g, '""')}"`;
-  };
-  const csv = rows.map((r) => r.map(escape).join(',')).join('\r\n');
-  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  // Formulas in names are neutralised there, and every cell quoted.
+  const url = URL.createObjectURL(new Blob([toCsv(rows)], { type: 'text/csv;charset=utf-8' }));
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
