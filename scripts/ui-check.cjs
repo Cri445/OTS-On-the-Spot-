@@ -564,6 +564,9 @@ async function demoVisit(browser, size) {
   });
 
   await step('host form: the price is in the money of the pin, and the form says so when the pin moves to another country', page, async () => {
+    // The form may be on screen already, with the pin of the check before: it is left and opened again.
+    await v.go('/wallet');
+    await page.getByRole('heading', { name: 'Wallet' }).waitFor();
     await v.go('/host');
     const code = page.locator('.moneyinput span');
     const price = page.locator('.moneyinput input');
@@ -573,8 +576,13 @@ async function demoVisit(browser, size) {
     const shows = (currency) => page.waitForFunction((want) => document.querySelector('.moneyinput span')?.textContent === want, currency);
     const spaced = async (locator) => (await locator.innerText()).replace(/\s+/g, ' ').trim();
 
-    // Before there is a pin: the app's own currency, and the form says that the pin will decide.
+    // What was in it comes back as a draft. This check starts from an empty form.
     await price.waitFor();
+    const startOver = page.getByRole('button', { name: 'Start over' });
+    if (await startOver.count()) await startOver.click();
+    await page.waitForFunction(() => !document.querySelector('.map-canvas--picker .pin-dot'));
+
+    // Before there is a pin: the app's own currency, and the form says that the pin will decide.
     check((await code.innerText()) === 'USD', `without a pin the price field should say USD, it says ${await code.innerText()}`);
     check(/Drop the pin and this follows it/.test(await note.innerText()), `without a pin the form should say that the money follows the pin, it says "${await note.innerText()}"`);
     check((await spaced(proceed)) === 'Continue · $1', `without a pin a listing should cost $1, the button says "${await spaced(proceed)}"`);
@@ -715,19 +723,24 @@ async function demoVisit(browser, size) {
     await v.jumpTo('new-york');
     await openFilters();
     await filters.getByRole('button', { name: 'Up to $10', exact: true }).waitFor();
+    await filters.getByRole('button', { name: 'Any price' }).click();
     await closeFilters();
 
-    // Somewhere in Japan it is an amount of yen, and so is everything that gets dropped there.
+    // Somewhere in Japan it is an amount of yen, and so is everything that gets dropped there. The visitor is said
+    // to be in Osaka and asks the map to go there. A browser remembers for a minute where it last was, and the page
+    // settles for that: it is loaded anew before and after, so that no other check gets this one's place or it theirs.
+    const afresh = async () => {
+      await page.reload();
+      await page.locator('.topbar__me').waitFor();
+      await v.openMap();
+    };
+    await afresh();
+    await showMap();
     await context.setGeolocation(OSAKA);
     try {
       await page.getByRole('button', { name: 'Go to my location' }).click();
       await v.mapAtRest();
-      await openFilters();
-      await filters.getByRole('button', { name: 'Up to ¥1,500', exact: true }).waitFor();
-      // With the filter off, the empty map offers to drop the samples here.
-      await filters.getByRole('button', { name: 'Any price' }).click();
-      await closeFilters();
-      await v.mapAtRest();
+      // The empty map offers to drop the samples here.
       await showList();
       const drop = page.getByRole('button', { name: 'Drop sample activities here' });
       await drop.or(page.locator('.explore__list .acard').first()).first().waitFor();
@@ -742,6 +755,9 @@ async function demoVisit(browser, size) {
 
       await openFilters();
       await filters.getByRole('button', { name: /^Up to/ }).click();
+      await filters.getByRole('button', { name: 'Up to ¥3,000', exact: true }).waitFor();
+      await filters.getByLabel('Highest price').focus();
+      for (let i = 0; i < 10; i++) await page.keyboard.press('ArrowLeft');
       await filters.getByRole('button', { name: 'Up to ¥1,500', exact: true }).waitFor();
       await closeFilters();
       await v.mapAtRest();
@@ -752,11 +768,8 @@ async function demoVisit(browser, size) {
       check(pinsUpToThat.length < onPins.length && pinsUpToThat.every((text) => text === 'Free' || amountOf(text) <= 1500), `with "Up to ¥1,500" the map should lose its dearer pins, it has ${pinsUpToThat.join(', ')} of ${onPins.join(', ')}`);
     } finally {
       await context.setGeolocation(NOWHERE);
-      await showList();
-      await page.getByRole('button', { name: 'Clear filters' }).first().click({ timeout: 5000 }).catch(() => {});
-      // Leaving the map forgets where the visitor was said to be.
-      await v.go('/wallet');
-      await page.getByRole('heading', { name: 'Wallet' }).waitFor();
+      // Loaded anew, the map has no filter and no memory of Osaka.
+      await afresh();
     }
   });
 
