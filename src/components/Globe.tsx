@@ -4,8 +4,8 @@ import { VIBES, type VibeId } from '../../shared/catalog';
 import type { ActivitySummary, DemoCity } from '../../shared/types';
 import { useApp } from '../app-context';
 import { plural, type LatLng } from '../lib/format';
-import { paintGlobe } from '../lib/globe-draw';
-import { BEHIND, easeOut, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, turnedTo, viewBetween, wholeEarthZoom, wrapLng, type FlatView, type GlobeView } from '../lib/globe-math';
+import { paintGlobe, paintStars } from '../lib/globe-draw';
+import { BEHIND, easeOut, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, turnedTo, viewBetween, wholeEarthZoom, wrapLng, type FlatView, type GlobeView } from '../lib/globe-math';
 import { placeName } from '../lib/globe-world';
 import { cx } from './ui';
 import './globe.css';
@@ -97,6 +97,10 @@ const STEP_MS = 220;
 const DRAG_FROM = { mouse: 3, touch: 8 };
 /** Two taps this close together in time and place are a double tap. */
 const DOUBLE_TAP = { ms: 320, px: 36 };
+/** How far two fingers can take the globe beyond the whole Earth before it is brought back, in zoom steps. */
+const PINCH_BEYOND = 0.35;
+/** The canvas of the stars holds this many pixels at the most: they are soft points, and need not be as fine as the Earth on a large screen. */
+const STAR_PIXELS = 1_600_000;
 
 const calm = (): boolean => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 const clamp = (n: number, low: number, high: number) => Math.min(high, Math.max(low, n));
@@ -224,6 +228,7 @@ class Engine {
   constructor(
     private root: HTMLElement,
     private canvas: HTMLCanvasElement,
+    private sky: HTMLCanvasElement,
     private note: HTMLElement,
     private told: Told,
     opening: GlobeOpening,
@@ -276,10 +281,25 @@ class Engine {
       [this.width, this.height, this.ratio] = [width, height, ratio];
       this.canvas.width = Math.round(width * ratio);
       this.canvas.height = Math.round(height * ratio);
+      this.paintSky();
     }
     this.floor = flatFrom(width, height);
     this.whole = wholeEarthZoom(width, height);
     this.root.dataset.flatFrom = String(this.floor);
+  }
+
+  /** The stars around the Earth. They are painted when the map has a new size and at no other time: nothing about them moves. */
+  private paintSky(): void {
+    const { width, height } = this;
+    const ctx = this.sky.getContext('2d');
+    if (!ctx) return;
+    const ratio = Math.max(1, Math.min(this.ratio, Math.sqrt(STAR_PIXELS / (width * height))));
+    this.sky.width = Math.round(width * ratio);
+    this.sky.height = Math.round(height * ratio);
+    // What the Earth covers however far out it is, is left out. The rest it covers and uncovers as it grows and shrinks.
+    const stars = starsFor(width, height, radiusAt(wholeEarthZoom(width, height) - PINCH_BEYOND) - 2);
+    paintStars(ctx, width, height, ratio, stars);
+    this.sky.dataset.stars = String(stars.length);
   }
 
   /** The zoom of the globe at which the flat map takes over, with a latitude in the middle. */
@@ -608,7 +628,7 @@ class Engine {
     if (this.pinch && this.fingers.size >= 2) {
       const [a, b] = [...this.fingers.values()];
       // A pinch may go a little beyond both ends; it is brought back, or handed to the flat map, when the fingers let go.
-      this.view.zoom = clamp(this.pinch.zoom + Math.log2(Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) / this.pinch.apart), this.whole - 0.35, this.ceiling() + 0.75);
+      this.view.zoom = clamp(this.pinch.zoom + Math.log2(Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) / this.pinch.apart), this.whole - PINCH_BEYOND, this.ceiling() + 0.75);
       const radius = radiusAt(this.view.zoom);
       if (this.pinch.place) Object.assign(this.view, turnedTo(this.view, this.pinch.place, (a.x + b.x) / 2 / radius, (a.y + b.y) / 2 / radius));
       this.dirty();
@@ -692,6 +712,7 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, o
   const { config, money } = useApp();
   const root = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const sky = useRef<HTMLCanvasElement>(null);
   const note = useRef<HTMLDivElement>(null);
   const dots = useRef<(HTMLButtonElement | null)[]>([]);
   const engine = useRef<Engine | null>(null);
@@ -709,7 +730,7 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, o
   const noted = marks.findIndex((mark) => mark.key === notedKey);
 
   useEffect(() => {
-    const made = new Engine(root.current!, canvas.current!, note.current!, {
+    const made = new Engine(root.current!, canvas.current!, sky.current!, note.current!, {
       onBand: (next) => {
         const on = document.activeElement;
         keptFocus.current = on instanceof HTMLElement && on.classList.contains('globe__mark') ? Number(on.dataset.first) : null;
@@ -783,6 +804,7 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, o
       tabIndex={0}
       onKeyDown={onKeyDown}
     >
+      <canvas ref={sky} className="globe__stars" aria-hidden />
       <canvas ref={canvas} className="globe__canvas" aria-hidden />
       <p id={hintId} className="globe__hint">
         Turn the globe with the arrow keys, zoom with plus and minus. Each mark is a button that takes you there. The list of activities names everything that is marked.

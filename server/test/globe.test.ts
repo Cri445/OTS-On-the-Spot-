@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { angleBetween, boxAround, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomOfRadius } from '../../src/lib/globe-math';
+import { angleBetween, boxAround, flatFrom, flatViewOf, flatWith, globeViewOf, joinSpots, onGlobe, placeAt, placeOnFlat, radiusAt, starsFor, turnedTo, viewBetween, wholeEarthZoom, wrapLng, zoomOfRadius } from '../../src/lib/globe-math';
 import { countryAt, placeName, theWorld } from '../../src/lib/globe-world';
 
 /*
@@ -336,4 +336,42 @@ test('globe: at the hand-over the place under the pointer is the same on both ma
   const middle = flatWith(BERLIN, 0, 0, 4);
   close(middle.lat, BERLIN.lat, 1e-9, 'the latitude of a hand-over about the middle');
   close(middle.lng, BERLIN.lng, 1e-9, 'the longitude of a hand-over about the middle');
+});
+
+// ---- The stars around the Earth ----
+
+test('globe: the stars are the same on every visit, sparse, of a few sizes, and stay where they are when the map grows', () => {
+  const phone = starsFor(390, 730);
+  assert.deepEqual(starsFor(390, 730), phone, 'asked for twice, the sky of one size of map is not the same sky');
+  // Sparse: about one star to a patch of 70 by 70 pixels, on a phone and on a large screen alike.
+  for (const [width, height] of [[360, 626], [390, 730], [838, 716], [1478, 996]]) {
+    const stars = starsFor(width, height);
+    const each = (width * height) / stars.length;
+    assert.ok(each > 55 * 55 && each < 110 * 110, `a map of ${width}x${height} has ${stars.length} stars, one to every ${Math.round(Math.sqrt(each))} pixels squared`);
+    for (const star of stars) {
+      assert.ok(Math.abs(star.x) <= width / 2 && Math.abs(star.y) <= height / 2, `a star lies beside the map at ${star.x}, ${star.y}`);
+      assert.ok(star.radius >= 0.5 && star.radius <= 1.7 && star.light > 0.2 && star.light <= 1, `a star of radius ${star.radius} and light ${star.light}`);
+    }
+    // A few sizes and brightnesses: most are faint, a few are bright and have a halo, and no size is the only one.
+    const bright = stars.filter((star) => star.halo > 0);
+    const faint = stars.filter((star) => star.light < 0.53);
+    assert.ok(faint.length > stars.length * 0.4, `only ${faint.length} of ${stars.length} stars are faint`);
+    if (stars.length > 60) assert.ok(bright.length >= 2 && bright.length < stars.length * 0.2, `${bright.length} of ${stars.length} stars are bright`);
+    // No two stars touch.
+    for (const [i, one] of stars.entries()) {
+      for (const other of stars.slice(i + 1)) assert.ok(Math.hypot(one.x - other.x, one.y - other.y) > 6, 'two stars lie on each other');
+    }
+  }
+  // Counted from the middle of the map: a larger map shows the same stars with more sky around them.
+  const large = starsFor(1478, 996);
+  for (const star of phone) assert.ok(large.some((other) => other.x === star.x && other.y === star.y && other.light === star.light), 'a star of the small map is not on the large one');
+});
+
+test('globe: no star is made for what the Earth always covers', () => {
+  const all = starsFor(838, 716);
+  const around = starsFor(838, 716, 230);
+  assert.ok(around.length < all.length && around.length > 0, `${around.length} of ${all.length} stars are left around an Earth of 230 pixels`);
+  for (const star of around) assert.ok(Math.hypot(star.x, star.y) >= 230, `a star is made ${Math.hypot(star.x, star.y).toFixed(0)} pixels from the middle, behind the Earth`);
+  // And those that are left are the same stars as without the Earth.
+  for (const star of around) assert.ok(all.some((other) => other.x === star.x && other.y === star.y), 'leaving out what is covered moved a star');
 });

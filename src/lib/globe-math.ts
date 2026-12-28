@@ -10,7 +10,8 @@ import type { LatLng } from './format';
  *   - where a place on Earth is on the globe as it is seen, and back,
  *   - how the globe has to be turned so that the place a finger took hold of
  *     stays under that finger,
- *   - which activities lie so close together that they share one mark.
+ *   - which activities lie so close together that they share one mark,
+ *   - where the stars around the Earth are.
  *
  * The globe is always seen with north up: it turns about its axis and tips
  * towards the viewer, and never rolls.
@@ -230,3 +231,59 @@ export function boxAround(places: ReadonlyArray<LatLng>): { south: number; west:
 
 /** Something that starts fast and comes to rest: how far along it is when `share` of its time has passed. */
 export const easeOut = (share: number): number => 1 - (1 - clamp(share, 0, 1)) ** 3;
+
+// ---- The stars around the Earth ----
+
+/** One star: where it is, in pixels right and down of the middle of the map, how large and how bright. */
+export interface Star {
+  x: number;
+  y: number;
+  radius: number;
+  /** From 0, not there, to 1, as bright as a star gets. */
+  light: number;
+  /** Which of the colours of the stars it has, from 0 to 1. */
+  tint: number;
+  /** The few brightest have a faint halo, this many times their own size. */
+  halo: number;
+}
+
+/** The sky is laid out in squares of this many pixels, counted from the middle of the map. A square holds one star or none. */
+const STAR_CELL = 54;
+/** The share of the squares that hold a star: few enough that the field is felt more than seen. */
+const STAR_SHARE = 0.4;
+
+/** The same "random" number from 0 to 1 every time for the same three numbers, so the sky is the same for every visitor on every visit. */
+function chance(a: number, b: number, salt: number): number {
+  let n = Math.imul(a + 7919, 73856093) ^ Math.imul(b + 104729, 19349663) ^ Math.imul(salt + 1, 83492791);
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  n = Math.imul(n ^ (n >>> 15), 2246822519);
+  n ^= n >>> 16;
+  return (n >>> 0) / 4294967296;
+}
+
+/**
+ * The stars of a map of a size. They are counted from the middle of the map, so a larger map shows more sky
+ * around the same stars and none of them moves when the window is resized. `covered` is the radius the Earth
+ * never falls short of: what lies inside it is never seen, and is left out.
+ */
+export function starsFor(width: number, height: number, covered = 0): Star[] {
+  const stars: Star[] = [];
+  const [across, down] = [Math.ceil(width / 2 / STAR_CELL), Math.ceil(height / 2 / STAR_CELL)];
+  for (let j = -down; j < down; j++) {
+    for (let i = -across; i < across; i++) {
+      if (chance(i, j, 0) >= STAR_SHARE) continue;
+      // Anywhere in its square but right at the edge, so that no two stars of neighbouring squares touch.
+      const x = (i + 0.1 + 0.8 * chance(i, j, 1)) * STAR_CELL;
+      const y = (j + 0.1 + 0.8 * chance(i, j, 2)) * STAR_CELL;
+      if (Math.abs(x) > width / 2 || Math.abs(y) > height / 2 || Math.hypot(x, y) < covered) continue;
+      const kind = chance(i, j, 3);
+      const shade = chance(i, j, 4);
+      const tint = chance(i, j, 5);
+      // Most are faint points, some are plain to see, and one in a dozen is bright enough to have a halo.
+      if (kind < 0.58) stars.push({ x, y, radius: 0.65 + 0.2 * shade, light: 0.3 + 0.22 * shade, tint, halo: 0 });
+      else if (kind < 0.91) stars.push({ x, y, radius: 0.85 + 0.25 * shade, light: 0.52 + 0.26 * shade, tint, halo: 0 });
+      else stars.push({ x, y, radius: 1.2 + 0.4 * shade, light: 0.82 + 0.16 * shade, tint, halo: 3.6 });
+    }
+  }
+  return stars;
+}

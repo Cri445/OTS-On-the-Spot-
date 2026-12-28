@@ -29,7 +29,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('playwright');
 const { pinsOnMap } = require('./map-pins.cjs');
-const { FACES_FROM, GLOBE_STEP, WHOLE_EARTH_SHARE, WHOLE_WORLD, flatAtRest, flatFromFor, flatNow, globeAtRest, globeNow, globeZoomFor, groundAgrees, kmBetween, middleOf, placeOnFlat, placeSeenAt, radiusAtZoom, seenAt, seenOnFlat } = require('./globe-check.cjs');
+const { FACES_FROM, GLOBE_STEP, WHOLE_EARTH_SHARE, WHOLE_WORLD, flatAtRest, flatFromFor, flatNow, globeAtRest, globeNow, globeZoomFor, groundAgrees, kmBetween, middleOf, placeOnFlat, placeSeenAt, radiusAtZoom, seenAt, seenOnFlat, skyNow } = require('./globe-check.cjs');
 
 const [baseUrl, serverUrl] = process.argv.slice(2);
 if (!baseUrl) {
@@ -1091,6 +1091,77 @@ async function globeSteps(browser, page, v, size) {
     await page.getByRole('button', { name: 'Go to my location' }).click();
     const there = await flatAtRest(page);
     check(kmBetween(there, { lat: NOWHERE.latitude, lng: NOWHERE.longitude }) < 5, `"Go to my location" from the globe ended over ${there.lat.toFixed(2)}, ${there.lng.toFixed(2)}`);
+  });
+
+  await step('globe: a still field of stars lies around the Earth and never on it, is painted once, and is the same on every visit', page, async () => {
+    await overHome();
+    let view = await wholeWorld();
+    const first = await skyNow(page);
+    check(first, 'the globe has no field of stars');
+    check(first.under, 'the stars should lie under the Earth, which covers whatever of them is behind it');
+    // Around the whole Earth there is sky, and in it a few stars: enough to be seen, few enough to be felt more than seen.
+    check(first.stars >= 12, `the sky around the whole Earth has ${first.stars} stars`);
+    const share = first.beside / first.sky;
+    check(first.beside >= 30 && share < 0.004, `${first.beside} of the ${first.sky} pixels of sky beside the Earth are lit by a star (${(share * 100).toFixed(2)}%): the field should be there, and sparse`);
+    check(first.bright >= 1 && first.faint >= 10, `beside the Earth ${first.bright} pixels are bright and ${first.faint} faint: the stars should be of more than one brightness`);
+    check(first.uncovered === 0, `${first.uncovered} pixels of a star lie where the Earth is and show through it`);
+
+    // Nothing about the stars moves: turning the globe, zooming it and dragging it paints the Earth and leaves the sky alone.
+    await page.evaluate(() => {
+      window.skyPaints = 0;
+      if (window.skyPaintsCounted) return;
+      window.skyPaintsCounted = true;
+      const clear = CanvasRenderingContext2D.prototype.clearRect;
+      CanvasRenderingContext2D.prototype.clearRect = function (...box) {
+        if (this.canvas.classList.contains('globe__stars')) window.skyPaints++;
+        return clear.apply(this, box);
+      };
+    });
+    await ball.focus();
+    for (const key of ['ArrowRight', 'ArrowDown', '=', 'Shift+ArrowLeft', '-']) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(80);
+      view = await globeAtRest(page);
+      const now = await skyNow(page);
+      check(now.mark === first.mark, `after "${key}" the stars are not where they were`);
+      check(now.uncovered === 0, `after "${key}" ${now.uncovered} pixels of a star show through the Earth`);
+    }
+    const grab = await freePoint(page, view, [{ x: 0, y: view.radius * 0.4 }, { x: view.radius * 0.3, y: view.radius * 0.3 }, { x: -view.radius * 0.3, y: view.radius * 0.3 }], GLOBE_GROUND);
+    await page.mouse.move(view.x + grab.x, view.y + grab.y);
+    await page.mouse.down();
+    await page.mouse.move(view.x + grab.x - view.radius * 0.3, view.y + grab.y, { steps: 6 });
+    await page.mouse.up();
+    await globeAtRest(page);
+    check((await page.evaluate(() => window.skyPaints)) === 0, `turning, zooming and dragging the globe painted the stars ${await page.evaluate(() => window.skyPaints)} times: they are a still picture`);
+    await page.waitForTimeout(500);
+    check((await page.evaluate(() => window.skyPaints)) === 0, 'the stars were painted while nothing changed');
+
+    // A map of another size has more or less sky around the same stars, and the size it had gets the sky it had.
+    try {
+      await page.setViewportSize({ width: size.viewport.width - 40, height: size.viewport.height - 90 });
+      await page.waitForFunction((before) => document.querySelector('.explore__map .globe__stars')?.height !== before, first.height);
+      await globeAtRest(page);
+      const other = await skyNow(page);
+      check(other.mark !== first.mark && other.stars > 0 && other.uncovered === 0, `on a smaller map the sky has ${other.stars} stars, ${other.uncovered} of their pixels showing through the Earth`);
+      check((await page.evaluate(() => window.skyPaints)) >= 1, 'the map changed its size and the stars were not painted for it');
+    } finally {
+      await page.setViewportSize(size.viewport);
+    }
+    await page.waitForFunction((before) => document.querySelector('.explore__map .globe__stars')?.height === before, first.height);
+    await globeAtRest(page);
+    check((await skyNow(page)).mark === first.mark, 'back at the size it had, the map does not have the sky it had');
+
+    // The same sky on every visit: after the page is loaded anew, and after the globe has gone and come back.
+    await page.reload();
+    await pins(page).first().waitFor({ state: 'attached', timeout: 30_000 });
+    await overHome();
+    await wholeWorld();
+    check((await skyNow(page)).mark === first.mark, 'after the page was loaded anew the stars are not the same stars');
+    const city = (await picker.locator('option').evaluateAll((all) => all.map((option) => option.value))).find((value) => value && value !== WHOLE_WORLD);
+    await v.jumpTo(city);
+    check((await skyNow(page)) === null, 'the stars are still there over the flat map');
+    await wholeWorld();
+    check((await skyNow(page)).mark === first.mark, 'the globe came back with other stars');
   });
 
   await step('globe: on every size of screen nothing is wider than the screen, and nothing lies on the Earth or on anything else', page, async () => {
