@@ -3722,7 +3722,8 @@ async function watchShifts(page) {
 
 /**
  * Every loading dial on the page. Of each: whether it is drawn from the ring of the logo, the names of what it
- * defines, the names it asks for, and whether each name it defines is the only one of that name on the page.
+ * defines (its paints and the shape it is cut to), the names it asks for, and whether each name it defines is the
+ * only one of that name on the page.
  */
 const dialsOnPage = (page) =>
   page.evaluate((ringOfTheLogo) => {
@@ -3731,7 +3732,7 @@ const dialsOnPage = (page) =>
     return [...document.querySelectorAll('.dial')].map((dial) => {
       const svg = dial.querySelector('svg');
       const defined = [...svg.querySelectorAll('[id]')].map((el) => el.id);
-      const asked = [...svg.querySelectorAll('*')].flatMap((el) => [el.getAttribute('mask'), el.style.fill].map((value) => /url\(["']?#([^"')]+)/.exec(value ?? '')?.[1]).filter(Boolean));
+      const asked = [...svg.querySelectorAll('*')].flatMap((el) => [el.getAttribute('mask'), el.getAttribute('clip-path'), el.style.fill, el.style.stroke].map((value) => /url\(["']?#([^"')]+)/.exec(value ?? '')?.[1]).filter(Boolean));
       const status = dial.closest('[role=status]');
       return {
         where: dial.closest('button, .waiting, .connection')?.className ?? dial.parentElement.className,

@@ -651,9 +651,12 @@ small {
   opacity: 0.3;
 }
 
-/* The one thing that moves: the dash of the stroke that uncovers the lit dial (it is drawn in a mask). Counted in
-   degrees from the bottom of the ring: at 300 only the white start is lit, at 0 all of it. */
+/* The one thing that moves: where the dash of the line that is the lit dial ends. Counted in degrees from the
+   bottom of the ring: at 300 only the white start is lit, at 0 all of it. The line is wider than the ring, which
+   it is cut to. */
 .dial__sweep {
+  fill: none;
+  stroke-width: 28;
   stroke-dasharray: 360 360;
   stroke-dashoffset: 0;
   animation: dial-sweep 1.5s cubic-bezier(0.5, 0, 0.3, 1) infinite;
