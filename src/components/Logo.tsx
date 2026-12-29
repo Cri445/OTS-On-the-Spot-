@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState, type CSSProperties } from 'react';
-import { DIAL, HALFTONE } from '../lib/brand-art';
+import { BITS, DIAL, HALFTONE } from '../lib/brand-art';
 
 /*
  * The OTS logo, drawn rather than typed.
@@ -8,25 +8,18 @@ import { DIAL, HALFTONE } from '../lib/brand-art';
  *  T — the bottom-left corner of the stem is sliced off and nudged outwards.
  *  S — the tip of the top terminal is sliced off and nudged outwards.
  *
- * Everything sits on a 100-unit cap height with 22-unit strokes.
+ * Everything sits on a 100-unit cap height with 22-unit strokes. The two cut-off bits wear the dial as the O does;
+ * their shapes and paints come from scripts/build-halftone.cjs with the dial's.
  */
 
 const rad = (deg: number) => (deg * Math.PI) / 180;
 const point = (cx: number, cy: number, r: number, deg: number) => `${(cx + r * Math.cos(rad(deg))).toFixed(2)} ${(cy + r * Math.sin(rad(deg))).toFixed(2)}`;
 
-/** A piece of a ring between two angles (degrees, clockwise, 0 = 3 o'clock). */
-function ringPiece(cx: number, cy: number, outer: number, inner: number, from: number, to: number): string {
-  const large = to - from > 180 ? 1 : 0;
-  return `M${point(cx, cy, outer, from)}A${outer} ${outer} 0 ${large} 1 ${point(cx, cy, outer, to)}L${point(cx, cy, inner, to)}A${inner} ${inner} 0 ${large} 0 ${point(cx, cy, inner, from)}Z`;
-}
-
 // T: bar 112–192, stem 141–163, with the stem's foot cut on a diagonal.
 const T_PATH = 'M112 0H192V22H163V100L141 72V22H112Z';
-const T_BIT = 'M134 79L156 107H134Z';
 
 // S: two stacked arcs. The last 26° of the top terminal is a separate piece.
 const S_PATH = `M${point(232.5, 30.5, 19.5, -61)}A19.5 19.5 0 1 0 232.5 50A19.5 19.5 0 1 1 ${point(232.5, 69.5, 19.5, 145)}`;
-const S_BIT = ringPiece(232.5, 30.5, 30.5, 8.5, -61, -35);
 
 /*
  * The O is a dial, like the gauge of a cruise control: its colours run round the ring from white at the lower left,
@@ -52,13 +45,53 @@ function Fan({ id }: { id: string }) {
 
 /*
  * The field of triangles that carries every fade of the brand (see scripts/build-halftone.cjs) lies over the dial
- * too, cut to its shape: specks on its light side, all but whole on its dark side.
+ * too, cut to its shape, but on its blues only: none on the white it starts with, specks where the blue begins,
+ * growing from there and laid on ever more faintly, until the last has gone before the dial's last fifth, which is
+ * the almost black it ends in and nothing else.
  */
 function Triangles({ id }: { id: string }) {
   return (
     <pattern id={id} patternUnits="userSpaceOnUse" width={HALFTONE.width} height={HALFTONE.height} patternTransform={`scale(${HALFTONE.scale})`}>
-      <path d={HALFTONE.d} fill={HALFTONE.fill} fillOpacity={HALFTONE.opacity} />
+      {HALFTONE.layers.map((layer) => (
+        <path key={layer.opacity} d={layer.d} fill={HALFTONE.fill} fillOpacity={layer.opacity} />
+      ))}
     </pattern>
+  );
+}
+
+const rimOf = (d: string) => <path d={d} fill="none" stroke={DIAL.rim.stroke} strokeOpacity={DIAL.rim.opacity} strokeWidth={DIAL.rim.width} strokeLinejoin="round" />;
+
+/*
+ * The corner cut off the T and the tip cut off the S wear the dial as well, laid out straight: white on the left
+ * of each, through the blues with their triangles, to the almost black on its right, where the rim still draws it.
+ */
+function Bits({ name }: { name: string }) {
+  return (
+    <>
+      <defs>
+        {BITS.map((bit, i) => (
+          <linearGradient key={i} id={`${name}-bit${i}`} gradientUnits="userSpaceOnUse" x1={bit.fade.from} y1="0" x2={bit.fade.to} y2="0">
+            {DIAL.stops.map(([place, colour]) => (
+              <stop key={place} offset={place} stopColor={colour} />
+            ))}
+          </linearGradient>
+        ))}
+        {BITS.map(({ field }, i) => (
+          <pattern key={i} id={`${name}-bit${i}-field`} patternUnits="userSpaceOnUse" x={field.x} y={field.y} width={field.width} height={field.height} patternTransform={`scale(${field.scale})`}>
+            {field.layers.map((layer) => (
+              <path key={layer.opacity} d={layer.d} fill={HALFTONE.fill} fillOpacity={layer.opacity} />
+            ))}
+          </pattern>
+        ))}
+      </defs>
+      {BITS.map((bit, i) => (
+        <g key={i} className="logo__bit" transform={bit.move ? `translate(${bit.move.join(' ')})` : undefined}>
+          <path d={bit.d} style={{ fill: `url(#${name}-bit${i}) ${DIAL.plain}` }} />
+          <path d={bit.d} style={{ fill: `url(#${name}-bit${i}-field) none` }} />
+          {rimOf(bit.rim)}
+        </g>
+      ))}
+    </>
   );
 }
 
@@ -72,6 +105,7 @@ function usePaints() {
   const dial: CSSProperties = { fill: `url(#${name}-dial) ${DIAL.plain}` };
   const field: CSSProperties = { fill: `url(#${name}-field) none` };
   return {
+    name,
     paints: (
       <defs>
         <Fan id={`${name}-dial`} />
@@ -93,7 +127,7 @@ function usePaints() {
       <>
         <path d={DIAL.ring} style={dial} />
         <path d={DIAL.ring} style={field} />
-        <path d={DIAL.rim.d} fill="none" stroke={DIAL.rim.stroke} strokeOpacity={DIAL.rim.opacity} strokeWidth={DIAL.rim.width} strokeLinejoin="round" />
+        {rimOf(DIAL.rim.d)}
       </>
     ),
   };
@@ -112,15 +146,14 @@ export function LogoMark({ size = 28, className = '' }: { size?: number; classNa
 
 /** The full "OTS" wordmark. Height is the cap height; the nudged pieces overhang slightly. */
 export function Logo({ height = 26 }: { height?: number }) {
-  const { paints, whole } = usePaints();
+  const { name, paints, whole } = usePaints();
   return (
     <svg className="logo" viewBox="-2 -8 280 118" height={(height * 118) / 100} width={(height * 280) / 100} role="img" aria-label="OTS" focusable="false">
       {paints}
       {whole}
       <path className="logo__letter" d={T_PATH} />
-      <path className="logo__bit" d={T_BIT} />
       <path className="logo__stroke" d={S_PATH} />
-      <path className="logo__bit" d={S_BIT} transform="translate(6 -4)" />
+      <Bits name={name} />
     </svg>
   );
 }

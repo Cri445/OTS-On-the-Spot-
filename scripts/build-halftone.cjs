@@ -11,13 +11,14 @@
  * strips with more or fewer columns, for wide things and narrow ones, and writes them out:
  *
  *   src/halftone.css         the strips as pictures for CSS backgrounds
- *   src/lib/brand-art.ts     one strip as shapes, and the dial, for the logo drawn in the app
+ *   src/lib/brand-art.ts     the dial, its field and the two cut-off bits of the letters, for the logo drawn in the app
  *
  * THE DIAL is the O of the logo read as a gauge: its colours run round the ring from white at the lower left, over
  * the top, to a navy that is almost black at the lower right, each fading into the next. A picture file cannot say "fade
  * round a circle", so the dial is a fan of slices, each a step further along the colours, and the ring is painted
- * with that fan. This script is the one place that knows the dial: it hands it to the app, and draws it and the
- * field into the two pictures that are files of their own, between the marked lines in each:
+ * with that fan. The corner cut off the T and the tip cut off the S wear the same colours and the same field, from
+ * left to right. This script is the one place that knows the dial and the two bits: it hands them to the app, and
+ * draws them and the field into the two pictures that are files of their own, between the marked lines in each:
  *
  *   public/favicon.svg       the icon in the browser tab
  *   docs/ots-logo.svg        the banner at the top of the README
@@ -38,6 +39,8 @@ const WOBBLE = 0.06; // how far one triangle's size may stray from its neighbour
 const LEAST = 0.07; // a triangle smaller than this is left out: it would be a speck of dust
 // The strip repeats after this many triangles downwards. The sizes stray differently in each, so the eye finds no repeat.
 const ROWS = 4;
+// Where a sheet fades its triangles out, it does so in this many steps of strength.
+const SHADES = 8;
 
 const wrap = (n, size) => ((n % size) + size) % size;
 
@@ -62,30 +65,37 @@ const numbers = (...all) =>
 /**
  * A strip of the field, `columns` triangles wide. It is `columns * RISE` units wide and repeats downwards.
  * `grow` bends how fast the triangles grow on the way: 1 is evenly, more keeps them small for longer.
+ *
+ * A sheet may say for itself how large the triangle at a place is (`sizeAt`), and how strongly it is laid on
+ * (`shadeAt`, from 1 for fully to 0 for not at all). Triangles of one strength are one shape: `d` is the shape of
+ * those laid on fully, and `layers` are all of them, the strongest first.
  */
-function strip(columns, { rows = ROWS, grow = 1, from = SMALLEST, to = LARGEST, sizeAt = null } = {}) {
+function strip(columns, { rows = ROWS, grow = 1, from = SMALLEST, to = LARGEST, sizeAt = null, shadeAt = null } = {}) {
   const width = columns * RISE;
   const height = rows * SIDE;
-  let d = '';
-  // Where the triangle before began: each one is written as steps from there, which takes fewer digits than its place
-  // on the strip. The first of a column has nothing before it and is written by its place.
-  let before = null;
+  // One shape for every strength. `before` is where the triangle before began: each one is written as steps from
+  // there, which takes fewer digits than its place on the strip. The first of a column has nothing before it and is
+  // written by its place.
+  const shapes = new Map();
+  const shapeOf = (shade) => shapes.get(shade) ?? shapes.set(shade, { d: '', before: null }).get(shade);
 
   function triangle(a, b, c, column, row, kind) {
     const middle = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3];
     const along = middle[0] / width;
     const stray = (chance(wrap(row, rows), column * 2 + kind, 11) * 2 - 1) * WOBBLE;
-    // A sheet may say for itself how large the triangle at a place is (the dial's does); nothing means none there.
+    // Nothing for a size, or for a strength, means no triangle there.
     const wish = sizeAt ? sizeAt(middle[0], middle[1]) : from + (to - from) * along ** grow;
-    if (!wish) return;
+    const shade = shadeAt ? Math.round(Math.min(Math.max(shadeAt(middle[0], middle[1]), 0), 1) * SHADES) / SHADES : 1;
+    if (!wish || !shade) return;
     const size = Math.min(0.97, wish + stray);
     if (size < LEAST) return;
     const [top, foot, tip] = [a, b, c].map((p) => [tenths(middle[0] + (p[0] - middle[0]) * size), tenths(middle[1] + (p[1] - middle[1]) * size)]);
     // Only what shows in the strip is drawn; a triangle the top or bottom edge cuts is drawn at both.
     if (foot[1] <= 0 || top[1] >= height * 10) return;
     // Down its upright side, across to its tip, and closed: "m" and "l" count from where the pen is, and closing puts it back at the start.
-    d += `${before ? `m${numbers(top[0] - before[0], top[1] - before[1])}` : `M${numbers(...top)}`}v${numbers(foot[1] - top[1])}l${numbers(tip[0] - foot[0], tip[1] - foot[1])}z`;
-    before = top;
+    const shape = shapeOf(shade);
+    shape.d += `${shape.before ? `m${numbers(top[0] - shape.before[0], top[1] - shape.before[1])}` : `M${numbers(...top)}`}v${numbers(foot[1] - top[1])}l${numbers(tip[0] - foot[0], tip[1] - foot[1])}z`;
+    shape.before = top;
   }
 
   for (let column = 0; column < columns; column += 1) {
@@ -93,7 +103,7 @@ function strip(columns, { rows = ROWS, grow = 1, from = SMALLEST, to = LARGEST, 
     const right = left + RISE;
     // Every column starts from its place on the strip again, so that whatever a browser loses in adding up the steps
     // never grows across the strip.
-    before = null;
+    for (const shape of shapes.values()) shape.before = null;
     // On every second upright line the corners sit half a side lower.
     const onLeft = (column % 2) * (SIDE / 2);
     const onRight = ((column + 1) % 2) * (SIDE / 2);
@@ -104,7 +114,8 @@ function strip(columns, { rows = ROWS, grow = 1, from = SMALLEST, to = LARGEST, 
       triangle([right, row * SIDE + onRight], [right, (row + 1) * SIDE + onRight], [left, row * SIDE + onRight + SIDE / 2], column, row, 1);
     }
   }
-  return { width, height, d };
+  const layers = [...shapes].sort(([a], [b]) => b - a).map(([shade, shape]) => ({ shade, d: shape.d }));
+  return { width, height, d: shapes.get(1)?.d ?? '', layers };
 }
 
 /** A strip as a picture, its triangles in one colour. */
@@ -187,11 +198,12 @@ const DIAL = [
   [0.92, '#0a1650'],
   [1, '#03061a'],
 ];
-// The field on the dial follows the dial, not the page: no triangle lies on the white stretch or on the palest
-// blue, the first specks appear where the blue has taken hold, and they grow round the ring until, at its dark end,
-// they all but touch. They are drawn in the navy the dial ends in, so that they carry it into the dark as they do
-// on every fade.
-const ON_DIAL = { columns: 8, from: 0.5, smallest: 0.14, largest: 0.92, fill: '#03061a', opacity: 0.4 };
+// The field on the dial follows the dial, not the page, and it shows on the blues only. No triangle lies on the
+// white stretch or on the palest blue: the first specks appear where the blue has taken hold (`from`), and from
+// there they grow as on every fade. Where the dial dives into the dark they are laid on more and more faintly
+// (`fade`), and at `gone` the last of them has left: the last fifth of the ring, which is also the last of the five
+// pieces it is cut into, is the almost black of the dial and nothing else. They are drawn in the navy the dial ends in.
+const ON_DIAL = { columns: 8, from: 0.5, fade: 0.62, gone: 0.78, smallest: 0.14, largest: 0.92, fill: '#03061a', opacity: 0.4 };
 // A hairline of light just inside the ring's outline, like the bezel of a gauge. On the white stretch it cannot be
 // seen; round the dark end it is what still draws the O where the ground behind it is as dark as the dial.
 const RIM = { inset: 0.7, width: 1.1, stroke: '#b8e3ff', opacity: 0.42 };
@@ -247,26 +259,103 @@ const FAN = Array.from({ length: SLICES }, (_, i) => colourAt(((i - LEAD + 0.5) 
 /** What the ring is filled with should its paint ever not be found: the colour halfway round. */
 const PLAIN = colourAt(0.5);
 
+/** How large a triangle is a share of the way along the dial's colours (0 to 1): nothing before the blue and nothing in the dark. */
+function sizeAlong(share) {
+  if (share < ON_DIAL.from || share >= ON_DIAL.gone) return 0;
+  return ON_DIAL.smallest + ((ON_DIAL.largest - ON_DIAL.smallest) * (share - ON_DIAL.from)) / (ON_DIAL.gone - ON_DIAL.from);
+}
+/** How strongly it is laid on there: fully on the blues, then ever more faintly, with an easy start and an easy end. */
+function shadeAlong(share) {
+  const left = Math.min(Math.max((ON_DIAL.gone - share) / (ON_DIAL.gone - ON_DIAL.fade), 0), 1);
+  return left * left * (3 - 2 * left);
+}
+
 /**
  * The field for the dial: the same sheet of triangles as a strip's, as wide and as high as the ring's box, but a
- * triangle's size goes by how far round the dial its middle lies, not by how far to the right.
+ * triangle's size and strength go by how far round the dial its middle lies, not by how far to the right.
  */
 function dialField() {
   const across = ON_DIAL.columns * RISE;
   const middle = across / 2;
-  const sizeAt = (x, y) => {
+  const round = (x, y) => {
     // The angle of the place as the ring counts it: clockwise from 3 o'clock, starting at the ring's own start.
     let angle = (Math.atan2(y - middle, x - middle) * 180) / Math.PI;
     while (angle < RING.from) angle += 360;
-    const round = (angle - RING.from) / (RING.to - RING.from);
-    if (round < ON_DIAL.from || round > 1) return 0;
-    return ON_DIAL.smallest + ((ON_DIAL.largest - ON_DIAL.smallest) * (round - ON_DIAL.from)) / (1 - ON_DIAL.from);
+    return (angle - RING.from) / (RING.to - RING.from);
   };
-  return strip(ON_DIAL.columns, { rows: Math.ceil(across / SIDE), sizeAt });
+  return strip(ON_DIAL.columns, { rows: Math.ceil(across / SIDE), sizeAt: (x, y) => sizeAlong(round(x, y)), shadeAt: (x, y) => shadeAlong(round(x, y)) });
 }
 const dialStrip = dialField();
+/** The shapes of a sheet with how strongly each is laid on, for the app. */
+const layersOf = (sheet) => sheet.layers.map(({ shade, d }) => ({ opacity: Number((ON_DIAL.opacity * shade).toFixed(3)), d }));
 // In the logo's box the field is 100 units wide, as the ring is.
 const DIAL_SCALE = Number((100 / dialStrip.width).toFixed(5));
+
+/*
+ * The two bits. The foot of the T's stem is cut off on a slant and the tip of the S's upper end is cut off, and
+ * each piece lies a little way out from its letter (the letters themselves are drawn in src/components/Logo.tsx and
+ * in the banner). The bits wear what the dial wears, from their left edge to their right: its colours, its
+ * triangles on the blues and none in the dark, and its rim, which draws the dark end of a bit on a dark ground.
+ */
+const BIT_COLUMNS = 5; // triangles across a bit: about as many as lie across the blues of the dial
+const BIT_SHAPES = [
+  // The T's: a corner with its upright side on the left.
+  { corners: [[134, 79], [156, 107], [134, 107]] },
+  // The S's: the last 26 degrees of the ring its upper bow is part of, moved up and to the right.
+  { bow: { cx: 232.5, cy: 30.5, outer: 30.5, inner: 8.5, from: -61, to: -35 }, move: [6, -4] },
+];
+
+const two = (n) => Number(n.toFixed(2));
+/** The outline of a shape with straight sides and corners turning the same way, moved inwards by `by` on every side. */
+function inwards(corners, by) {
+  const n = corners.length;
+  // Twice the area, with its sign: which way round the corners go.
+  const way = Math.sign(corners.reduce((sum, [x, y], i) => sum + x * corners[(i + 1) % n][1] - corners[(i + 1) % n][0] * y, 0));
+  // Each side as a point on it and its direction, moved towards the inside.
+  const sides = corners.map(([x, y], i) => {
+    const [nx, ny] = corners[(i + 1) % n];
+    const length = Math.hypot(nx - x, ny - y);
+    const [dx, dy] = [(nx - x) / length, (ny - y) / length];
+    return { x: x - dy * by * way, y: y + dx * by * way, dx, dy };
+  });
+  // A corner of the new outline is where two neighbouring sides now cross.
+  return sides.map((a, i) => {
+    const b = sides[(i + n - 1) % n];
+    const t = ((b.x - a.x) * b.dy - (b.y - a.y) * b.dx) / (a.dx * b.dy - a.dy * b.dx);
+    return [a.x + a.dx * t, a.y + a.dy * t];
+  });
+}
+const outline = (corners) => `M${corners.map(([x, y]) => `${two(x)} ${two(y)}`).join('L')}Z`;
+/** A piece of a ring about any middle, moved inwards by `by` on every side (nothing for the piece itself). */
+function bowPiece({ cx, cy, outer, inner, from, to }, by = 0) {
+  const [o, i] = [outer - by, inner + by];
+  const turn = (r) => (Math.asin(by / r) * 180) / Math.PI;
+  return `M${at(cx, cy, o, from + turn(o))}A${o} ${o} 0 0 1 ${at(cx, cy, o, to - turn(o))}L${at(cx, cy, i, to - turn(i))}A${i} ${i} 0 0 0 ${at(cx, cy, i, from + turn(i))}Z`;
+}
+/** The box a bit lies in, from its corners. */
+function boxOf(shape) {
+  const corners = shape.corners ?? [shape.bow.from, shape.bow.to].flatMap((deg) => [shape.bow.outer, shape.bow.inner].map((r) => at(shape.bow.cx, shape.bow.cy, r, deg).split(' ').map(Number)));
+  const [xs, ys] = [corners.map(([x]) => x), corners.map(([, y]) => y)];
+  const [x, y] = [Math.floor(Math.min(...xs)), Math.floor(Math.min(...ys))];
+  return { x, y, width: Math.ceil(Math.max(...xs)) - x, height: Math.ceil(Math.max(...ys)) - y };
+}
+
+const BITS = BIT_SHAPES.map((shape) => {
+  const box = boxOf(shape);
+  // The sheet of triangles for the bit: as wide as its box, and its triangles go by how far across they lie.
+  const scale = Number((box.width / (BIT_COLUMNS * RISE)).toFixed(5));
+  const across = BIT_COLUMNS * RISE;
+  const sheet = strip(BIT_COLUMNS, { rows: Math.ceil(box.height / scale / SIDE), sizeAt: (x) => sizeAlong(x / across), shadeAt: (x) => shadeAlong(x / across) });
+  return {
+    d: shape.corners ? outline(shape.corners) : bowPiece(shape.bow),
+    rim: shape.corners ? outline(inwards(shape.corners, RIM.inset)) : bowPiece(shape.bow, RIM.inset),
+    move: shape.move ?? null,
+    // The colours run from the left edge of the box to its right edge.
+    fade: { from: box.x, to: box.x + box.width },
+    // Where the sheet lies, in its own measure: drawn at `scale` its corner is the corner of the box.
+    field: { x: two(box.x / scale), y: two(box.y / scale), width: sheet.width, height: sheet.height, scale, sheet },
+  };
+});
 
 fs.writeFileSync(
   path.join(root, 'src/lib/brand-art.ts'),
@@ -276,16 +365,30 @@ fs.writeFileSync(
     ' * slices it is painted with. The fan is a tile that reaches `edge` units beyond the box on every side; slice number\n' +
     ' * i is `slice` turned by `start + i * step` degrees about the middle of the tile, in the i-th colour. `plain` is\n' +
     ' * what the ring falls back on should that paint ever not be found. `rim` is the hairline of light just inside the\n' +
-    ' * outline of the whole ring.\n' +
+    ' * outline of the whole ring. `stops` are the colours of the dial with how far along each stands, for a fade that\n' +
+    ' * runs straight.\n' +
     ' */\n' +
-    `export const DIAL = ${JSON.stringify({ ring: WHOLE, pieces: PIECES, edge: EDGE, slice: SLICE, start: START, step: STEP, colours: FAN, plain: PLAIN, rim: { d: RIM_LINE, width: RIM.width, stroke: RIM.stroke, opacity: RIM.opacity } })} as const;\n\n` +
-    '/** The field of triangles for the O, which grows round the dial: as wide as the ring once drawn at `scale`. */\n' +
-    `export const HALFTONE = ${JSON.stringify({ width: dialStrip.width, height: dialStrip.height, scale: DIAL_SCALE, fill: ON_DIAL.fill, opacity: ON_DIAL.opacity, d: dialStrip.d })} as const;\n`,
+    `export const DIAL = ${JSON.stringify({ ring: WHOLE, pieces: PIECES, edge: EDGE, slice: SLICE, start: START, step: STEP, colours: FAN, plain: PLAIN, rim: { d: RIM_LINE, width: RIM.width, stroke: RIM.stroke, opacity: RIM.opacity }, stops: DIAL })} as const;\n\n` +
+    '/**\n' +
+    ' * The field of triangles for the O, which grows round the dial and leaves before its dark end: as wide as the ring\n' +
+    ' * once drawn at `scale`. Its triangles come in layers, each laid on at its own strength.\n' +
+    ' */\n' +
+    `export const HALFTONE = ${JSON.stringify({ width: dialStrip.width, height: dialStrip.height, scale: DIAL_SCALE, fill: ON_DIAL.fill, layers: layersOf(dialStrip) })} as const;\n\n` +
+    '/**\n' +
+    ' * The corner cut off the T and the tip cut off the S, in the measure of the whole word (the O is its first 100\n' +
+    ' * units). Each wears the dial from left to right: its colours from `fade.from` to `fade.to`, a field of its own\n' +
+    ' * whose corner lies at `field.x`, `field.y` before it is drawn at `field.scale`, and a rim like the ring\'s, along\n' +
+    ' * `rim`. `move` is how far the bit lies out from its letter.\n' +
+    ' */\n' +
+    `export const BITS = ${JSON.stringify(BITS.map(({ field: { sheet, ...field }, ...bit }) => ({ ...bit, field: { ...field, layers: layersOf(sheet) } })))} as const;\n`,
 );
+
+/** The triangles of a sheet as shapes, each layer at its own strength. */
+const triangles = (s, fill, opacity) => s.layers.map(({ shade, d }) => `<path fill="${fill}" fill-opacity="${Number((opacity * shade).toFixed(3))}" d="${d}"/>`).join('');
 
 /** The field as an SVG pattern that fills a box `across` units wide. */
 function pattern(id, s, across, fill, opacity) {
-  return `<pattern id="${id}" patternUnits="userSpaceOnUse" width="${s.width}" height="${s.height}" patternTransform="scale(${Number((across / s.width).toFixed(5))})"><path fill="${fill}" fill-opacity="${opacity}" d="${s.d}"/></pattern>`;
+  return `<pattern id="${id}" patternUnits="userSpaceOnUse" width="${s.width}" height="${s.height}" patternTransform="scale(${Number((across / s.width).toFixed(5))})">${triangles(s, fill, opacity)}</pattern>`;
 }
 
 /** The fan as an SVG pattern, for a ring in its own box of 100 units. */
@@ -299,8 +402,18 @@ function fanPattern(id) {
 const PAINTS = [fanPattern('dial'), pattern('dial-halftone', dialStrip, 100, ON_DIAL.fill, ON_DIAL.opacity)];
 /** A piece of the dial, or all of it, wearing both. */
 const painted = (d) => `<path fill="url(#dial) ${PLAIN}" d="${d}"/><path fill="url(#dial-halftone) none" d="${d}"/>`;
-/** The rim, which only the ring in one piece wears. */
-const rim = `<path fill="none" stroke="${RIM.stroke}" stroke-opacity="${RIM.opacity}" stroke-width="${RIM.width}" stroke-linejoin="round" d="${RIM_LINE}"/>`;
+/** A rim along a line. */
+const rimAlong = (d) => `<path fill="none" stroke="${RIM.stroke}" stroke-opacity="${RIM.opacity}" stroke-width="${RIM.width}" stroke-linejoin="round" d="${d}"/>`;
+/** The rim of the dial, which only the ring in one piece wears. */
+const rim = rimAlong(RIM_LINE);
+
+// The paints of the two bits in a picture file: for each the dial's colours laid out straight, and its own field.
+const BIT_PAINTS = BITS.flatMap(({ fade, field }, i) => [
+  `<linearGradient id="bit-${i}" gradientUnits="userSpaceOnUse" x1="${fade.from}" y1="0" x2="${fade.to}" y2="0">${DIAL.map(([place, colour]) => `<stop offset="${place}" stop-color="${colour}"/>`).join('')}</linearGradient>`,
+  `<pattern id="bit-${i}-halftone" patternUnits="userSpaceOnUse" x="${field.x}" y="${field.y}" width="${field.width}" height="${field.height}" patternTransform="scale(${field.scale})">${triangles(field.sheet, ON_DIAL.fill, ON_DIAL.opacity)}</pattern>`,
+]);
+/** The two bits, each wearing its paints and its rim. */
+const BIT_LINES = BITS.map(({ d, rim: line, move }, i) => `<g${move ? ` transform="translate(${move.join(' ')})"` : ''}><path fill="url(#bit-${i}) ${PLAIN}" d="${d}"/><path fill="url(#bit-${i}-halftone) none" d="${d}"/>${rimAlong(line)}</g>`);
 
 /** Put lines between a pair of marker lines of a hand-drawn SVG file. */
 function drawInto(file, name, lines) {
@@ -326,7 +439,8 @@ drawInto('public/favicon.svg', 'dial', [`<g transform="translate(12 12) scale(0.
 // inside the picture, the light ones over the mid blue and the deep ones over the navy; none over the baby blue at
 // the far left, where no blue of the dial stands out.
 const FLIGHTS = ['--x:-110px;--y:-45px;--r:-160deg', '--x:-78px;--y:36px;--r:200deg', '--x:118px;--y:-90px;--r:-230deg', '--x:369px;--y:-52px;--r:150deg', '--x:230px;--y:109px;--r:260deg'];
-drawInto('docs/ots-logo.svg', 'halftone', [pattern('sky-halftone', strip(26), 1200, INK, 0.82), ...PAINTS]);
+drawInto('docs/ots-logo.svg', 'halftone', [pattern('sky-halftone', strip(26), 1200, INK, 0.82), ...PAINTS, ...BIT_PAINTS]);
+drawInto('docs/ots-logo.svg', 'bits', BIT_LINES);
 drawInto('docs/ots-logo.svg', 'dial', [
   '<g class="pieces">',
   ...PIECES.map((d, i) => `  <g style="${FLIGHTS[i]};animation-delay:${(i * 0.07).toFixed(2)}s">${painted(d)}</g>`),
