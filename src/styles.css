@@ -1,9 +1,10 @@
 /* OTS — On the Spot
    Baby blue fading into the darkest navy for the brand; teal, violet and coral for the three vibes.
-   The page behind everything is that fade's dark end, a galaxy of deep blues, with light cards on it and a faint
-   field of pyramids (facets.css) over every fade. */
+   Every fade runs from light on the left to dark on the right, and a field of triangles (halftone.css) carries it:
+   specks where the fade is bright, growing until they all but touch where it is dark. The page behind everything is
+   that fade's dark end, a galaxy of deep blues, with light cards on it. */
 
-@import './facets.css';
+@import './halftone.css';
 
 :root {
   /* The dark end of the brand: text, the top bar, dark buttons. */
@@ -24,23 +25,32 @@
   --royal: #1c47b3;
   --navy: #0a1650;
 
-  /* The fade itself, in the three strengths the interface uses. */
-  --grad-brand: linear-gradient(135deg, #daf0ff 0%, #a8dcff 16%, #4a97f3 40%, #1d49b6 64%, #0a1856 85%, #050a28 100%);
-  --grad-accent: linear-gradient(135deg, #e6f5ff 0%, #bde5ff 48%, #98d4ff 100%); /* the light end is the logo's own */
-  --grad-action: linear-gradient(135deg, #2b6de0 0%, #1c4fc0 44%, #0b1a5c 100%); /* white text reads on all of it */
-  --grad-deep: linear-gradient(120deg, #050a28 0%, #0a1650 52%, #153591 100%);
+  /* The fade itself: the whole of it, which nothing wears at present, and the three strengths the interface uses. */
+  --grad-brand: linear-gradient(100deg, #daf0ff 0%, #a8dcff 16%, #4a97f3 40%, #1d49b6 64%, #0a1856 85%, #050a28 100%);
+  --grad-accent: linear-gradient(100deg, #eaf7ff 0%, #c4e8ff 46%, #9dd6ff 100%); /* the light end is the logo's own */
+  --grad-action: linear-gradient(100deg, #2a6ad9 0%, #1c4fc0 42%, #0b1a5c 100%); /* white text reads on all of it */
+  --grad-deep: linear-gradient(100deg, #17389a 0%, #0b1a5c 46%, #050a28 100%);
 
-  /* The galaxy behind every page. Nowhere brighter than a royal blue, so that light text reads on all of it. */
+  /* The galaxy behind every page: brightest on the left, a dark navy on the right. Nowhere brighter than a royal
+     blue, so that light text reads on all of it. And on the right a shade above the darkest navy the triangles are
+     drawn in: there they are at their largest and carry the dark themselves, and the fade has to stay light enough
+     for the hairlines between them to show. */
   --grad-galaxy:
-    radial-gradient(72% 56% at 90% -4%, rgba(43, 109, 224, 0.52) 0%, rgba(28, 71, 179, 0.24) 44%, rgba(28, 71, 179, 0) 76%),
-    radial-gradient(64% 52% at -4% 104%, rgba(63, 139, 245, 0.36) 0%, rgba(28, 71, 179, 0.17) 46%, rgba(28, 71, 179, 0) 78%),
-    linear-gradient(165deg, #0b1a5c 0%, #070c2e 48%, #050a28 100%);
+    radial-gradient(70% 120% at -8% 24%, rgba(47, 116, 230, 0.44) 0%, rgba(28, 71, 179, 0.2) 46%, rgba(28, 71, 179, 0) 78%),
+    linear-gradient(96deg, #122c80 0%, #0b1a5c 34%, #0a1650 66%, #08113f 100%);
 
-  /* The pyramid field in three sizes: for the page, for bars and cards, for buttons and pills. */
-  --facets-page: var(--facets-faint-img) 50% 0 / var(--facets-size-lg);
-  --facets-lg: var(--facets-img) 50% 0 / var(--facets-size-lg);
-  --facets-md: var(--facets-img) 50% 0 / var(--facets-size-md);
-  --facets-sm: var(--facets-img) 50% 0 / var(--facets-size-sm);
+  /* The field of triangles, as wide as whatever it lies on: for the page and the bars across it, for cards and
+     banners, for buttons as wide as their card and for buttons as wide as their words, for pills, pins and tiles.
+     The "sky" ones are for light fades. A strip has a fixed number of triangles across, so a thing takes the one
+     that leaves its triangles some 9 to 30 pixels wide (scripts/build-halftone.cjs counts them). */
+  --tri-page: var(--tri-page-img) 0 0 / 100% auto repeat-y;
+  --tri-md: var(--tri-md-img) 0 0 / 100% auto repeat-y;
+  --tri-btn-wide: var(--tri-btn-wide-img) 0 0 / 100% auto repeat-y;
+  --tri-btn: var(--tri-btn-img) 0 0 / 100% auto repeat-y;
+  --tri-sm: var(--tri-sm-img) 0 0 / 100% auto repeat-y;
+  --tri-md-sky: var(--tri-md-sky-img) 0 0 / 100% auto repeat-y;
+  --tri-btn-sky: var(--tri-btn-sky-img) 0 0 / 100% auto repeat-y;
+  --tri-sm-sky: var(--tri-sm-sky-img) 0 0 / 100% auto repeat-y;
 
   /* Text. On the galaxy it is light; on a light surface it goes back to ink (see "Light surfaces"). */
   --text: #f0f7ff;
@@ -114,8 +124,16 @@ body::before {
   position: fixed;
   inset: 0;
   z-index: -1;
-  background: var(--facets-page), var(--grad-galaxy);
+  background: var(--tri-page), var(--grad-galaxy);
   pointer-events: none;
+}
+
+/* On paper a browser leaves every background away unless it is told that they matter. Here they do: the words that
+   stand on the page itself are light, written for the galaxy, and without it they are pale grey on white. So a
+   printed page keeps its fades and its triangles and looks as it does on the screen. */
+:root {
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
 }
 
 body.no-scroll {
@@ -485,17 +503,19 @@ small {
 
 .btn--primary {
   /* From the outer edge: otherwise the fade starts again under the see-through border and shows as a sliver of its other end. */
-  background: var(--facets-sm), var(--grad-action) border-box;
+  background: var(--tri-btn), var(--grad-action) border-box;
   color: #fff;
   box-shadow: 0 6px 16px rgba(28, 71, 179, 0.28);
 }
 
+/* No brighter than this: the label is white, and at the bright left end of the fade more light behind it would
+   leave less than 4.5:1 on a long button, whose label begins there. */
 .btn--primary:hover:not(:disabled) {
-  filter: brightness(1.12);
+  filter: brightness(1.06);
 }
 
 .btn--spot {
-  background: var(--facets-sm), var(--grad-accent) border-box;
+  background: var(--tri-btn-sky), var(--grad-accent) border-box;
   color: var(--text);
   box-shadow: 0 6px 16px rgba(63, 139, 245, 0.3);
 }
@@ -543,6 +563,14 @@ small {
 
 .btn--block {
   width: 100%;
+}
+
+/* A button as wide as its card has room for more triangles across than one as wide as its words: with the same strip
+   on both, the triangles of the one would be dust or those of the other as tall as the button. A stack stretches
+   whatever stands in it, so a button there is as wide as its card without saying so ("Save" on the profile). */
+.btn--primary.btn--block,
+.stack > .btn--primary {
+  background: var(--tri-btn-wide), var(--grad-action) border-box;
 }
 
 .btn--lg {
@@ -622,16 +650,7 @@ small {
   color: #fff;
 }
 
-/* The O carries the brand's fade (see Logo.tsx); the two cut-off bits are the blue it ends in. */
-.logo__o,
-.logo-mark {
-  fill: var(--spot);
-}
-
-.logo__bit {
-  fill: #62adfa;
-}
-
+/* The O is a dial that brings its own colours, and the two cut-off bits wear them too (see Logo.tsx). */
 .logo__letter {
   fill: currentColor;
 }
@@ -654,7 +673,7 @@ small {
   width: 64px;
   height: 64px;
   border-radius: 22px;
-  background: var(--facets-sm), var(--grad-deep);
+  background: var(--tri-sm), var(--grad-deep);
   box-shadow: 0 10px 26px rgba(10, 22, 80, 0.3);
 }
 
@@ -679,10 +698,13 @@ small {
   display: grid;
   place-items: center;
   overflow: hidden;
-  /* The brand in one picture: baby blue along the top edge, fading into the darkest navy. */
+  /* The brand in one picture: baby blue on the left, fading into the darkest navy on the right, the triangles at
+     full strength (the page's strip, laid on three times over). */
   background:
-    var(--facets-lg),
-    radial-gradient(160% 125% at 50% -22%, #c2e8ff 0%, #8fcfff 14%, #4d99f4 30%, #1f4fc0 46%, #0c1d68 64%, #050a28 90%);
+    var(--tri-page),
+    var(--tri-page),
+    var(--tri-page),
+    linear-gradient(90deg, #d3edff 0%, #9bd7ff 9%, #4f9bf7 20%, #1f4fc0 33%, #0c1d68 54%, #060c30 100%);
   cursor: pointer;
   transition: opacity 0.35s ease-in;
 }
@@ -696,7 +718,11 @@ small {
   position: relative;
   width: min(44vw, 200px);
   aspect-ratio: 1;
-  filter: drop-shadow(0 0 26px rgba(184, 227, 255, 0.45));
+  /* A dark shadow first: a piece that starts over the bright left of the screen is light on light without it. Then
+     the glow. They lie on the stage and not on each piece, so that pieces that have met cast nothing on one
+     another. The browser works each of them out anew in every frame of the flight, for as much of the screen as the
+     pieces span, so the dark one is a single shadow and not an edge and a shadow apiece. */
+  filter: drop-shadow(0 1px 4px rgb(5, 10, 40)) drop-shadow(0 0 26px rgba(184, 227, 255, 0.45));
 }
 
 .opening__paint {
@@ -714,7 +740,6 @@ small {
   width: 100%;
   height: 100%;
   overflow: visible;
-  fill: #e3f3ff;
   animation: opening-piece 1.5s both;
   animation-delay: var(--d);
 }
@@ -724,13 +749,18 @@ small {
   inset: 0;
   width: 100%;
   height: 100%;
-  fill: #e3f3ff;
   opacity: 0;
 }
 
 .opening.is-set .opening__whole,
 .opening.is-leave .opening__whole {
   opacity: 1;
+}
+
+/* The ring in one piece takes the five pieces' place: left underneath, their outlines would thicken its own. */
+.opening.is-set .opening__piece,
+.opening.is-leave .opening__piece {
+  visibility: hidden;
 }
 
 @keyframes opening-piece {
@@ -1061,7 +1091,7 @@ small {
 
 .stat--spot {
   border-color: transparent;
-  background: var(--facets-md), var(--grad-accent) border-box;
+  background: var(--tri-md-sky), var(--grad-accent) border-box;
 }
 
 .stat--spot .stat__label,
@@ -1071,7 +1101,7 @@ small {
 
 .stat--ink {
   border-color: var(--rule);
-  background: var(--facets-md), var(--grad-deep) border-box;
+  background: var(--tri-md), var(--grad-deep) border-box;
   color: #fff;
 }
 
@@ -1150,6 +1180,15 @@ textarea.input {
   color: var(--text);
 }
 
+/* The hint in an empty field. Left alone, every browser picks a grey of its own for it, and the one measured here
+   falls just under 4.5:1 in the search field of Explore, which lies in the glow of the bar above it. So it is the
+   muted ink that other quiet words on a white field have. */
+.input::placeholder,
+.search input::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
 .searchrow {
   display: flex;
   gap: 8px;
@@ -1200,14 +1239,14 @@ textarea.input {
    inside a card or a sheet the deep end. */
 .chip.is-on {
   border-color: transparent;
-  background: var(--facets-sm), var(--grad-accent) border-box;
+  background: var(--tri-sm-sky), var(--grad-accent) border-box;
   color: var(--ink);
   box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
 }
 
 .card .chip.is-on,
 .modal .chip.is-on {
-  background: var(--facets-sm), var(--grad-deep) border-box;
+  background: var(--tri-sm), var(--grad-deep) border-box;
   color: #fff;
   box-shadow: none;
 }
@@ -1405,7 +1444,7 @@ textarea.input {
   height: var(--top-h);
   padding: 0 20px;
   border-radius: 0 0 26px 26px;
-  background: var(--facets-md), var(--grad-deep);
+  background: var(--tri-page), var(--grad-deep);
   color: #fff;
   /* A line of baby blue light along the foot sets the bar off from the galaxy behind it. */
   box-shadow:
@@ -1552,7 +1591,7 @@ textarea.input {
   border: 1px solid rgba(184, 227, 255, 0.4);
   border-radius: 20px;
   /* The lighter end of the dark fade, so that a toast stands out from the galaxy as well as from a white card. */
-  background: var(--facets-sm), var(--grad-action) border-box;
+  background: var(--tri-md), var(--grad-action) border-box;
   color: #fff;
   font-weight: 600;
   font-size: 14.5px;
@@ -1859,7 +1898,7 @@ textarea.input {
   padding: 20px;
   border: 1px solid var(--rule);
   border-radius: var(--radius);
-  background: var(--facets-md), var(--grad-deep) border-box;
+  background: var(--tri-md), var(--grad-deep) border-box;
   color: #fff;
 }
 
@@ -2101,6 +2140,8 @@ textarea.input {
   right: 6px;
   width: 34px;
   height: 34px;
+  /* It lies on the white card but is not inside it, so it would take the light colour meant for the galaxy. */
+  color: var(--ink-soft);
 }
 
 .viewtoggle {
@@ -2177,8 +2218,15 @@ textarea.input {
 
 /* Featured pins wear the brand: the deep end of the fade, with the price in white. */
 .pin.is-featured {
-  background: var(--facets-sm), var(--grad-action);
+  background: var(--tri-sm), var(--grad-action);
   color: #fff;
+}
+
+/* The tail takes its background from the pin, and a whole fade with a whole strip of triangles squeezed into its ten
+   pixels is a smudge. It shows the stretch of the fade it hangs under, the middle, and no triangles. A pin that is
+   full or selected has put the fade away (see below), and its tail goes on taking what the pin has. */
+.pin-anchor:not(.is-selected) .pin.is-featured:not(.is-full)::after {
+  background: var(--grad-action) 50% 50% / 600% 100%;
 }
 
 .pin.is-featured .pin__icon {
@@ -2700,7 +2748,7 @@ textarea.input {
   width: 72px;
   height: 72px;
   border-radius: 50%;
-  background: var(--facets-sm), var(--grad-accent);
+  background: var(--tri-sm-sky), var(--grad-accent);
   color: var(--ink);
 }
 
@@ -2710,7 +2758,7 @@ textarea.input {
   gap: 14px;
   padding: 14px 16px;
   border-radius: 20px;
-  background: var(--facets-md), var(--grad-deep);
+  background: var(--tri-md), var(--grad-deep);
   color: #fff;
 }
 
@@ -2848,7 +2896,7 @@ textarea.input {
 
 .tile.is-on {
   border-color: transparent;
-  background: var(--facets-sm), var(--grad-deep) border-box;
+  background: var(--tri-sm), var(--grad-deep) border-box;
   color: #fff;
 }
 
@@ -3329,7 +3377,7 @@ textarea.input {
   gap: 6px;
   padding: 16px;
   border-left: 2px dashed var(--ink);
-  background: var(--facets-md), var(--grad-accent);
+  background: var(--tri-sm-sky), var(--grad-accent);
 }
 
 .ticket__qr {
@@ -3353,6 +3401,8 @@ textarea.input {
   gap: 8px;
 }
 
+/* What is over steps back as a past activity does in Hosting: a duller card and a softer title. Not see-through, as
+   it was: the galaxy and its triangles showed through and left the date with less than 4.5:1. */
 .pasttickets li {
   display: flex;
   align-items: center;
@@ -3360,8 +3410,7 @@ textarea.input {
   padding: 10px 14px;
   border: 1px solid var(--line);
   border-radius: 20px;
-  background: var(--card);
-  opacity: 0.8;
+  background: #f6f8fc;
 }
 
 .pasttickets div {
@@ -3372,6 +3421,7 @@ textarea.input {
 
 .pasttickets a {
   font-weight: 600;
+  color: var(--text-soft);
   text-decoration: none;
 }
 
@@ -3764,6 +3814,7 @@ textarea.input {
 }
 
 .lightbox__btn {
+  --glass: rgba(255, 255, 255, 0.16);
   position: absolute;
   display: grid;
   place-items: center;
@@ -3771,12 +3822,14 @@ textarea.input {
   height: 46px;
   border: 0;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.16);
+  /* Light glass on a dark pane. On the dark around the photo the pane does not show; on a narrow screen the arrows lie
+     on the photo itself, and there it keeps a white arrow readable on the brightest part of any picture. */
+  background: linear-gradient(var(--glass), var(--glass)), rgba(7, 12, 46, 0.7);
   color: #fff;
 }
 
 .lightbox__btn:hover {
-  background: rgba(255, 255, 255, 0.3);
+  --glass: rgba(255, 255, 255, 0.3);
 }
 
 .lightbox__close {
@@ -4107,7 +4160,13 @@ a.hostline:hover strong {
     height: var(--tab-h);
     padding-bottom: env(safe-area-inset-bottom);
     border-radius: 26px 26px 0 0;
-    background: var(--facets-md), var(--grad-deep);
+    background: var(--tri-page), var(--grad-deep);
+    /* The triangles are counted from the top of the screen, not from the top of the bar: so they stand exactly where
+       the page's own stand behind it, and the field runs on unbroken from the page into the bar. This is a line of
+       its own so that a browser that cannot work it out starts them at the top of the bar and still has a bar. */
+    background-position:
+      0 calc(var(--tab-h) - 100dvh),
+      0 0;
     box-shadow:
       inset 0 1px 0 rgba(184, 227, 255, 0.34),
       0 -10px 30px -12px rgba(63, 139, 245, 0.5);
@@ -4135,7 +4194,7 @@ a.hostline:hover strong {
     margin-top: -16px;
     border: 3px solid #0a1650;
     border-radius: 50%;
-    background: var(--facets-sm), var(--grad-accent);
+    background: var(--tri-sm-sky), var(--grad-accent);
     color: var(--ink);
     box-shadow: 0 6px 14px rgba(63, 139, 245, 0.35);
     box-sizing: content-box;
@@ -4166,8 +4225,12 @@ a.hostline:hover strong {
     padding: 10px 12px;
     border-bottom: 0;
     border-radius: 0 0 22px 22px;
-    /* Floating over the map: the same dark glass as the bar above it. */
-    background: var(--facets-md), linear-gradient(120deg, #070c2e 0%, #0a1650 60%, #153591 100%);
+    /* Floating over the map: the same dark glass as the bar above it. Its triangles are counted from the top of the
+       screen like that bar's, so the field runs on from the one into the other. */
+    background: var(--tri-page), linear-gradient(100deg, #153591 0%, #0a1650 44%, #070c2e 100%);
+    background-position:
+      0 calc(-1 * var(--top-h)),
+      0 0;
     box-shadow: var(--shadow-lg);
     pointer-events: auto;
   }
@@ -4194,13 +4257,20 @@ a.hostline:hover strong {
   .explore__list {
     display: none;
     padding: 14px 12px 96px;
-    /* The list lies over the map here, so it brings its own piece of the galaxy. */
-    background: var(--facets-page), var(--grad-galaxy);
     pointer-events: auto;
   }
 
   .explore[data-view='list'] .explore__list {
     display: block;
+  }
+
+  /* The list lies over the map here, so it brings its own piece of the galaxy. The panel around it carries that
+     piece, from right under the top bar, so that the triangles of the filters above run on into the list. */
+  .explore[data-view='list'] .explore__panel {
+    background: var(--tri-page), var(--grad-galaxy);
+    background-position:
+      0 calc(-1 * var(--top-h)),
+      0 0;
   }
 
   .leaflet-control-zoom {
@@ -4257,7 +4327,7 @@ a.hostline:hover strong {
     padding: 0 20px;
     border: 0;
     border-radius: 999px;
-    background: var(--facets-sm), var(--grad-deep);
+    background: var(--tri-btn), var(--grad-deep);
     color: #fff;
     font: 700 14.5px/1 var(--font-display);
     box-shadow: var(--shadow-lg);
@@ -4341,6 +4411,8 @@ a.hostline:hover strong {
   .ticket__stub {
     border-top: 2px dashed var(--ink);
     border-left: 0;
+    /* Lying across the whole ticket it is twice as wide as standing beside it, and takes a strip with twice the triangles. */
+    background: var(--tri-md-sky), var(--grad-accent);
   }
 
   .hostrow,
@@ -4355,6 +4427,12 @@ a.hostline:hover strong {
   .payout .btn,
   .checkin .btn {
     flex: 1;
+  }
+
+  /* Stretched like that, "Pay out" is as wide as its card and takes the strip the wide buttons wear. ("Check in"
+     shares its row with the field for the code and stays half as wide.) */
+  .payout .btn--primary {
+    background: var(--tri-btn-wide), var(--grad-action) border-box;
   }
 
   .checkin,
