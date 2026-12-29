@@ -46,6 +46,9 @@ function pinsOnMap(scope) {
         const box = el?.getBoundingClientRect();
         if (box && box.width > 0 && box.height > 0 && meet(box, free) > 0) covered.push({ selector, left: box.left, top: box.top, right: box.right, bottom: box.bottom });
       }
+      // The selected pin and the pin the keyboard is on are drawn over everything else, with their price also where
+      // they stood as a dot (styles.css). So does a pin under the pointer, which the checks keep off the map.
+      const raised = '.pin-anchor.is-selected, .pin-anchor:focus-visible';
       const pins = [...map.querySelectorAll('.leaflet-marker-icon.pin-anchor')].map((anchor) => {
         const at = anchor.getBoundingClientRect();
         const label = anchor.querySelector('.pin');
@@ -75,9 +78,9 @@ function pinsOnMap(scope) {
           // What can be seen of it at all: the label of a price pin, or the disc of a dot.
           shows: dot ? Boolean(press && press.width > 0) : getComputedStyle(label).visibility === 'visible',
           pressable: dot && press ? Math.min(press.width, press.height) : null,
-          // Whether a press on the middle of the dot goes to this pin, or else to the selected pin, which is drawn over everything.
+          // Whether a press on the middle of the dot goes to this pin, or else to a pin that is drawn over everything (see `raised`).
           own: dot ? anchor.contains(document.elementFromPoint(at.left, at.top)) : null,
-          underSelected: dot ? Boolean(document.elementFromPoint(at.left, at.top)?.closest('.pin-anchor.is-selected')) : false,
+          underRaised: dot ? Boolean(document.elementFromPoint(at.left, at.top)?.closest(raised)) : false,
         };
       });
       const groups = [...map.querySelectorAll('.leaflet-marker-icon.pin-group')].map((mark) => {
@@ -110,7 +113,7 @@ function pinsOnMap(scope) {
           open: mark.getAttribute('aria-expanded') === 'true',
           pressable: Math.min(box.width, box.height) + 2 * beyond,
           own: mark.contains(document.elementFromPoint(x, y)),
-          underSelected: Boolean(document.elementFromPoint(x, y)?.closest('.pin-anchor.is-selected')),
+          underRaised: Boolean(document.elementFromPoint(x, y)?.closest(raised)),
         };
       });
       const marks = [...pins, ...groups];
@@ -119,12 +122,12 @@ function pinsOnMap(scope) {
       for (const mark of rounds) mark.next = Math.min(...rounds.filter((other) => other !== mark).map((other) => Math.hypot(other.x - mark.x, other.y - mark.y) - other.radius - mark.radius));
       for (const pin of pins) if (!pin.dot) pin.next = null;
       // A press can only be meant for a mark whose middle is on show: on the part of the map that is on screen, with no bar or
-      // button over it (a mark that is not, is told of in `hidden`) and not under the line that says whose map it is. The
-      // selected pin is drawn over everything else, larger than the others: a press on it where it lies on a round mark is its own.
+      // button over it (a mark that is not, is told of in `hidden`) and not under the line that says whose map it is. A
+      // press on a raised pin where it lies on a round mark is its own.
       const credits = map.querySelector('.leaflet-control-attribution')?.getBoundingClientRect();
       const over = credits ? [...covered, credits] : covered;
       const onShow = (mark) => mark.x > free.left && mark.x < free.right && mark.y > free.top && mark.y < free.bottom && !over.some((cover) => mark.x >= cover.left && mark.x <= cover.right && mark.y >= cover.top && mark.y <= cover.bottom);
-      const taken = rounds.filter((mark) => onShow(mark) && !mark.own && !mark.underSelected).map((mark) => `${mark.what} (${Math.round(mark.x)},${Math.round(mark.y)})`);
+      const taken = rounds.filter((mark) => onShow(mark) && !mark.own && !mark.underRaised).map((mark) => `${mark.what} (${Math.round(mark.x)},${Math.round(mark.y)})`);
       const hidden = [];
       const hiddenIds = [];
       for (const mark of marks) {
