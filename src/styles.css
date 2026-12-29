@@ -4216,6 +4216,28 @@ a.hostline:hover strong {
   flex: none;
 }
 
+/* The two switches of the simulated connection: a card like the things to try, with its switch at the end. */
+.simulate {
+  align-items: center;
+  cursor: pointer;
+}
+
+.simulate__text {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.simulate__text strong {
+  font: 700 16px/1.2 var(--font-display);
+}
+
+.simulate__text span {
+  font-size: 14px;
+  color: var(--text-soft);
+}
+
 .guide__foot {
   display: flex;
   flex-wrap: wrap;
