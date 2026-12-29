@@ -2697,6 +2697,12 @@ textarea.input {
   font-size: 22px;
 }
 
+/* Each piece of the line under the title moves to the next line whole. (A piece too long for a line of its own still
+   breaks inside, which a piece that may not wrap would not.) */
+.lobby__facts span {
+  display: inline-block;
+}
+
 .invite {
   padding: 18px;
   border-radius: var(--radius);
