@@ -1,0 +1,14 @@
+{
+  "name": "OTS — On the Spot",
+  "short_name": "OTS",
+  "description": "Find something happening near you, party up with friends and get in — or put your own plans on the map.",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#050a28",
+  "theme_color": "#070c2e",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#070c2e" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="OTS" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+    <title>OTS — On the Spot · live demo</title>
+    <meta name="description" content="Try OTS in your browser: find something happening near you, party up with friends and get in — or put your own plans on the map. Nothing is installed and no real money moves." />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <!--
+      What the page says before the app has started, and when it cannot start.
+      All of it is plain HTML and old-style script on purpose: it has to work
+      exactly where the app's own script does not.
+    -->
+    <style>html{background:#050a28}.boot{color:#d5e3f9;text-align:center;margin:0;padding:30vh 24px 0;font:16px/1.5 system-ui,sans-serif}.boot--waiting{opacity:0;animation:.3s 1s forwards boot-appear}@keyframes boot-appear{to{opacity:1}}</style>
+    <noscript>
+      <style>#boot{display:none}</style>
+    </noscript>
+    <script>
+      (function () {
+        function cannotStart() {
+          var line = document.getElementById('boot');
+          // Once the app has drawn itself the line is gone, and its own error screens take over.
+          if (!line) return;
+          line.className = 'boot';
+          line.textContent = "The demo couldn't start in this browser. Reload the page to try again. It needs a current version of Chrome, Edge, Firefox or Safari.";
+        }
+        // An error in a script arrives at the window; a script file that failed to download arrives from its tag.
+        window.addEventListener(
+          'error',
+          function (event) {
+            var from = event.target;
+            if (from === window || (from && from.tagName === 'SCRIPT')) cannotStart();
+          },
+          true
+        );
+        // A browser too old to know this kind of script skips the app without a word.
+        if (!('noModule' in HTMLScriptElement.prototype)) document.addEventListener('DOMContentLoaded', cannotStart);
+      })();
+    </script>
+    <script type="module" crossorigin src="./assets/index-BjXSOZZa.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DkWsXSJa.css">
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="OTS — On the Spot · live demo" />
+    <meta property="og:description" content="Try OTS in your browser: find something happening near you, party up with friends and get in — or put your own plans on the map. Nothing is installed and no real money moves." />
+    <meta property="og:url" content="https://Cri445.github.io/OTS-On-the-Spot-/" />
+    <meta property="og:image" content="https://Cri445.github.io/OTS-On-the-Spot-/preview.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <div id="root"><p id="boot" class="boot boot--waiting">Loading the demo…</p></div>
+    <noscript>
+      <p class="boot">This demo runs entirely in your browser, so it needs JavaScript. Switch it on for this page and reload.</p>
+    </noscript>
+  </body>
+</html>
