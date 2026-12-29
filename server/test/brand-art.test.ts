@@ -3,10 +3,10 @@ import { test } from 'node:test';
 import { BITS, DIAL, HALFTONE } from '../../src/lib/brand-art';
 
 /*
- * The dial of the logo, as scripts/build-halftone.cjs hands it to the app. The owner asked for three things that
- * numbers can hold it to: it starts white, with no triangle on the white; it ends almost black; and in its last
- * fifth, which is also the last of the five pieces it is cut into, no triangle is left. The two bits cut off the
- * T and the S wear the same dial laid out straight, and are held to the same.
+ * The dial of the logo, as scripts/build-halftone.cjs hands it to the app. The owner asked for things that numbers
+ * can hold it to: it starts white and ends almost black; its pattern of triangles runs through the whole arch; and
+ * the pattern is all but gone only at the very end of the white. The two bits cut off the T and the S wear the same
+ * dial laid out straight, and are held to the same.
  */
 
 type Point = [number, number];
@@ -60,7 +60,38 @@ function placesOnRing(from: number, to: number): Point[] {
 /** The corners of an outline of straight sides and bows: where each "M", "L" and "A" of it ends. */
 const cornersOf = (d: string): Point[] => [...d.matchAll(/(?:[ML]|A[\d.]+ [\d.]+ 0 [01] [01] )(-?[\d.]+) (-?[\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])]);
 
-const dialTriangles = HALFTONE.layers.flatMap((layer) => trianglesOf(layer.d).map((t) => t.map(([x, y]) => [x * HALFTONE.scale, y * HALFTONE.scale]) as Triangle));
+const channels = (hex: string) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+/** The colour of the dial a share of the way round (0 to 1), from its stops. */
+function colourAt(share: number): string {
+  const s = Math.min(Math.max(share, 0), 1);
+  const i = Math.max(1, DIAL.stops.findIndex(([place]) => place >= s));
+  const [from, a] = [DIAL.stops[i - 1][0], channels(DIAL.stops[i - 1][1])];
+  const [to, b] = [DIAL.stops[i][0], channels(DIAL.stops[i][1])];
+  const along = to > from ? (s - from) / (to - from) : 0;
+  return `#${a.map((v, k) => Math.round(v + (b[k] - v) * along).toString(16).padStart(2, '0')).join('')}`;
+}
+/** How far apart two colours are for the eye: from 1 (the same) to 21 (black on white). */
+function contrast(a: string, b: string): number {
+  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (light + 0.05) / (dark + 0.05);
+}
+const mean = (all: number[]) => all.reduce((sum, n) => sum + n, 0) / all.length;
+
+/** A triangle of the dial in the ring's own measure, with its colour, how far round the dial its middle lies and how well it shows there. */
+type OnDial = { corners: Triangle; fill: string; share: number; shows: number; area: number };
+const onDial: OnDial[] = HALFTONE.layers
+  .flatMap((layer) => trianglesOf(layer.d).map((t) => ({ fill: layer.fill, corners: t.map(([x, y]) => [x * HALFTONE.scale, y * HALFTONE.scale]) as Triangle })))
+  .map(({ fill, corners }) => {
+    const [x, y] = [mean(corners.map((c) => c[0])), mean(corners.map((c) => c[1]))];
+    let angle = (Math.atan2(y - 50, x - 50) * 180) / Math.PI;
+    while (angle < RING.from) angle += 360;
+    const share = (angle - RING.from) / (RING.to - RING.from);
+    const out = Math.hypot(x - 50, y - 50);
+    const area = (Math.abs(corners[1][1] - corners[0][1]) * Math.abs(corners[2][0] - corners[1][0])) / 2;
+    return { corners, fill, share, shows: contrast(fill, colourAt(share)), area, out };
+  })
+  // Only those whose middle lies on the ring: the sheet is a square, and the ring is cut out of it.
+  .filter(({ share, out }) => share <= 1 && out >= RING.inner && out <= RING.outer);
 const covered = (triangles: Triangle[], places: Point[]) => places.filter((place) => triangles.some((t) => within(t, place))).length;
 
 test('the dial starts white, stays white for its first stretch and ends almost black', () => {
@@ -80,40 +111,37 @@ test('the dial starts white, stays white for its first stretch and ends almost b
   assert.ok(luminance(DIAL.colours[DIAL.colours.length - 1]) < 0.01);
 });
 
-test('the triangles of the dial lie on its blues only: none on the white, and none in its last fifth', () => {
-  assert.ok(dialTriangles.length > 12, `only ${dialTriangles.length} triangles on the dial`);
-  // The white stretch and the palest blue after it.
-  assert.equal(covered(dialTriangles, placesOnRing(0, 0.45)), 0, 'a triangle lies on the light start of the dial');
-  // The last fifth by length, and the last of the five pieces, which begins at 365 degrees.
-  const lastPiece = (365 - RING.from) / (RING.to - RING.from);
-  assert.ok(lastPiece < 0.8);
-  assert.equal(covered(dialTriangles, placesOnRing(lastPiece, 1)), 0, 'a triangle lies in the last fifth of the dial');
-  // And they are there in between.
-  const blues = placesOnRing(0.55, 0.72);
-  const share = covered(dialTriangles, blues) / blues.length;
-  assert.ok(share > 0.15, `the triangles cover only ${(share * 100).toFixed(1)} percent of the blues`);
+test('the pattern of triangles runs through the whole arch of the dial', () => {
+  assert.ok(onDial.length >= 40, `only ${onDial.length} triangles on the dial`);
+  const all = HALFTONE.layers.flatMap((layer) => trianglesOf(layer.d).map((t) => t.map(([x, y]) => [x * HALFTONE.scale, y * HALFTONE.scale]) as Triangle));
+  // Every tenth of the way round has triangles of its own, and they take up a fair part of the ring there.
+  for (let tenth = 0; tenth < 10; tenth++) {
+    const [from, to] = [tenth / 10, (tenth + 1) / 10];
+    const here = onDial.filter(({ share }) => share >= from && share < to);
+    assert.ok(here.length >= 3, `only ${here.length} triangles lie between ${from} and ${to} of the way round the dial`);
+    const places = placesOnRing(from + 0.005, to - 0.005);
+    const part = covered(all, places) / places.length;
+    assert.ok(part > 0.07, `triangles take up only ${(part * 100).toFixed(1)} percent of the ring between ${from} and ${to} of the way round`);
+  }
+  // They grow along it, as on every fade: at its dark end they are several times the size they have at its start.
+  const [start, end] = [onDial.filter(({ share }) => share < 0.2), onDial.filter(({ share }) => share > 0.8)].map((part) => mean(part.map(({ area }) => area)));
+  assert.ok(end > 3 * start, `at the dark end a triangle covers ${end.toFixed(1)}, at the start ${start.toFixed(1)}: they hardly grow`);
 });
 
-test('the triangles of the dial are laid on ever more faintly towards the dark, never more strongly', () => {
-  const strengths = HALFTONE.layers.map((layer) => layer.opacity);
-  assert.ok(strengths.length >= 4, 'the triangles leave in fewer than four steps');
-  assert.deepEqual(strengths, [...strengths].sort((a, b) => b - a));
-  assert.ok(strengths.every((s) => s > 0 && s <= 0.5));
-  // How far round the dial the triangles of each layer lie, by their middles: the fainter, the further.
-  const furthest = HALFTONE.layers.map((layer) => {
-    const shares = trianglesOf(layer.d)
-      .map((t) => [(t[0][0] + t[1][0] + t[2][0]) / 3, (t[0][1] + t[1][1] + t[2][1]) / 3].map((n) => n * HALFTONE.scale))
-      .filter(([x, y]) => Math.hypot(x - 50, y - 50) >= RING.inner && Math.hypot(x - 50, y - 50) <= RING.outer)
-      .map(([x, y]) => {
-        let angle = (Math.atan2(y - 50, x - 50) * 180) / Math.PI;
-        while (angle < RING.from) angle += 360;
-        return (angle - RING.from) / (RING.to - RING.from);
-      });
-    return shares.length ? Math.max(...shares) : null;
-  });
-  const seen = furthest.filter((share): share is number => share !== null);
-  assert.ok(seen.length >= 3);
-  assert.ok(seen.every((share) => share < 0.78), 'the middle of a triangle lies where the dial should be clean');
+test('the pattern is all but gone at the very end of the white, and shows from there on until the dial itself is almost black', () => {
+  // At the very end of the white, the start of the dial, a triangle can hardly be told from the ring.
+  const veryEnd = onDial.filter(({ share }) => share < 0.05);
+  assert.ok(veryEnd.length >= 2);
+  veryEnd.forEach(({ fill, shows }) => assert.ok(shows <= 1.06, `at the very end of the white a triangle in ${fill} stands out ${shows.toFixed(2)} to 1`));
+  // Along the white it comes up little by little: every stretch shows more than the one before.
+  const stretches = [0.05, 0.1, 0.15, 0.2, 0.3, 0.4].map((from, i, all) => onDial.filter(({ share }) => share >= from && share < (all[i + 1] ?? 0.5)));
+  const showing = [mean(veryEnd.map(({ shows }) => shows)), ...stretches.map((part) => mean(part.map(({ shows }) => shows)))];
+  showing.forEach((shows, i) => assert.ok(i === 0 || shows > showing[i - 1], `the pattern does not come up steadily along the white: ${showing.map((n) => n.toFixed(2)).join(', ')}`));
+  // From a tenth of the way on it is there to be seen, and on the blues it stands out strongly.
+  onDial.filter(({ share }) => share >= 0.1 && share <= 0.88).forEach(({ fill, share, shows }) => assert.ok(shows >= 1.15, `${share.toFixed(2)} of the way round a triangle in ${fill} stands out only ${shows.toFixed(2)} to 1`));
+  onDial.filter(({ share }) => share >= 0.45 && share <= 0.75).forEach(({ fill, share, shows }) => assert.ok(shows >= 2.4, `on the blues, ${share.toFixed(2)} of the way round, a triangle in ${fill} stands out only ${shows.toFixed(2)} to 1`));
+  // Every triangle is painted in a colour of the dial itself, from further on: never lighter than the ring under it.
+  onDial.forEach(({ fill, share }) => assert.ok(luminance(fill) <= luminance(colourAt(share)) + 0.0001, `${share.toFixed(2)} of the way round a triangle in ${fill} is lighter than the dial there`));
 });
 
 test('the rim of the dial follows the ring just inside its outline', () => {
@@ -122,7 +150,7 @@ test('the rim of the dial follows the ring just inside its outline', () => {
   assert.ok(DIAL.rim.width <= 1.5 && DIAL.rim.opacity < 0.6, 'the rim is no hairline');
 });
 
-test('the bits cut off the T and the S wear the dial from left to right, with no triangle on their white or in their last fifth', () => {
+test('the bits cut off the T and the S wear the dial from left to right, pattern and all', () => {
   assert.equal(BITS.length, 2);
   for (const [i, bit] of BITS.entries()) {
     const which = i === 0 ? 'the bit of the T' : 'the bit of the S';
@@ -137,12 +165,12 @@ test('the bits cut off the T and the S wear the dial from left to right, with no
     assert.ok(Math.abs(field.width * field.scale - width) < 0.05, `the triangles of ${which} are not as wide as it is`);
     const ys = cornersOf(bit.d).map(([, y]) => y);
     assert.ok(field.y * field.scale <= Math.min(...ys) + 0.01 && (field.y + field.height) * field.scale >= Math.max(...ys) - 0.01, `the triangles of ${which} do not cover its height`);
-    // Where they lie, as shares of the way across.
-    const triangles = field.layers.flatMap((layer) => trianglesOf(layer.d));
-    assert.ok(triangles.length >= 6, `${which} has only ${triangles.length} triangles`);
-    const reach = triangles.flatMap((t) => t.map(([x]) => x / field.width));
-    assert.ok(Math.min(...reach) > 0.45, `a triangle lies on the light start of ${which}`);
-    assert.ok(Math.max(...reach) < 0.8, `a triangle lies in the last fifth of ${which}`);
+    // The pattern runs all the way across, in the dial's own colours, and is all but gone at the white end only.
+    const triangles = field.layers.flatMap((layer) => trianglesOf(layer.d).map((t) => ({ fill: layer.fill, share: mean(t.map(([x]) => x)) / field.width })));
+    assert.ok(triangles.length >= 30, `${which} has only ${triangles.length} triangles`);
+    for (let fifth = 0; fifth < 5; fifth++) assert.ok(triangles.some(({ share }) => share >= fifth / 5 && share < (fifth + 1) / 5), `no triangle lies in fifth number ${fifth + 1} of ${which}`);
+    triangles.filter(({ share }) => share < 0.05).forEach(({ fill, share }) => assert.ok(contrast(fill, colourAt(share)) <= 1.06, `at the white end of ${which} a triangle stands out`));
+    triangles.filter(({ share }) => share >= 0.1 && share <= 0.88).forEach(({ fill, share }) => assert.ok(contrast(fill, colourAt(share)) >= 1.15, `${share.toFixed(2)} of the way across ${which} a triangle in ${fill} can hardly be seen`));
     // The rim lies inside the outline.
     const rim = cornersOf(bit.rim);
     assert.ok(rim.length >= 3 && rim.every(([x, y]) => x > bit.fade.from && x < bit.fade.to && y > Math.min(...ys) && y < Math.max(...ys)), `the rim of ${which} leaves it`);

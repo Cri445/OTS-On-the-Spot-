@@ -45,15 +45,15 @@ function Fan({ id }: { id: string }) {
 
 /*
  * The field of triangles that carries every fade of the brand (see scripts/build-halftone.cjs) lies over the dial
- * too, cut to its shape, but on its blues only: none on the white it starts with, specks where the blue begins,
- * growing from there and laid on ever more faintly, until the last has gone before the dial's last fifth, which is
- * the almost black it ends in and nothing else.
+ * too, cut to its shape, and runs round all of it. Each triangle is painted in the colour the dial has a stretch
+ * further on: strong on the blues, and on the white ever paler, until at the very end of the white the pattern is
+ * all but gone. The layers are the triangles of one colour each.
  */
 function Triangles({ id }: { id: string }) {
   return (
     <pattern id={id} patternUnits="userSpaceOnUse" width={HALFTONE.width} height={HALFTONE.height} patternTransform={`scale(${HALFTONE.scale})`}>
       {HALFTONE.layers.map((layer) => (
-        <path key={layer.opacity} d={layer.d} fill={HALFTONE.fill} fillOpacity={layer.opacity} />
+        <path key={layer.fill} d={layer.d} fill={layer.fill} fillOpacity={HALFTONE.opacity} />
       ))}
     </pattern>
   );
@@ -63,7 +63,8 @@ const rimOf = (d: string) => <path d={d} fill="none" stroke={DIAL.rim.stroke} st
 
 /*
  * The corner cut off the T and the tip cut off the S wear the dial as well, laid out straight: white on the left
- * of each, through the blues with their triangles, to the almost black on its right, where the rim still draws it.
+ * of each, through the blues, to the almost black on its right, where the rim still draws it, with the dial's
+ * triangles all the way along.
  */
 function Bits({ name }: { name: string }) {
   return (
@@ -79,7 +80,7 @@ function Bits({ name }: { name: string }) {
         {BITS.map(({ field }, i) => (
           <pattern key={i} id={`${name}-bit${i}-field`} patternUnits="userSpaceOnUse" x={field.x} y={field.y} width={field.width} height={field.height} patternTransform={`scale(${field.scale})`}>
             {field.layers.map((layer) => (
-              <path key={layer.opacity} d={layer.d} fill={HALFTONE.fill} fillOpacity={layer.opacity} />
+              <path key={layer.fill} d={layer.d} fill={layer.fill} fillOpacity={HALFTONE.opacity} />
             ))}
           </pattern>
         ))}
