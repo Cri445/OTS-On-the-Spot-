@@ -4740,6 +4740,71 @@ async function accessVisit(browser, size) {
     }
   });
 
+  await step('access: with forced colours no picture lies behind text, the logo reads, surfaces have a rim and the keyboard a line', page, async () => {
+    await v.openList();
+    await page.locator('.explore__list .acard').first().waitFor();
+    await noToasts(page);
+    await page.emulateMedia({ forcedColors: 'active' });
+    try {
+      await page.waitForTimeout(250);
+      const seen = await page.evaluate(() => {
+        const shown = (el) => el.checkVisibility({ checkVisibilityCSS: true });
+        const named = (el, part = '') => `${el.tagName.toLowerCase()}.${String(el.className.baseVal ?? el.className).trim().split(/\s+/)[0]}${part}`;
+        // A map draws its pins on its own ground and keeps them; everywhere else a picture behind text has to go.
+        const pictures = new Set();
+        for (const el of document.querySelectorAll('body, body *')) {
+          if (!shown(el) || el.closest('.map-canvas')) continue;
+          if (getComputedStyle(el).backgroundImage !== 'none') pictures.add(named(el));
+          for (const part of ['::before', '::after']) {
+            const style = getComputedStyle(el, part);
+            if (style.content !== 'none' && style.display !== 'none' && style.backgroundImage !== 'none') pictures.add(named(el, part));
+          }
+        }
+        const rim = (selector) => {
+          const el = [...document.querySelectorAll(selector)].find(shown);
+          if (!el) return null;
+          const style = getComputedStyle(el);
+          return Math.max(...['Top', 'Right', 'Bottom', 'Left'].map((side) => (style[`border${side}Style`] === 'none' ? 0 : parseFloat(style[`border${side}Width`]))));
+        };
+        return {
+          pictures: [...pictures],
+          letters: getComputedStyle(document.querySelector('.topbar .logo__letter')).fill,
+          strokes: getComputedStyle(document.querySelector('.topbar .logo__stroke')).stroke,
+          // The bar has no fill of its own left: what shows behind the logo is the first ground under it that has one.
+          ground: [document.querySelector('.topbar'), document.body, document.documentElement].map((el) => getComputedStyle(el).backgroundColor).find((colour) => !/, 0\)$/.test(colour)),
+          words: getComputedStyle(document.body).color,
+          rims: { 'the top bar': rim('.topbar'), 'a card of the list': rim('.explore__list .acard'), 'a filter chip': rim('.chiprow .chip'), 'the search field': rim('.explore__filters .search') },
+        };
+      });
+      const rgb = (colour) => colour.match(/[\d.]+/g).slice(0, 3).map(Number);
+      check(seen.pictures.length === 0, `with forced colours no fade and no triangles should lie behind anything outside a map; there is a picture behind ${seen.pictures.slice(0, 8).join(', ')}`);
+      for (const [part, colour] of [['letter T', seen.letters], ['letter S', seen.strokes]]) {
+        check(contrast(rgb(colour), rgb(seen.ground)) >= 7, `the ${part} of the logo should read on the bar in the reader's colours, it is ${colour} on ${seen.ground}`);
+      }
+      check(seen.letters === seen.words, `the letters of the logo should wear the reader's text colour ${seen.words}, they wear ${seen.letters}`);
+      const bare = Object.entries(seen.rims).filter(([, width]) => !(width >= 1));
+      check(bare.length === 0, `with forced colours every surface should be told from the page by a rim; none around ${bare.map(([what]) => what).join(', ')}`);
+      // The keyboard's ring has no shadow to stand on here: it has to be a line of its own, on everything.
+      const lines = [];
+      const line = async (what, focus, wearer = focus) => {
+        await keyboardOn(page, focus);
+        const style = await wearer.evaluate((el) => ({ style: getComputedStyle(el).outlineStyle, width: parseFloat(getComputedStyle(el).outlineWidth), colour: getComputedStyle(el).outlineColor }));
+        if (style.style !== 'solid' || style.width < 3 || contrast(rgb(style.colour), rgb(seen.ground)) < 3) lines.push(`${what} (${style.style} ${style.width}px ${style.colour})`);
+        await focus.evaluate((el) => el.blur());
+      };
+      await line('a card of the list', page.locator('.explore__list .acard').first());
+      await line('a link of the bar', page.locator(v.phone ? '.tabbar a' : '.topnav a').first());
+      await line('the Demo guide button', page.locator('.demo-chip'));
+      await v.openMap();
+      await line('a filter chip', page.locator('.chiprow .chip').first());
+      await line('the search field', page.getByLabel('Search activities'), page.locator('.explore__filters .search'));
+      await line('the map', page.locator('.explore__map .map-canvas'));
+      check(lines.length === 0, `with forced colours the keyboard should show as a solid line of 3 px or more that stands out from the ground; it does not on ${lines.join('; ')}`);
+    } finally {
+      await page.emulateMedia({ forcedColors: null });
+    }
+  });
+
   await step('access: on paper a ticket is dark on white, whole, with its code, and nothing of the screen around it', page, async () => {
     await v.become('Demo');
     await v.openSample();
