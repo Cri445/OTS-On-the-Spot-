@@ -1147,6 +1147,22 @@ async function globeSteps(browser, page, v, size) {
       }
       return best?.mark ?? null;
     };
+    /**
+     * Whether it is beyond doubt, from where the marks stand on screen, what an arrow key does on a mark. The screen
+     * has them at tenths of a pixel and the globe decides by its own unrounded numbers: a mark within a pixel of lying
+     * as far beside as ahead is that way for the one and not for the other, now and then.
+     */
+    const beyondDoubt = (seen, from, arrow) => {
+      const to = nextTo(seen, from, arrow);
+      if (to) {
+        const way = lies(from, to, ARROWS[arrow]);
+        return way.ahead > 1.5 && way.ahead - way.beside >= 1;
+      }
+      return !showing(seen).some((mark) => {
+        const way = lies(from, mark, ARROWS[arrow]);
+        return mark !== from && way.ahead > -0.5 && way.beside <= way.ahead + 1;
+      });
+    };
 
     // Tab by Tab from the globe itself until the keyboard is past it: the marks are one stop, whatever their number.
     await ball.focus();
@@ -1181,9 +1197,20 @@ async function globeSteps(browser, page, v, size) {
     await page.keyboard.press('Tab');
 
     // From mark to mark with the arrow keys, to marks all over the disc: each press steps to the nearest mark that
-    // way and leaves the globe as it is turned. The way to each is planned from where the marks stand.
+    // way and leaves the globe as it is turned. The way to each is planned from where the marks stand, over steps
+    // that are beyond doubt.
     view = await globeAtRest(page);
     const targets = [...showing(view)].sort((a, b) => Math.atan2(a.y - view.y, a.x - view.x) - Math.atan2(b.y - view.y, b.x - view.x)).filter((mark, i, all) => i % Math.ceil(all.length / 6) === 0);
+    // The walk ends on a mark from which the right arrow goes beyond doubt, step by step, to the last mark on the right: that walk comes next.
+    const plainToTheRight = (from) => {
+      for (let at = from, steps = 0; at && steps < 40; at = nextTo(view, at, 'ArrowRight'), steps++) {
+        if (!beyondDoubt(view, at, 'ArrowRight')) return false;
+      }
+      return true;
+    };
+    const lastStop = [targets.at(-1), ...showing(view)].find(plainToTheRight);
+    check(lastStop, `none of the ${showing(view).length} marks has a way to the right that can be told from where the marks stand`);
+    if (lastStop !== targets.at(-1)) targets.push(lastStop);
     let pressed = 0;
     for (const target of targets) {
       for (let presses = 0; presses < 40; presses++) {
@@ -1198,7 +1225,7 @@ async function globeSteps(browser, page, v, size) {
           const at = queue.shift();
           for (const arrow of Object.keys(ARROWS)) {
             const to = nextTo(view, at, arrow);
-            if (!to || from.has(to)) continue;
+            if (!to || from.has(to) || !beyondDoubt(view, at, arrow)) continue;
             from.set(to, from.get(at) ?? arrow);
             if (to === target) key = from.get(to);
             queue.push(to);
