@@ -3993,10 +3993,14 @@ a.hostline:hover strong {
   border-radius: 22px;
 }
 
+/* The key somebody types into their authenticator app by hand, in groups of four. It has a line of its own and
+   breaks between groups only: broken anywhere, a group was split over two lines and read as two. */
 .secret {
+  display: block;
+  margin-top: 4px;
   font: 600 13px/1.6 ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   letter-spacing: 0.04em;
-  word-break: break-all;
+  overflow-wrap: normal;
   color: var(--text);
 }
 
