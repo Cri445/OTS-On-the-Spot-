@@ -260,6 +260,28 @@ small {
   pointer-events: none;
 }
 
+/* A link of a few words is as high as its letters, 18 to 21 pixels, which is little to hit. The place that answers
+   a press reaches a little beyond the words: to 24 pixels of height at the least, and some more under a finger,
+   yet never as far as the next thing that can be pressed. Nothing on the page moves for it. */
+.backlink,
+.link {
+  position: relative;
+}
+
+.backlink::after,
+.link::after {
+  content: '';
+  position: absolute;
+  inset: -3px 0;
+}
+
+@media (pointer: coarse) {
+  .backlink::after,
+  .link::after {
+    inset: -6px -4px;
+  }
+}
+
 /* What the keyboard reaches is scrolled into view by the browser. It stops short of the two bars, which lie over
    the page, and leaves room for the ring. */
 html {
