@@ -1015,6 +1015,21 @@ small {
   margin-top: 6px;
 }
 
+/* An empty state has no card under it: it stands on the galaxy, and so does the row a host types a ticket code in.
+   The dark fade of a primary button ends there in the navy of the page behind it, and the button loses its right
+   half. So on the galaxy the main action wears the light fade, as "Host an activity" does in the bar. */
+.empty .btn--primary,
+.checkin .btn--primary {
+  background: var(--tri-btn-sky), var(--grad-accent) border-box;
+  color: var(--ink);
+  box-shadow: 0 6px 16px rgba(63, 139, 245, 0.3);
+}
+
+.empty .btn--primary:hover:not(:disabled),
+.checkin .btn--primary:hover:not(:disabled) {
+  filter: brightness(1.05) saturate(1.15);
+}
+
 .page-loading {
   display: grid;
   place-items: center;
