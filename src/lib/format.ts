@@ -167,7 +167,9 @@ export function formatDuration(ms: number): string {
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
   if (hours < 24) return rest ? `${hours} h ${rest} min` : `${hours} h`;
-  const days = Math.round(hours / 24);
+  // Whole days that have still to pass, not the nearest number of them: rounded, an activity 39 hours away
+  // "starts in 2 days" under a line that says "Tomorrow".
+  const days = Math.floor(hours / 24);
   return `${days} ${days === 1 ? 'day' : 'days'}`;
 }
 

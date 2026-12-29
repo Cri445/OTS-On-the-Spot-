@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { canBeClockAt, clockAtPlace, clocksOfCountry, fitsTheSun, zoneMoment, zoneOffsetMinutes } from '../../shared/clock';
 import {
-  LOCAL_TIME, dayLabel, formatDateTime, formatDay, formatExact, formatStart, formatTime, formatWhen, isLocalTime, startElsewhere, timingLabel, type Reader,
+  LOCAL_TIME, dayLabel, formatDateTime, formatDay, formatDuration, formatExact, formatStart, formatTime, formatWhen, isLocalTime, startElsewhere, timingLabel, type Reader,
 } from '../../src/lib/format';
 import { clockOfPlace } from '../activities';
 import { ensureDemoData } from '../demo';
@@ -271,6 +271,22 @@ test('times: where the two clocks agree, and where nothing is known, a time read
   assert.equal(timingLabel(soon, now.getTime()), 'Starts in 2 h');
   assert.equal(timingLabel(soon, Date.parse(soon.startsAt) + 30 * MINUTE), 'Happening now · 1 h 30 min left');
   assert.equal(timingLabel(soon, Date.parse(soon.endsAt) + 1), 'Ended');
+});
+
+test('times: a countdown in days never says more days than there are, so "Tomorrow" is not "in 2 days"', () => {
+  const HOUR = 60 * MINUTE;
+  assert.equal(formatDuration(23 * HOUR + 59 * MINUTE), '23 h 59 min');
+  assert.equal(formatDuration(24 * HOUR), '1 day');
+  // From nine in the morning to midnight of the next day: as far away as "Tomorrow" can be, give or take an hour of summer time.
+  assert.equal(formatDuration(39 * HOUR), '1 day');
+  assert.equal(formatDuration(47 * HOUR + 59 * MINUTE), '1 day');
+  assert.equal(formatDuration(48 * HOUR), '2 days');
+  assert.equal(formatDuration(71 * HOUR), '2 days');
+  assert.equal(formatDuration(30 * 24 * HOUR), '30 days');
+  // And on a screen: an activity tomorrow evening, seen this morning.
+  const now = new Date('2026-12-28T08:00:00Z');
+  const tomorrowEvening = { startsAt: '2026-12-29T23:00:00Z', endsAt: '2026-12-30T01:00:00Z', status: 'active' as const };
+  assert.equal(timingLabel(tomorrowEvening, now.getTime()), 'Starts in 1 day');
 });
 
 test('times: before paying, the hour of another place is said once more, and nothing where the hour is the reader\'s own', () => {
