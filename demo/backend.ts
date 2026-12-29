@@ -43,6 +43,12 @@ const TIDY_EVERY_MS = 20_000;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let skippedHours = 0;
 let savingStopped = false;
+/**
+ * The save that is on its way to storage, until storage has said what became of it. It first asks the store for
+ * the stamp and writes only once that is answered, so until then nothing of it is in storage's hands, and a page
+ * that goes away in between takes it along (see saveIfWaiting).
+ */
+let onItsWay: { news: boolean; overtaken: boolean } | undefined;
 
 /*
  * Several tabs can show this same demo. Each runs it on its own copy of the
@@ -103,14 +109,27 @@ function saveNow(pageClosing = false): void {
   clearTimeout(saveTimer);
   saveTimer = undefined;
   if (savingStopped) return;
+  // One save at a time. A second one that set out while the first was still waiting for the store stood in line
+  // behind it, and the save of a closing page behind both: it can call off the one it knows of (see below), not
+  // two, so it waited for the older one until the page was gone and both changes were lost. What has changed
+  // meanwhile waits here for its turn, where the save of a closing page finds it.
+  if (onItsWay && !pageClosing) return saveSoon();
   try {
     const database = exportDatabase();
     if (!database) return;
-    const news = unsavedNews;
+    // A save made as the page closes goes ahead of one that is still on its way and may never arrive. It holds all
+    // that one held and more, so what was news in that one is news in this one, and that one has nothing left to say.
+    const overtaken = pageClosing ? onItsWay : undefined;
+    if (overtaken) {
+      overtaken.overtaken = true;
+      onItsWay = undefined;
+    }
+    const news = unsavedNews || Boolean(overtaken?.news);
     unsavedNews = false;
     const save: SavedDemo = { database, skippedHours, cookies: allCookies(), welcomed: demoWelcomed() };
     const worthTelling = (news && touched) || ownDemoUntold;
     const stampBefore = savedStamp();
+    const mine = pageClosing ? undefined : (onItsWay = { news, overtaken: false });
     const writing = writeSave(save, { restamp: news, closing: pageClosing });
     // A page that closes is usually gone before storage answers, and the other tabs would keep showing the old demo
     // (and the old login) until they next save. Its save and the new stamp are handed to storage before writeSave
@@ -119,6 +138,10 @@ function saveNow(pageClosing = false): void {
     const toldAlready = worthTelling && handedOver !== undefined && handedOver !== stampBefore;
     if (toldAlready) tellOtherTabs(handedOver);
     void writing.then((outcome) => {
+      if (mine && onItsWay === mine) onItsWay = undefined;
+      // The page was put aside, not closed, and the save made at that moment went ahead of this one. Whatever
+      // storage says of this one now, "another save came first" included, is about that save of this same page.
+      if (mine?.overtaken) return;
       if (outcome === 'behind' && !pageClosing) return follow();
       // Not stored, so still news for the save that does get through.
       if (outcome !== 'saved') unsavedNews ||= news;
@@ -142,8 +165,14 @@ function saveSoon(): void {
   saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
 }
 
+/**
+ * The page is going away, or being put aside: write down now what is not safely in storage yet. That is a change
+ * still waiting for its quiet moment, and just as much a save that set out a moment ago and has not been answered.
+ * On a busy machine storage takes a while to answer, and a page reloaded in that while used to come back as it was
+ * before the change: whoever the visitor had just become was the earlier person again.
+ */
 function saveIfWaiting(): void {
-  if (saveTimer !== undefined) saveNow(true);
+  if (saveTimer !== undefined || onItsWay) saveNow(true);
 }
 
 function onWrite(): void {

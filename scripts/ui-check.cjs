@@ -4494,11 +4494,507 @@ async function serverVisit(browser) {
   await context.close();
 }
 
+// ---- Reading, the keyboard and paper, once per screen size -----------------
+
+const linear = (channel) => (channel / 255 <= 0.04045 ? channel / 255 / 12.92 : ((channel / 255 + 0.055) / 1.055) ** 2.4);
+const luminance = ([r, g, b]) => 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+/** How far apart two colours are for the eye, as the accessibility guidelines count it: from 1 (the same) to 21 (black on white). */
+function contrast(a, b) {
+  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (light + 0.05) / (dark + 0.05);
+}
+const WHITE = [255, 255, 255];
+const oneDecimal = (n) => Math.round(n * 10) / 10;
+
+/** A piece of the screen as its pixels, read by the browser from its own screenshot: `at(x, y)` is the colour that far into the piece. */
+async function pixelsOf(page, clip) {
+  const png = (await page.screenshot({ clip })).toString('base64');
+  const raw = await page.evaluate(async (shot) => {
+    const picture = await createImageBitmap(new Blob([Uint8Array.from(atob(shot), (c) => c.charCodeAt(0))], { type: 'image/png' }));
+    const canvas = new OffscreenCanvas(picture.width, picture.height);
+    const pen = canvas.getContext('2d');
+    pen.drawImage(picture, 0, 0);
+    const { data } = pen.getImageData(0, 0, picture.width, picture.height);
+    let text = '';
+    for (let i = 0; i < data.length; i += 0x8000) text += String.fromCharCode(...data.subarray(i, i + 0x8000));
+    return { width: picture.width, height: picture.height, data: btoa(text) };
+  }, png);
+  const data = Buffer.from(raw.data, 'base64');
+  return { width: raw.width, height: raw.height, at: (x, y) => [0, 1, 2].map((c) => data[(y * raw.width + x) * 4 + c]) };
+}
+
+/** Give an element the keyboard as a key would, so that the ring a keyboard user sees is drawn. */
+async function keyboardOn(page, locator) {
+  await locator.scrollIntoViewIfNeeded();
+  // A key was the last thing pressed: from then on whatever gets the focus shows it.
+  await page.keyboard.press('Shift');
+  await locator.focus();
+  check(await locator.evaluate((el) => el.matches(':focus-visible')), 'the browser does not count the focus as the keyboard\'s');
+  // Bringing it into view is a short scroll.
+  await page.waitForTimeout(250);
+}
+
+/**
+ * The keyboard's ring on the four sides of a frame, read from the screen. Across the middle of each side, from
+ * outside the frame to inside it, there must be a dark line with something far lighter on both sides of it, and
+ * part of the three must be new: not there while the keyboard is elsewhere. A ring like that reads on any ground,
+ * because it brings its own. Hands back the sides on which it is not found. `along` says how far along each side
+ * to look, for a frame with something lying over the middle of a side.
+ */
+async function sidesWithoutRing(page, focus, frame, { sides = ['top', 'right', 'bottom', 'left'], along = 0.5 } = {}) {
+  const REACH = 10;
+  await keyboardOn(page, focus);
+  const box = await frame.boundingBox();
+  const screen = page.viewportSize();
+  const clip = { x: Math.max(0, Math.floor(box.x) - REACH), y: Math.max(0, Math.floor(box.y) - REACH) };
+  clip.width = Math.min(screen.width, Math.ceil(box.x + box.width) + REACH) - clip.x;
+  clip.height = Math.min(screen.height, Math.ceil(box.y + box.height) + REACH) - clip.y;
+  const withRing = await pixelsOf(page, clip);
+  await focus.evaluate((el) => el.blur());
+  await page.waitForTimeout(150);
+  const without = await pixelsOf(page, clip);
+  const [left, top, right, bottom] = [box.x - clip.x, box.y - clip.y, box.x + box.width - clip.x, box.y + box.height - clip.y].map(Math.round);
+  const [midX, midY] = [Math.round(left + (right - left) * along), Math.round(top + (bottom - top) * along)];
+  const steps = Array.from({ length: 2 * REACH }, (_, i) => i - REACH);
+  const across = {
+    top: steps.map((d) => [midX, top + d]),
+    bottom: steps.map((d) => [midX, bottom - 1 - d]),
+    left: steps.map((d) => [left + d, midY]),
+    right: steps.map((d) => [right - 1 - d, midY]),
+  };
+  const dark = (colour) => contrast(colour, WHITE) >= 7;
+  const lightest = (colours) => colours.reduce((best, colour) => (luminance(colour) > luminance(best) ? colour : best), [0, 0, 0]);
+  const missing = [];
+  for (const side of sides) {
+    const places = across[side].filter(([x, y]) => x >= 0 && y >= 0 && x < withRing.width && y < withRing.height);
+    const seen = places.map(([x, y]) => withRing.at(x, y));
+    const isNew = places.map(([x, y]) => withRing.at(x, y).reduce((sum, channel, c) => sum + Math.abs(channel - without.at(x, y)[c]), 0) >= 40);
+    let found = false;
+    for (let from = 1; from < seen.length - 1 && !found; from++) {
+      if (!dark(seen[from]) || dark(seen[from - 1])) continue;
+      let to = from;
+      while (to + 1 < seen.length && dark(seen[to + 1])) to++;
+      if (to - from + 1 < 2 || to - from + 1 > 5 || to === seen.length - 1) continue;
+      const line = seen[Math.floor((from + to) / 2)];
+      const before = lightest(seen.slice(Math.max(0, from - 3), from));
+      const after = lightest(seen.slice(to + 1, to + 4));
+      found = contrast(before, line) >= 4.5 && contrast(after, line) >= 4.5 && isNew.slice(Math.max(0, from - 3), to + 4).some(Boolean);
+    }
+    if (!found) missing.push(side);
+  }
+  return missing;
+}
+
+/**
+ * Hold back what storage answers to a save that looks before it writes, for as long as the session says so: the
+ * answer is kept from the page and the piece of work kept open, which is what a busy machine does for a moment.
+ * It counts the saves it holds in `otsHeldSaves`.
+ */
+function holdStorageWhenAsked() {
+  const get = IDBObjectStore.prototype.get;
+  const asked = () => {
+    try {
+      return sessionStorage.getItem('ots-check:hold-storage') === '1';
+    } catch {
+      return false;
+    }
+  };
+  IDBObjectStore.prototype.get = function (key) {
+    const request = get.call(this, key);
+    if (this.transaction.mode !== 'readwrite' || key !== 'stamp' || !asked()) return request;
+    window.otsHeldSaves = (window.otsHeldSaves || 0) + 1;
+    const store = this;
+    let answer = null;
+    Object.defineProperty(request, 'onsuccess', { configurable: true, get: () => answer, set: (handler) => void (answer = handler) });
+    request.addEventListener('success', function again(event) {
+      if (!asked()) return answer?.call(request, event);
+      try {
+        get.call(store, key).addEventListener('success', () => again(event));
+      } catch {
+        /* the page has called the work off: nothing is left to hold */
+      }
+    });
+    return request;
+  };
+}
+
+async function accessVisit(browser, size) {
+  console.log(`Reading, the keyboard and paper at ${baseUrl}, ${size.name} ${size.viewport.width}x${size.viewport.height}`);
+  const { context, page } = await openWindow(browser, size, `${size.name}, access`);
+  await context.addInitScript(holdStorageWhenAsked);
+  const v = visitor(page, size, baseUrl, true);
+
+  await step('the demo opens for the checks of reading, the keyboard and paper', page, async () => {
+    await page.goto(`${baseUrl}?nointro`);
+    await pins(page).first().waitFor({ state: 'attached', timeout: 30_000 });
+    await page.locator('.topbar__me').waitFor();
+  });
+
+  await step('access: the keyboard\'s ring reads on every ground: the galaxy, a white card, a light button, a dark bar, a photo and a map', page, async () => {
+    const without = [];
+    const look = async (what, frame, { focus = frame, ...where } = {}) => {
+      const missing = await sidesWithoutRing(page, focus, frame, where);
+      if (missing.length) without.push(`${what} (${missing.join(', ')})`);
+    };
+    await v.openMap();
+    if (v.phone && (await page.locator('.explore').getAttribute('data-view')) === 'list') await page.locator('.viewtoggle').click();
+    await look('a filter chip', page.locator('.chiprow .chip').first());
+    await look('the search field', page.locator('.explore__filters .search'), { focus: page.getByLabel('Search activities') });
+    await look('the button for the filters', page.locator('.filterbtn'));
+    // On a phone the filters lie over the top of the map and its ring runs on under them, and the round button of
+    // the tab bar stands in front of the middle of its lower edge.
+    await look('the map', page.locator('.explore__map .map-canvas'), v.phone ? { sides: ['right', 'bottom', 'left'], along: 0.3 } : {});
+    await look('a link of the bar', page.locator(v.phone ? '.tabbar a' : '.topnav a').first());
+    await look('the Demo guide button', page.locator('.demo-chip'));
+    await look('the way to the profile', page.locator('.topbar__me'));
+    if (!v.phone) await look('the light button of the top bar', page.locator('.topbar__host'));
+    await v.openList();
+    await look('a card of the list', page.locator('.explore__list .acard').first());
+    await v.openSample();
+    await look('the photo of an activity', page.locator('.hero__photo'));
+    await look('the button that joins', page.locator('.joinbox .btn--primary'));
+    await look('the button that starts a group', page.locator('.joinbox .btn--ghost'));
+    check(without.length === 0, `the keyboard's ring should show as a dark line between two light ones on every side; it does not around ${without.join('; ')}`);
+  });
+
+  await step('access: words right under the top bar and right over the tab bar keep their contrast, on a card and on the galaxy', page, async () => {
+    await v.go('/tickets');
+    await page.locator('.pagetitle').waitFor();
+    // Two kinds of small print, in the page's own layer where a page's words are: the muted ink of a white card on
+    // white, and the muted light text of the page itself on nothing, so on whatever lies behind the page there.
+    const strips = await page.evaluate(() => {
+      const main = document.querySelector('.main');
+      for (const child of main.children) child.style.visibility = 'hidden';
+      const colourOf = (name) => {
+        const probe = main.appendChild(document.createElement('i'));
+        probe.style.color = `var(${name})`;
+        const colour = getComputedStyle(probe).color;
+        probe.remove();
+        return colour;
+      };
+      const [ink, light, card] = ['--muted', '--text-muted', '--card'].map(colourOf);
+      const put = (top) => {
+        const strip = main.appendChild(document.createElement('div'));
+        strip.className = 'ots-check-strip';
+        strip.style.cssText = `position:absolute;left:0;top:${top + scrollY}px;width:100%;height:44px;background:repeating-linear-gradient(90deg, ${card} 0 8px, ${ink} 8px 12px, ${card} 12px 20px, transparent 20px 28px, ${light} 28px 32px, transparent 32px 40px)`;
+        return top;
+      };
+      const tabbar = document.querySelector('.tabbar');
+      const plus = document.querySelector('.tabbar__plus')?.getBoundingClientRect();
+      return {
+        top: put(document.querySelector('.topbar').getBoundingClientRect().bottom),
+        bottom: tabbar && getComputedStyle(tabbar).display !== 'none' ? put(tabbar.getBoundingClientRect().top - 44) : null,
+        // The round button in the middle of the tab bar stands out above it and covers what is behind it.
+        plus: plus ? [plus.left - 14, plus.right + 14] : null,
+      };
+    });
+    try {
+      await page.waitForTimeout(250);
+      const { width } = page.viewportSize();
+      for (const [bar, top, skip] of [['the top bar', strips.top, null], ['the tab bar', strips.bottom, strips.plus]]) {
+        if (top === null) continue;
+        const shot = await pixelsOf(page, { x: 0, y: Math.round(top), width, height: 44 });
+        const worst = { card: 21, galaxy: 21 };
+        for (let y = 0; y < 44; y++) {
+          for (let x = 0; x + 40 <= width; x += 40) {
+            if (skip && x + 40 > skip[0] && x < skip[1]) continue;
+            worst.card = Math.min(worst.card, contrast(shot.at(x + 10, y), shot.at(x + 4, y)));
+            // The ground on either side of the light words: the lighter spot counts, a triangle may lie on the other.
+            const grounds = [21, 23, 37, 39].map((dx) => shot.at(x + dx, y)).sort((a, b) => luminance(b) - luminance(a));
+            worst.galaxy = Math.min(worst.galaxy, contrast(shot.at(x + 30, y), grounds[0]));
+          }
+        }
+        check(worst.card >= 4.5, `small print on a white card next to ${bar} should keep 4.5 to 1, it has ${oneDecimal(worst.card)} to 1 at its worst`);
+        check(worst.galaxy >= 4.5, `small print on the page next to ${bar} should keep 4.5 to 1, it has ${oneDecimal(worst.galaxy)} to 1 at its worst`);
+      }
+    } finally {
+      await page.evaluate(() => {
+        for (const strip of document.querySelectorAll('.ots-check-strip')) strip.remove();
+        for (const child of document.querySelector('.main').children) child.style.visibility = '';
+      });
+    }
+  });
+
+  await step('access: a filled button that cannot be pressed reads, and looks unlike the one that can', page, async () => {
+    await v.become('Demo');
+    await v.go('/profile');
+    const save = page.getByRole('button', { name: 'Save', exact: true });
+    const bio = page.getByLabel(/^Bio/);
+    await bio.waitFor();
+    await save.scrollIntoViewIfNeeded();
+    check(await save.isDisabled(), '"Save" on a profile nobody has changed should not be there to press');
+    /** The colour most of the button has, and the colour of its label: the one that stands out most from it. */
+    const look = async () => {
+      const box = await save.boundingBox();
+      const inner = { x: Math.round(box.x) + 14, y: Math.round(box.y) + 6, width: Math.round(box.width) - 28, height: Math.round(box.height) - 12 };
+      const shot = await pixelsOf(page, inner);
+      const counted = new Map();
+      for (let y = 0; y < shot.height; y++) for (let x = 0; x < shot.width; x++) counted.set(shot.at(x, y).join(), (counted.get(shot.at(x, y).join()) || 0) + 1);
+      const ground = [...counted].sort((a, b) => b[1] - a[1])[0][0].split(',').map(Number);
+      let label = ground;
+      for (let y = 0; y < shot.height; y++) for (let x = 0; x < shot.width; x++) if (contrast(shot.at(x, y), ground) > contrast(label, ground)) label = shot.at(x, y);
+      return { ground, label };
+    };
+    const off = await look();
+    check(contrast(off.label, off.ground) >= 4.5, `the label of a button that cannot be pressed should keep 4.5 to 1 on it, it has ${oneDecimal(contrast(off.label, off.ground))} to 1`);
+    const before = await bio.inputValue();
+    try {
+      await bio.fill(`${before} and more`);
+      check(await save.isEnabled(), '"Save" should be there to press once the profile is changed');
+      await page.waitForTimeout(250);
+      const on = await look();
+      check(contrast(on.ground, off.ground) >= 3, `a button that cannot be pressed should look unlike one that can: the two differ by ${oneDecimal(contrast(on.ground, off.ground))} to 1`);
+    } finally {
+      await bio.fill(before);
+    }
+  });
+
+  await step('access: with forced colours no picture lies behind text, the logo reads, surfaces have a rim and the keyboard a line', page, async () => {
+    await v.openList();
+    await page.locator('.explore__list .acard').first().waitFor();
+    await noToasts(page);
+    await page.emulateMedia({ forcedColors: 'active' });
+    try {
+      await page.waitForTimeout(250);
+      const seen = await page.evaluate(() => {
+        const shown = (el) => el.checkVisibility({ checkVisibilityCSS: true });
+        const named = (el, part = '') => `${el.tagName.toLowerCase()}.${String(el.className.baseVal ?? el.className).trim().split(/\s+/)[0]}${part}`;
+        // A map draws its pins on its own ground and keeps them; everywhere else a picture behind text has to go.
+        const pictures = new Set();
+        for (const el of document.querySelectorAll('body, body *')) {
+          if (!shown(el) || el.closest('.map-canvas')) continue;
+          if (getComputedStyle(el).backgroundImage !== 'none') pictures.add(named(el));
+          for (const part of ['::before', '::after']) {
+            const style = getComputedStyle(el, part);
+            if (style.content !== 'none' && style.display !== 'none' && style.backgroundImage !== 'none') pictures.add(named(el, part));
+          }
+        }
+        const rim = (selector) => {
+          const el = [...document.querySelectorAll(selector)].find(shown);
+          if (!el) return null;
+          const style = getComputedStyle(el);
+          return Math.max(...['Top', 'Right', 'Bottom', 'Left'].map((side) => (style[`border${side}Style`] === 'none' ? 0 : parseFloat(style[`border${side}Width`]))));
+        };
+        return {
+          pictures: [...pictures],
+          letters: getComputedStyle(document.querySelector('.topbar .logo__letter')).fill,
+          strokes: getComputedStyle(document.querySelector('.topbar .logo__stroke')).stroke,
+          // The bar has no fill of its own left: what shows behind the logo is the first ground under it that has one.
+          ground: [document.querySelector('.topbar'), document.body, document.documentElement].map((el) => getComputedStyle(el).backgroundColor).find((colour) => !/, 0\)$/.test(colour)),
+          words: getComputedStyle(document.body).color,
+          rims: { 'the top bar': rim('.topbar'), 'a card of the list': rim('.explore__list .acard'), 'a filter chip': rim('.chiprow .chip'), 'the search field': rim('.explore__filters .search') },
+        };
+      });
+      const rgb = (colour) => colour.match(/[\d.]+/g).slice(0, 3).map(Number);
+      check(seen.pictures.length === 0, `with forced colours no fade and no triangles should lie behind anything outside a map; there is a picture behind ${seen.pictures.slice(0, 8).join(', ')}`);
+      for (const [part, colour] of [['letter T', seen.letters], ['letter S', seen.strokes]]) {
+        check(contrast(rgb(colour), rgb(seen.ground)) >= 7, `the ${part} of the logo should read on the bar in the reader's colours, it is ${colour} on ${seen.ground}`);
+      }
+      check(seen.letters === seen.words, `the letters of the logo should wear the reader's text colour ${seen.words}, they wear ${seen.letters}`);
+      const bare = Object.entries(seen.rims).filter(([, width]) => !(width >= 1));
+      check(bare.length === 0, `with forced colours every surface should be told from the page by a rim; none around ${bare.map(([what]) => what).join(', ')}`);
+      // The keyboard's ring has no shadow to stand on here: it has to be a line of its own, on everything.
+      const lines = [];
+      const line = async (what, focus, wearer = focus) => {
+        await keyboardOn(page, focus);
+        const style = await wearer.evaluate((el) => ({ style: getComputedStyle(el).outlineStyle, width: parseFloat(getComputedStyle(el).outlineWidth), colour: getComputedStyle(el).outlineColor }));
+        if (style.style !== 'solid' || style.width < 3 || contrast(rgb(style.colour), rgb(seen.ground)) < 3) lines.push(`${what} (${style.style} ${style.width}px ${style.colour})`);
+        await focus.evaluate((el) => el.blur());
+      };
+      await line('a card of the list', page.locator('.explore__list .acard').first());
+      await line('a link of the bar', page.locator(v.phone ? '.tabbar a' : '.topnav a').first());
+      await line('the Demo guide button', page.locator('.demo-chip'));
+      await v.openMap();
+      await line('a filter chip', page.locator('.chiprow .chip').first());
+      await line('the search field', page.getByLabel('Search activities'), page.locator('.explore__filters .search'));
+      await line('the map', page.locator('.explore__map .map-canvas'));
+      check(lines.length === 0, `with forced colours the keyboard should show as a solid line of 3 px or more that stands out from the ground; it does not on ${lines.join('; ')}`);
+    } finally {
+      await page.emulateMedia({ forcedColors: null });
+    }
+  });
+
+  await step('access: on paper a ticket is dark on white, whole, with its code, and nothing of the screen around it', page, async () => {
+    await v.become('Demo');
+    await v.openSample();
+    await page.getByRole('button', { name: /^Join · / }).click();
+    await page.getByRole('dialog', { name: 'Get your spot' }).getByRole('button', { name: /^Pay / }).click();
+    await page.locator('.ticketcode').waitFor();
+    await v.go('/tickets');
+    const ticket = page.locator('.ticket').first();
+    await ticket.waitFor();
+    await page.waitForFunction(() => document.querySelector('.ticket img.ticket__qr')?.complete);
+    await noToasts(page);
+    // A sheet of A4 inside its margins, as a browser lays the page out for the printer.
+    await page.setViewportSize({ width: 703, height: 1000 });
+    await page.emulateMedia({ media: 'print' });
+    try {
+      await page.waitForTimeout(250);
+      const paper = await page.evaluate(() => {
+        const shown = (selector) => [...document.querySelectorAll(selector)].filter((el) => el.checkVisibility({ checkVisibilityCSS: true })).length;
+        const ticket = document.querySelector('.ticket');
+        const frame = ticket.getBoundingClientRect();
+        const code = ticket.querySelector('.ticket__code');
+        const qr = ticket.querySelector('img.ticket__qr');
+        const inside = (el) => {
+          const box = el.getBoundingClientRect();
+          return box.width > 0 && box.left >= frame.left - 1 && box.right <= frame.right + 1 && box.top >= frame.top - 1 && box.bottom <= frame.bottom + 1;
+        };
+        const colours = new Set();
+        const walker = document.createTreeWalker(ticket, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (node.textContent.trim() && node.parentElement.checkVisibility({ checkVisibilityCSS: true })) colours.add(getComputedStyle(node.parentElement).color);
+        }
+        return {
+          sheet: [getComputedStyle(document.documentElement).backgroundColor, getComputedStyle(document.body).backgroundColor],
+          galaxy: getComputedStyle(document.body, '::before').display,
+          bars: shown('.topbar, .tabbar, .toast'),
+          toPress: shown('.btn, button.link, .iconbtn'),
+          wide: document.documentElement.scrollWidth - innerWidth,
+          frame: [frame.left, frame.right],
+          code: code.textContent,
+          codeInside: inside(code),
+          qr: { whole: qr.complete && qr.naturalWidth >= 200, inside: inside(qr), width: qr.getBoundingClientRect().width, height: qr.getBoundingClientRect().height, sharp: getComputedStyle(qr).imageRendering },
+          stub: getComputedStyle(ticket.querySelector('.ticket__stub')).backgroundImage,
+          colours: [...colours],
+        };
+      });
+      check(paper.sheet.every((colour) => colour === 'rgb(255, 255, 255)') && paper.galaxy === 'none', `the sheet should be white with no galaxy on it; the page is ${paper.sheet.join(' on ')} and the galaxy is ${paper.galaxy === 'none' ? 'gone' : 'still there'}`);
+      check(paper.bars === 0 && paper.toPress === 0, `a printed page should show no bars and nothing to press, it shows ${paper.bars} bars or messages and ${paper.toPress} buttons`);
+      check(paper.wide <= 1 && paper.frame[0] >= 0 && paper.frame[1] <= 704, `the ticket should fit the sheet, it runs from ${Math.round(paper.frame[0])} to ${Math.round(paper.frame[1])} of 703 px`);
+      check(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(paper.code) && paper.codeInside, `the ticket should show its whole code, it shows "${paper.code}"${paper.codeInside ? '' : ', cut off by its frame'}`);
+      check(paper.qr.whole && paper.qr.inside && paper.qr.width >= 110 && Math.abs(paper.qr.width - paper.qr.height) < 1 && paper.qr.sharp === 'pixelated', `the code to scan should be whole, square and sharp on paper: ${JSON.stringify(paper.qr)}`);
+      check(paper.stub === 'none', `nothing should lie behind the code but paper, there is ${paper.stub}`);
+      const pale = paper.colours.filter((colour) => contrast(colour.match(/[\d.]+/g).slice(0, 3).map(Number), WHITE) < 4.5);
+      check(pale.length === 0, `every word of a printed ticket should be dark on white, some are ${pale.join(', ')}`);
+      // And as the eye gets it: around the code the sheet is white and the code all but black.
+      const box = await ticket.locator('.ticket__code').boundingBox();
+      const shot = await pixelsOf(page, { x: Math.floor(box.x) - 4, y: Math.floor(box.y) - 4, width: Math.ceil(box.width) + 8, height: Math.ceil(box.height) + 8 });
+      let darkest = WHITE;
+      for (let y = 0; y < shot.height; y++) for (let x = 0; x < shot.width; x++) if (luminance(shot.at(x, y)) < luminance(darkest)) darkest = shot.at(x, y);
+      check(contrast(shot.at(0, 0), WHITE) < 1.05 && contrast(darkest, WHITE) >= 15, `the printed code should be all but black on white, it is rgb(${darkest}) on rgb(${shot.at(0, 0)})`);
+    } finally {
+      await page.emulateMedia({ media: null });
+      await page.setViewportSize(size.viewport);
+    }
+  });
+
+  await step('access: a link of a few words answers a press 24 pixels high at the least, and nothing moves for it', page, async () => {
+    await v.go('/tickets');
+    const link = page.locator('.ticket .link').first();
+    await link.waitFor();
+    await noToasts(page);
+    await link.scrollIntoViewIfNeeded();
+    const reach = await link.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const answers = (y) => el.contains(document.elementFromPoint(box.left + box.width / 2, y));
+      let [top, bottom] = [box.top, box.bottom];
+      while (top > 0 && answers(top - 1)) top -= 1;
+      while (bottom < innerHeight && answers(bottom)) bottom += 1;
+      return { letters: box.height, answers: bottom - top };
+    });
+    check(reach.answers >= 24, `a link ${Math.round(reach.letters)} px high should answer a press over 24 px of height, it answers over ${Math.round(reach.answers)}`);
+    check(reach.letters < 24, `the link itself should have stayed as high as its letters, it is ${Math.round(reach.letters)} px high`);
+  });
+
+  await step('access: on paper the door list is a list to tick off: a line for each guest, a box for whoever has not come', page, async () => {
+    await v.become('Maya');
+    await page.getByRole('button', { name: 'Demo guide' }).click();
+    await page.getByRole('dialog', { name: 'Demo guide' }).getByRole('button', { name: /Open her door list/ }).click();
+    await page.locator('.door li').first().waitFor();
+    // One guest has come, the others have not.
+    if ((await page.locator('.door .checkbtn.is-on').count()) === 0) await page.locator('.door .checkbtn').first().click();
+    await page.locator('.door .checkbtn.is-on').first().waitFor();
+    await noToasts(page);
+    await page.setViewportSize({ width: 703, height: 1000 });
+    await page.emulateMedia({ media: 'print' });
+    try {
+      await page.waitForTimeout(250);
+      const paper = await page.evaluate(() => {
+        const shown = (selector) => [...document.querySelectorAll(selector)].filter((el) => el.checkVisibility({ checkVisibilityCSS: true })).length;
+        const rows = [...document.querySelectorAll('.door li')].map((row) => {
+          const style = getComputedStyle(row);
+          const mark = row.querySelector('.checkbtn');
+          const box = getComputedStyle(mark, '::after');
+          return {
+            name: row.querySelector('strong').textContent,
+            nameColour: getComputedStyle(row.querySelector('strong')).color,
+            card: style.backgroundColor !== 'rgba(0, 0, 0, 0)' || parseFloat(style.borderTopWidth) > 0 || parseFloat(style.borderRadius) > 0,
+            line: parseFloat(style.borderBottomWidth) > 0,
+            came: mark.classList.contains('is-on'),
+            words: parseFloat(getComputedStyle(mark).fontSize) > 0 ? mark.textContent.trim() : '',
+            box: box.content !== 'none' && parseFloat(box.width) >= 16 && parseFloat(box.borderTopWidth) >= 1,
+            filled: getComputedStyle(mark).backgroundColor !== 'rgba(0, 0, 0, 0)',
+          };
+        });
+        return { rows, tools: shown('.pagebar, .checkin, .listtools, .topbar, .tabbar, .btn'), title: getComputedStyle(document.querySelector('.pagetitle')).color, wide: document.documentElement.scrollWidth - innerWidth };
+      });
+      const dark = (colour) => contrast(colour.match(/[\d.]+/g).slice(0, 3).map(Number), WHITE) >= 7;
+      check(paper.tools === 0, `the printed door list should leave the bars, the fields and the buttons away, ${paper.tools} are still there`);
+      check(paper.wide <= 1, `the printed door list is ${paper.wide} px wider than its sheet`);
+      check(dark(paper.title) && paper.rows.every((row) => dark(row.nameColour)), 'the title and the names of a printed door list should be dark on white');
+      check(paper.rows.length >= 2 && paper.rows.every((row) => row.line && !row.card && !row.filled), `every guest should have a plain line of the list: ${JSON.stringify(paper.rows.find((row) => !row.line || row.card || row.filled))}`);
+      const came = paper.rows.filter((row) => row.came);
+      const toCome = paper.rows.filter((row) => !row.came);
+      check(came.length >= 1 && came.every((row) => /^In · /.test(row.words) && !row.box), `whoever has come should be marked with the time: ${JSON.stringify(came)}`);
+      check(toCome.length >= 1 && toCome.every((row) => row.box && row.words === ''), `whoever has not come should have an empty box to tick and no button's words: ${JSON.stringify(toCome.find((row) => !row.box || row.words))}`);
+    } finally {
+      await page.emulateMedia({ media: null });
+      await page.setViewportSize(size.viewport);
+    }
+  });
+
+  await step('access: a change is kept when the page is loaded anew before storage has answered the save', page, async () => {
+    const who = () => page.evaluate(async () => (await window.otsDemo.ask('/me')).user?.displayName ?? 'nobody');
+    const hold = () =>
+      page.evaluate(() => {
+        sessionStorage.setItem('ots-check:hold-storage', '1');
+        window.otsHeldSaves = 0;
+      });
+    const letGo = () => page.evaluate(() => sessionStorage.removeItem('ots-check:hold-storage'));
+    await v.go('/tickets');
+    await v.become('Maya');
+    // Maya is saved: wait until that save is through, so that what is held next is the save of the change.
+    await page.waitForTimeout(1500);
+    await hold();
+    try {
+      await v.become('Demo');
+      // The save has set out and storage keeps it waiting: this is the moment a reload used to lose the change in.
+      await page.waitForFunction(() => window.otsHeldSaves > 0);
+      await page.reload();
+    } finally {
+      await letGo();
+    }
+    await page.locator('.topbar__me').waitFor();
+    check((await who()) === 'Demo', `after the reload the visitor should still be Demo, as chosen a moment before it; the visitor is ${await who()}`);
+
+    // And with two changes: the save of the first is still kept waiting when the second is made and its own quiet
+    // moment has passed. A second save that set out behind the first stood between it and the save of the closing
+    // page, which called off only the newer of the two and waited behind the older one until the page was gone.
+    await page.waitForTimeout(1500);
+    await hold();
+    try {
+      await v.become('Lia');
+      await page.waitForFunction(() => window.otsHeldSaves > 0);
+      await v.become('Maya');
+      await page.waitForTimeout(700);
+      await page.reload();
+    } finally {
+      await letGo();
+    }
+    await page.locator('.topbar__me').waitFor();
+    check((await who()) === 'Maya', `after two changes and a reload the visitor should be Maya, the later of the two; the visitor is ${await who()}`);
+  });
+
+  await context.close();
+}
+
 (async () => {
   fs.mkdirSync(SHOTS, { recursive: true });
   const browser = await chromium.launch();
   try {
     for (const size of SIZES) await demoVisit(browser, size);
+    for (const size of SIZES) await accessVisit(browser, size);
     for (const size of SIZES) for (const zone of READERS) await timesVisit(browser, size, zone);
     if (serverUrl) await serverVisit(browser);
     else console.log('  skip  what the app sends over the network (give the address of a real server as the second argument)');

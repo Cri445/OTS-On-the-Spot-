@@ -198,12 +198,36 @@ interface SaveOptions {
 
 let warned = false;
 
+/**
+ * A save that looks in the store before it writes, for as long as storage has not answered its look. Until then
+ * nothing of it is written, and whatever comes after it waits in line behind it. `setAside` says that the save of a
+ * closing page has taken its place.
+ */
+interface Look {
+  work: IDBTransaction;
+  setAside: boolean;
+}
+let looking: Look | undefined;
+
 export async function writeSave(save: SavedDemo, { restamp, closing = false }: SaveOptions): Promise<SaveOutcome> {
   // No storage here (loadSave found that out when the page started): nothing to do, nothing to report.
   if (!connection || givenUp) return 'unsaved';
   if (closing && !noteAgrees()) return 'behind';
   const before = stamp;
   let handedOver: string | undefined;
+  let look: Look | undefined;
+  if (closing && looking) {
+    // An earlier save is still waiting for its look. The page will be gone before storage answers it, and this save
+    // would wait behind it and be lost with it (on a busy machine that is what happened to a change made a third of
+    // a second before a reload). So that one is called off, and this one, which holds all of it, is first in line.
+    looking.setAside = true;
+    try {
+      looking.work.abort();
+    } catch {
+      /* storage has answered meanwhile and that save is being written: this one follows it */
+    }
+    looking = undefined;
+  }
   try {
     const stored: StoredSave = { ...save, format: SAVE_FORMAT, build: BUILD };
     const saved = await inStore(connection, 'readwrite', (store, done) => {
@@ -223,8 +247,10 @@ export async function writeSave(save: SavedDemo, { restamp, closing = false }: S
         // Handed to storage before this function first pauses, so a save made as the page closes still gets through.
         putIt();
       } else {
+        const mine = (look = looking = { work: store.transaction, setAside: false });
         const mark: IDBRequest<unknown> = store.get(STAMP_KEY);
         mark.onsuccess = () => {
+          if (looking === mine) looking = undefined;
           if (mark.result === stamp) putIt();
         };
       }
@@ -232,6 +258,9 @@ export async function writeSave(save: SavedDemo, { restamp, closing = false }: S
     });
     return saved ? 'saved' : 'behind';
   } catch (err) {
+    if (looking === look) looking = undefined;
+    // Called off for the save of a closing page: nothing went wrong, and that save says what became of the demo.
+    if (look?.setAside) return 'unsaved';
     // Nothing was stored, so the stamp in storage is still the one from before.
     if (handedOver !== undefined && stamp === handedOver) {
       const noted = noteAgrees();
