@@ -4937,24 +4937,44 @@ async function accessVisit(browser, size) {
 
   await step('access: a change is kept when the page is loaded anew before storage has answered the save', page, async () => {
     const who = () => page.evaluate(async () => (await window.otsDemo.ask('/me')).user?.displayName ?? 'nobody');
+    const hold = () =>
+      page.evaluate(() => {
+        sessionStorage.setItem('ots-check:hold-storage', '1');
+        window.otsHeldSaves = 0;
+      });
+    const letGo = () => page.evaluate(() => sessionStorage.removeItem('ots-check:hold-storage'));
     await v.go('/tickets');
     await v.become('Maya');
     // Maya is saved: wait until that save is through, so that what is held next is the save of the change.
     await page.waitForTimeout(1500);
-    await page.evaluate(() => {
-      sessionStorage.setItem('ots-check:hold-storage', '1');
-      window.otsHeldSaves = 0;
-    });
+    await hold();
     try {
       await v.become('Demo');
       // The save has set out and storage keeps it waiting: this is the moment a reload used to lose the change in.
       await page.waitForFunction(() => window.otsHeldSaves > 0);
       await page.reload();
     } finally {
-      await page.evaluate(() => sessionStorage.removeItem('ots-check:hold-storage'));
+      await letGo();
     }
     await page.locator('.topbar__me').waitFor();
     check((await who()) === 'Demo', `after the reload the visitor should still be Demo, as chosen a moment before it; the visitor is ${await who()}`);
+
+    // And with two changes: the save of the first is still kept waiting when the second is made and its own quiet
+    // moment has passed. A second save that set out behind the first stood between it and the save of the closing
+    // page, which called off only the newer of the two and waited behind the older one until the page was gone.
+    await page.waitForTimeout(1500);
+    await hold();
+    try {
+      await v.become('Lia');
+      await page.waitForFunction(() => window.otsHeldSaves > 0);
+      await v.become('Maya');
+      await page.waitForTimeout(700);
+      await page.reload();
+    } finally {
+      await letGo();
+    }
+    await page.locator('.topbar__me').waitFor();
+    check((await who()) === 'Maya', `after two changes and a reload the visitor should be Maya, the later of the two; the visitor is ${await who()}`);
   });
 
   await context.close();

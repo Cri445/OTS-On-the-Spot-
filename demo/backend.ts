@@ -109,6 +109,11 @@ function saveNow(pageClosing = false): void {
   clearTimeout(saveTimer);
   saveTimer = undefined;
   if (savingStopped) return;
+  // One save at a time. A second one that set out while the first was still waiting for the store stood in line
+  // behind it, and the save of a closing page behind both: it can call off the one it knows of (see below), not
+  // two, so it waited for the older one until the page was gone and both changes were lost. What has changed
+  // meanwhile waits here for its turn, where the save of a closing page finds it.
+  if (onItsWay && !pageClosing) return saveSoon();
   try {
     const database = exportDatabase();
     if (!database) return;
