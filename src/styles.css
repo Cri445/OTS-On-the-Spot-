@@ -1736,10 +1736,42 @@ textarea.input {
 }
 
 /* On a phone the map keeps its buttons where the messages come up. A message is gone in a moment; this notice
-   stays for as long as the connection is gone, so while it is the only thing here it stands above them. */
+   stays for as long as the connection is gone, so over the map it stands above them. */
 @media (max-width: 860px) {
-  .connection:only-child {
+  body:has(.explore[data-view='map']) .connection {
     margin-bottom: 64px;
+  }
+}
+
+/* The same notice on a map, about the map's own tiles (MapNote). It stands in a corner of the map, over the
+   tiles and under the map's buttons, and a press goes through it to the map. */
+.mapnote {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 900;
+  max-width: calc(100% - 20px);
+  pointer-events: none;
+}
+
+.mapnote__pill {
+  box-shadow: var(--shadow);
+}
+
+/* The big map has its city picker in that corner, so there the notice stands under it. On a phone the search
+   lies over the top of the map and its round buttons stand along the bottom: the notice stands just above those. */
+.explore__map .mapnote {
+  top: 64px;
+  left: 14px;
+  max-width: calc(100% - 28px);
+}
+
+@media (max-width: 860px) {
+  .explore__map .mapnote {
+    top: auto;
+    bottom: 84px;
+    left: 12px;
+    max-width: calc(100% - 24px);
   }
 }
 
