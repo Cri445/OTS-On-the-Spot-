@@ -1125,6 +1125,21 @@ html {
   margin-top: 6px;
 }
 
+/* An empty state has no card under it: it stands on the galaxy, and so does the row a host types a ticket code in.
+   The dark fade of a primary button ends there in the navy of the page behind it, and the button loses its right
+   half. So on the galaxy the main action wears the light fade, as "Host an activity" does in the bar. */
+.empty .btn--primary,
+.checkin .btn--primary {
+  background: var(--tri-btn-sky), var(--grad-accent) border-box;
+  color: var(--ink);
+  box-shadow: 0 6px 16px rgba(63, 139, 245, 0.3);
+}
+
+.empty .btn--primary:hover:not(:disabled),
+.checkin .btn--primary:hover:not(:disabled) {
+  filter: brightness(1.05) saturate(1.15);
+}
+
 .page-loading {
   display: grid;
   place-items: center;
@@ -1895,12 +1910,24 @@ textarea.input {
   background: var(--paper);
 }
 
+/* The name of a card and what is said about it: at the two ends of one line where both fit, and where they do not
+   (on a phone) the second under the first, each whole. As loose pieces of the row they were squeezed instead, and
+   each broke in two: "Demo card ••••" over "4242", "Always" over "approved". */
+.method__words {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0 10px;
+  min-width: 0;
+}
+
 .method__label {
   font-weight: 600;
 }
 
 .method__hint {
-  margin-left: auto;
   font-size: 13px;
   color: var(--text-muted);
 }
@@ -2544,6 +2571,10 @@ textarea.input {
 
 .page {
   display: grid;
+  /* One column, as wide as the page and no wider. Left to itself the column grows to the longest thing in it that
+     cannot break (a row of the door list on a small phone), and everything else on the page grows with it, off the
+     right edge of the screen. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   align-content: start;
   width: min(820px, 100%);
@@ -2666,6 +2697,12 @@ textarea.input {
   background: var(--spot);
 }
 
+/* The age limit keeps its dark pill here too: its figures are white, and on the near-white of the other labels
+   they could not be seen at all. */
+.hero .tag--age {
+  background: var(--ink);
+}
+
 .hostline {
   display: flex;
   flex-wrap: wrap;
@@ -2697,8 +2734,12 @@ textarea.input {
   color: var(--text-muted);
 }
 
+/* Where a fact needs two lines they are about as long as one another. Filled from the left, the second was a scrap:
+   "Exact address after you" over "join", "ID-verified guests, 18 and" over "over". (A browser that does not know
+   the rule fills the lines as before.) */
 .facts dd {
   font-weight: 600;
+  text-wrap: balance;
 }
 
 .facts dd small {
@@ -2707,6 +2748,15 @@ textarea.input {
   gap: 4px;
   margin-top: 2px;
   font-size: 13px;
+}
+
+/* On a small laptop or a tablet held sideways the box for joining still stands beside them, and three across leaves
+   each about 150px: the hours of an activity broke into three lines there, and an address into five. Under one
+   another each has the whole column, as on a phone. */
+@media (max-width: 1080px) {
+  .facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .prose {
@@ -2809,6 +2859,12 @@ textarea.input {
 .lobby__activity h1 {
   margin: 4px 0 2px;
   font-size: 22px;
+}
+
+/* Each piece of the line under the title moves to the next line whole. (A piece too long for a line of its own still
+   breaks inside, which a piece that may not wrap would not.) */
+.lobby__facts span {
+  display: inline-block;
 }
 
 .invite {
@@ -3387,8 +3443,11 @@ textarea.input {
 
 .door li {
   display: flex;
+  /* On the smallest phones the name, the code and "In · 11:49 PM" do not fit side by side: the button then goes
+     under the name, at the right edge, instead of pushing the row off the screen. */
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 20px;
@@ -3403,8 +3462,13 @@ textarea.input {
 .door__who {
   display: grid;
   gap: 2px;
-  flex: 1;
+  /* The least a name is given beside the button before the button goes under it. */
+  flex: 1 1 96px;
   min-width: 0;
+}
+
+.door .checkbtn {
+  margin-left: auto;
 }
 
 .door__who .muted {
@@ -3499,16 +3563,23 @@ textarea.input {
   text-decoration: underline;
 }
 
+/* The icon, then the words beside it on as many lines as they need. (The words were loose text in a row that could
+   wrap: an address too long for one line went under its pin as a whole, and the pin stood alone.) */
 .ticket__fact {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   color: var(--text-soft);
 }
 
-.ticket__fact svg {
+.ticket__fact > svg {
   flex: none;
+  /* Level with the first line of the words. */
+  margin-top: 3px;
+}
+
+.ticket__fact > span {
+  min-width: 0;
 }
 
 .ticket__foot {
@@ -3613,11 +3684,28 @@ textarea.input {
   min-width: 0;
 }
 
-.entries .muted {
+/* What an entry was for, and when. Only what it was for is cut short where the line is too long: cut as one, the
+   line lost its end first, and that was the date. */
+.entries__about {
+  display: flex;
+  min-width: 0;
   font-size: 13px;
+}
+
+.entries__memo {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.entries__when {
+  flex: none;
+  white-space: nowrap;
+}
+
+.entries__when::before {
+  content: '\00a0· ';
 }
 
 .entries__icon {
@@ -4069,10 +4157,14 @@ a.hostline:hover strong {
   border-radius: 22px;
 }
 
+/* The key somebody types into their authenticator app by hand, in groups of four. It has a line of its own and
+   breaks between groups only: broken anywhere, a group was split over two lines and read as two. */
 .secret {
+  display: block;
+  margin-top: 4px;
   font: 600 13px/1.6 ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   letter-spacing: 0.04em;
-  word-break: break-all;
+  overflow-wrap: normal;
   color: var(--text);
 }
 
@@ -4599,17 +4691,26 @@ a.hostline:hover strong {
     flex-wrap: wrap;
   }
 
+  /* Beside the amount there is room for the date or for what the entry was for, not for both. */
+  .entries__about {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .entries__when::before {
+    content: none;
+  }
+
   .hostrow__actions {
     width: 100%;
   }
 
-  .payout .btn,
-  .checkin .btn {
+  .payout .btn {
     flex: 1;
   }
 
   /* Stretched like that, "Pay out" is as wide as its card and takes the strip the wide buttons wear. ("Check in"
-     shares its row with the field for the code and stays half as wide.) */
+     stays as wide as its words: the row is the field's, where a code of eight letters is typed and read back.) */
   .payout .btn--primary {
     background: var(--tri-btn-wide), var(--grad-action) border-box;
   }
@@ -4617,6 +4718,13 @@ a.hostline:hover strong {
   .checkin,
   .listtools {
     flex-wrap: wrap;
+  }
+
+  /* Enough of the field for the words "Find a guest": on the smallest phones what stands beside it goes under it, and
+     the field is no longer squeezed to its first three letters. (No more than this: on a phone of 375 px the two
+     still stand side by side, with 154 px for the field.) */
+  .listtools .search {
+    flex-basis: 150px;
   }
 
   .card,

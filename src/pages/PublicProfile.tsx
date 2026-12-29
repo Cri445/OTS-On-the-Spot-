@@ -19,7 +19,12 @@ export function PublicProfile() {
   if (!p) {
     return (
       <div className="page">
-        <LoadState loading={loading} error={error} onRetry={reload} />
+        {/* For a member who is not there, "Try again" does nothing: the link is the way on. */}
+        <LoadState loading={loading} error={error} onRetry={reload}>
+          <Link to="/" className="btn btn--ghost">
+            Back to the map
+          </Link>
+        </LoadState>
       </div>
     );
   }

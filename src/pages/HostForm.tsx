@@ -3,7 +3,7 @@ import { ArrowLeft, Banknote, EyeOff, History, LocateFixed, Lock, MapPin, Minus,
 import { Link, useNavigate, useParams } from 'react-router';
 import { CATEGORIES, TAGS, VIBES, categoryOf, type CategoryId, type TagId, type VibeId } from '../../shared/catalog';
 import { clockAtPlace } from '../../shared/clock';
-import { commissionCents, countryName, currencyDecimals, currencyName, localAmount, minorPerMajor, parseAmount, plainAmount } from '../../shared/money';
+import { commissionCents, currencyDecimals, currencyName, localAmount, minorPerMajor, parseAmount, plainAmount } from '../../shared/money';
 import type { ActivityDetail, Photo, PlaceDTO, Security } from '../../shared/types';
 import { ApiError, api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
@@ -14,6 +14,7 @@ import { CategoryGlyph, VibeGlyph } from '../components/glyphs';
 import { Form, LoadState, Spinner, VibeChip, cx } from '../components/ui';
 import { formatDateTime, formatStart, plural, type LatLng } from '../lib/format';
 import { sandboxed } from '../lib/app-url';
+import { countryInSentence } from '../lib/country-words';
 import { dropDraft, readDraft, writeDraft } from '../lib/drafts';
 import { reverseGeocode, searchAddress, type Place } from '../lib/geocode';
 import '../components/money.css';
@@ -234,7 +235,7 @@ export function HostForm() {
           const typedIn = hasPriceNow.current ? (was ?? before) : null;
           return typedIn === place.currency ? null : typedIn;
         });
-        const where = place.country ? ` in ${countryName(place.country, 'en')}` : '';
+        const where = place.country ? ` in ${countryInSentence(place.country)}` : '';
         toast(`Your pin is${where}: prices here are in ${currencyName(place.currency, 'en')}.`, 'info');
       })
       // Without an answer the form keeps the money it shows. The server works it out again when the form is sent, and says so if it differs.
@@ -500,7 +501,7 @@ export function HostForm() {
 
   const category = d.category ? categoryOf(d.category) : null;
   // The country is named only where the server has said which one this pin is in.
-  const pinCountry = asksForMoney && pinMoney?.country ? countryName(pinMoney.country, 'en') : null;
+  const pinCountry = asksForMoney && pinMoney?.country ? countryInSentence(pinMoney.country) : null;
   const ages = AGE_PRESETS.filter((age) => age >= config.minAccountAge);
   const durations = DURATIONS.includes(d.durationMin) ? DURATIONS : [...DURATIONS, d.durationMin].sort((a, b) => a - b);
 

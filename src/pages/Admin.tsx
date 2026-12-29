@@ -1,4 +1,5 @@
 import { TrendingUp } from 'lucide-react';
+import { Link } from 'react-router';
 import { localAmount } from '../../shared/money';
 import type { AdminStats } from '../../shared/types';
 import { api } from '../api';
@@ -16,7 +17,12 @@ export function Admin() {
   if (!s) {
     return (
       <div className="page">
-        <LoadState loading={loading} error={error} onRetry={reload} />
+        {/* A member who is not an admin stays one however often they try again: the link is the way on. */}
+        <LoadState loading={loading} error={error} onRetry={reload}>
+          <Link to="/" className="btn btn--ghost">
+            Back to the map
+          </Link>
+        </LoadState>
       </div>
     );
   }
