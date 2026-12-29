@@ -16,6 +16,9 @@ import { copyText } from '../lib/clipboard';
 import { formatDateTime, formatWhen, phaseOf, plural, prettyCode, startElsewhere, timingLabel } from '../lib/format';
 import { useLoad, useNow } from '../lib/use-load';
 
+// An address longer than this many letters gets the whole width of the page's column for itself.
+const LONG_ADDRESS = 56;
+
 /** Hand a link to the device's share sheet; where there is none, or it may not be used here, copy the link instead. */
 export async function shareLink(url: string, title: string, toast: (text: string, kind?: 'ok' | 'error') => void) {
   if (navigator.share) {
@@ -41,7 +44,12 @@ export function ActivityPage() {
   if (!a) {
     return (
       <div className="page">
-        <LoadState loading={loading} error={error} onRetry={reload} />
+        {/* "Try again" does nothing for an activity that is not there: the link is the way on. */}
+        <LoadState loading={loading} error={error} onRetry={reload}>
+          <Link to="/" className="btn btn--ghost">
+            Back to the map
+          </Link>
+        </LoadState>
       </div>
     );
   }
@@ -109,7 +117,9 @@ export function ActivityPage() {
             {a.host.verified && <VerifiedBadge />}
           </Link>
 
-          <dl className="facts">
+          {/* Three across, each fact has a narrow column. A long address would need seven lines or more there, which
+              is also more than a browser will even out, so the facts of such an activity stand under one another. */}
+          <dl className={`facts ${(a.address ?? '').length > LONG_ADDRESS ? 'facts--stacked' : ''}`}>
             <div>
               <dt>
                 <CalendarClock size={16} aria-hidden /> When
@@ -263,8 +273,9 @@ function JoinPanel({ a, now, onChange, reload }: { a: ActivityDetail; now: numbe
     return (
       <div className="joinbox">
         <span className="eyebrow">You're hosting this</span>
+        {/* How many are in, of how many there is room for. What is left is said by the bar underneath, once. */}
         <h2>
-          {going} going · {plural(a.spotsLeft, 'spot')} left
+          {going} of {a.capacity} going
         </h2>
         <SpotsBar a={a} />
         <Link to={`/a/${a.id}/door`} className="btn btn--primary btn--block">
@@ -404,17 +415,22 @@ function JoinPanel({ a, now, onChange, reload }: { a: ActivityDetail; now: numbe
         </button>
       )}
 
-      <button className={cx('btn btn--ghost btn--block', busy && 'is-busy')} onClick={partyUp} disabled={busy || full || tooYoung}>
-        <Users size={18} aria-hidden /> Party up with friends
-      </button>
-      <p className="fineprint">Party up to get in together: either the whole group gets a spot, or nobody is charged.</p>
-      {a.priceCents > 0 && (
-        <p className="fineprint">
-          {Date.parse(a.refundableUntil) > now
-            ? `Free cancellation until ${formatDateTime(a.refundableUntil, a.utcOffsetMinutes)}.`
-            : `It starts in under ${config.refundCutoffMinutes / 60} hours, so tickets can no longer be refunded.`}{' '}
-          OTS keeps {config.commissionBps / 100}% of the price; the rest goes to the host.
-        </p>
+      {/* Somebody who may not join is not told how to bring friends or how to get a refund. */}
+      {!tooYoung && (
+        <>
+          <button className={cx('btn btn--ghost btn--block', busy && 'is-busy')} onClick={partyUp} disabled={busy || full}>
+            <Users size={18} aria-hidden /> Party up with friends
+          </button>
+          <p className="fineprint">Party up to get in together: either the whole group gets a spot, or nobody is charged.</p>
+          {a.priceCents > 0 && (
+            <p className="fineprint">
+              {Date.parse(a.refundableUntil) > now
+                ? `Free cancellation until ${formatDateTime(a.refundableUntil, a.utcOffsetMinutes)}.`
+                : `It starts in under ${config.refundCutoffMinutes / 60} hours, so tickets can no longer be refunded.`}{' '}
+              OTS keeps {config.commissionBps / 100}% of the price; the rest goes to the host.
+            </p>
+          )}
+        </>
       )}
 
       {sheet === 'pay' && (

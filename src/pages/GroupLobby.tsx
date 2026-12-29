@@ -92,7 +92,7 @@ export function GroupLobby() {
         >
           {linksStayInThisBrowser && <p>This demo runs inside your browser, so a group started in another browser can't be opened here.</p>}
           <Link to="/" className="btn btn--ghost">
-            Go to the map
+            Back to the map
           </Link>
         </LoadState>
       </div>
@@ -321,8 +321,9 @@ export function GroupLobby() {
           <div>
             <span className="eyebrow">Partying up for</span>
             <h1>{a.title}</h1>
-            <p className="muted">
-              {whenLine(a, now).text} · {free ? 'Free' : `${money(a.priceCents, a.currency)} each`} · {plural(a.spotsLeft, 'spot')} left
+            {/* Three pieces: where the line is too long it breaks between two of them, and not after "5" in "5 spots left". */}
+            <p className="muted lobby__facts">
+              <span>{whenLine(a, now).text} ·</span> <span>{free ? 'Free' : `${money(a.priceCents, a.currency)} each`} ·</span> <span>{plural(a.spotsLeft, 'spot')} left</span>
             </p>
           </div>
         </Link>

@@ -21,14 +21,18 @@
   --spot-deep: #93d2ff;
   --spot-wash: #eef7ff;
   --sky: #e1f3ff;
-  --azure: #3f8bf5;
   --royal: #1c47b3;
   --navy: #0a1650;
 
-  /* The fade itself: the whole of it, which nothing wears at present, and the three strengths the interface uses. */
-  --grad-brand: linear-gradient(100deg, #daf0ff 0%, #a8dcff 16%, #4a97f3 40%, #1d49b6 64%, #0a1856 85%, #050a28 100%);
+  /* The fade, in the three strengths the interface uses. */
   --grad-accent: linear-gradient(100deg, #eaf7ff 0%, #c4e8ff 46%, #9dd6ff 100%); /* the light end is the logo's own */
   --grad-action: linear-gradient(100deg, #2a6ad9 0%, #1c4fc0 42%, #0b1a5c 100%); /* white text reads on all of it */
+  /* The deep fade ends in the darkest navy, all but black, and stays there. Its triangles are drawn in a navy that
+     is darker still, so at that end the hairlines between them are faint: 1.04 to 1 against the triangles on the
+     top bar, the tab bar, the hold clock and the dark tiles, where the page has 1.07 (measured on the screen, in
+     the right-hand eighth of each). Ending it in the page's own #08113f would bring them to 1.07 as well, and was
+     weighed and left: the bars would end in the very colour of the page beside them, and the dark end is wanted
+     almost black. Nothing has to be read there but white words, which have 19 to 1. */
   --grad-deep: linear-gradient(100deg, #17389a 0%, #0b1a5c 46%, #050a28 100%);
 
   /* The galaxy behind every page: brightest on the left, a dark navy on the right. Nowhere brighter than a royal
@@ -71,7 +75,10 @@
   --danger: #c0291c;
   --danger-wash: #fde8e5;
   --info: #2f6fed;
-  /* The keyboard's focus ring: one blue that stands out from white cards and from the galaxy alike. */
+  /* The keyboard's focus ring (see ":focus-visible"): a dark line, and the white it brings along to stand on. */
+  --focus-line: #0a1650;
+  --focus-halo: #fff;
+  /* The ring of the few things that draw their own on a ground they know: the globe and what is pinned to a map. */
   --focus: #428ef6;
 
   /* The same signals as text. These are the light versions, for the galaxy; light surfaces set the dark ones back. */
@@ -128,13 +135,7 @@ body::before {
   pointer-events: none;
 }
 
-/* On paper a browser leaves every background away unless it is told that they matter. Here they do: the words that
-   stand on the page itself are light, written for the galaxy, and without it they are pale grey on white. So a
-   printed page keeps its fades and its triangles and looks as it does on the screen. */
-:root {
-  -webkit-print-color-adjust: exact;
-  print-color-adjust: exact;
-}
+/* On paper there is no galaxy: see "Paper" at the end. */
 
 body.no-scroll {
   overflow: hidden;
@@ -199,6 +200,104 @@ small {
 :focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 2px;
+}
+
+/* The ring falls on whatever lies around the thing the keyboard is on: the galaxy from its bright left to its dark
+   right, a white card, a baby blue button, a dark bar, a photo. No single colour stands out from all of those; the
+   one blue this ring used to be had 2.6:1 on the bright left of the page and 2.5:1 beside a baby blue button, where
+   3:1 is the least. So the ring brings its own ground: a dark line with white on both sides of it. Whatever is
+   underneath, the line stands on that white (17:1), and the white shows wherever the ground is dark.
+   The white is a shadow, and takes the place of the shadow a thing casts while the keyboard is on it; many rules
+   further down give their thing a shadow, which is why it insists. A dialog takes the keyboard as a whole when it
+   opens and shows no ring. What is pinned to a map and the globe draw rings of their own (above, and where they
+   are styled). */
+:focus-visible:not([role='dialog'], .leaflet-marker-icon, .globe, .globe *) {
+  outline: 2px solid var(--focus-line);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px var(--focus-halo) !important;
+}
+
+/* What has no round corners of its own (a link in a line of text, the logo) gets some while the keyboard is on it,
+   and its ring with it. At no weight: whatever a thing says about its own corners counts. */
+:where(a, button, summary, [tabindex]):focus-visible {
+  border-radius: 8px;
+}
+
+/* The links in the two bars are as tall as their bar, so a ring around one would be cut off by the edge of the
+   screen. Theirs is drawn just inside them: the same three bands, from the edge inwards. */
+.topnav a:focus-visible,
+.tabbar a:focus-visible {
+  border-radius: 14px;
+  outline-offset: -4px;
+  box-shadow: inset 0 0 0 6px var(--focus-halo) !important;
+}
+
+/* The mark under the link of the screen that is open would lie on the lower edge of its ring. It steps aside
+   while the keyboard is there; the link keeps its white among the paler ones. */
+.topnav a.active:focus-visible::after {
+  display: none;
+}
+
+/* A map and the photo at the top of an activity fill a frame that cuts off whatever reaches beyond it, and what
+   they show covers them from edge to edge. Their ring is laid over them, just inside the frame. */
+.map-canvas,
+.hero__photo {
+  border-radius: inherit;
+}
+
+.map-canvas:focus-visible,
+.hero__photo:focus-visible {
+  outline: none;
+  box-shadow: none !important;
+}
+
+.map-canvas:focus-visible::before,
+.hero__photo:focus-visible::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  /* Over the tiles and the pins of a map, under its buttons. */
+  z-index: 900;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 0 2px var(--focus-halo),
+    inset 0 0 0 4px var(--focus-line),
+    inset 0 0 0 6px var(--focus-halo);
+  pointer-events: none;
+}
+
+/* A link of a few words is as high as its letters, 18 to 21 pixels, which is little to hit. The place that answers
+   a press reaches a little beyond the words: to 24 pixels of height at the least, and some more under a finger,
+   yet never as far as the next thing that can be pressed. Nothing on the page moves for it. */
+.backlink,
+.link {
+  position: relative;
+}
+
+.backlink::after,
+.link::after {
+  content: '';
+  position: absolute;
+  inset: -3px 0;
+}
+
+@media (pointer: coarse) {
+  .backlink::after,
+  .link::after {
+    inset: -6px -4px;
+  }
+}
+
+/* What the keyboard reaches is scrolled into view by the browser. It stops short of the two bars, which lie over
+   the page, and leaves room for the ring. */
+html {
+  scroll-padding: calc(var(--top-h) + 12px) 0 calc(var(--tab-h) + 12px);
+}
+
+.explore__list,
+.modal__body,
+.chiprow {
+  scroll-padding: 10px;
 }
 
 .muted {
@@ -496,8 +595,10 @@ small {
   transform: scale(0.98);
 }
 
+/* What cannot be pressed steps back, and its words still read: at this strength dark words on a white button keep
+   5 to 1 (at 0.45, as it was, they had 3). */
 .btn:disabled {
-  opacity: 0.45;
+  opacity: 0.6;
   cursor: not-allowed;
 }
 
@@ -559,6 +660,19 @@ small {
 .btn--dangerfill {
   background: var(--danger);
   color: #fff;
+}
+
+/* A filled button that cannot be pressed is not dimmed like the others: its label is white, and on what was left of
+   the fade it had between 2 and 3 to 1. It lays the fade, the triangles and the shadow down instead and is a flat,
+   pale pill with slate words on it (5 to 1), which nothing on the screen that can be pressed looks like. Named
+   twice over so that the wider buttons, which choose their own strip of triangles further down, lay it down too. */
+.btn.btn--primary:disabled,
+.btn.btn--dangerfill:disabled {
+  opacity: 1;
+  border-color: var(--line-strong);
+  background: #e2e9f4;
+  color: #556080;
+  box-shadow: none;
 }
 
 .btn--block {
@@ -1011,6 +1125,21 @@ small {
   margin-top: 6px;
 }
 
+/* An empty state has no card under it: it stands on the galaxy, and so does the row a host types a ticket code in.
+   The dark fade of a primary button ends there in the navy of the page behind it, and the button loses its right
+   half. So on the galaxy the main action wears the light fade, as "Host an activity" does in the bar. */
+.empty .btn--primary,
+.checkin .btn--primary {
+  background: var(--tri-btn-sky), var(--grad-accent) border-box;
+  color: var(--ink);
+  box-shadow: 0 6px 16px rgba(63, 139, 245, 0.3);
+}
+
+.empty .btn--primary:hover:not(:disabled),
+.checkin .btn--primary:hover:not(:disabled) {
+  filter: brightness(1.05) saturate(1.15);
+}
+
 .page-loading {
   display: grid;
   place-items: center;
@@ -1140,10 +1269,9 @@ textarea.input {
   line-height: 1.45;
 }
 
+/* A field that is being typed in wears the ring like anything else; its own rim turns dark as well. */
 .input:focus {
   border-color: var(--ink);
-  outline: none;
-  box-shadow: 0 0 0 3px rgba(47, 111, 237, 0.25);
 }
 
 .input:disabled {
@@ -1165,19 +1293,26 @@ textarea.input {
   color: var(--text-muted);
 }
 
+/* The field inside has no outline of its own to show: the ring goes around the whole pill. */
 .search:focus-within {
   border-color: var(--ink);
-  box-shadow: 0 0 0 3px rgba(47, 111, 237, 0.25);
+  outline: 2px solid var(--focus-line);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px var(--focus-halo);
 }
 
 .search input {
   flex: 1;
   min-width: 0;
   border: 0;
-  outline: none;
   background: none;
   font-size: 16px;
   color: var(--text);
+}
+
+.search input:focus-visible {
+  outline: none;
+  box-shadow: none !important;
 }
 
 /* The hint in an empty field. Left alone, every browser picks a grey of its own for it, and the one measured here
@@ -1213,8 +1348,11 @@ textarea.input {
   border-color: var(--ink);
 }
 
+/* Readable, like a button that cannot be pressed; the broken rim tells it from the chips that can be chosen. */
 .chip:disabled {
-  opacity: 0.4;
+  opacity: 0.6;
+  border-style: dashed;
+  border-color: var(--muted);
   cursor: not-allowed;
 }
 
@@ -1326,7 +1464,7 @@ textarea.input {
 }
 
 .stepper button:disabled {
-  opacity: 0.4;
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
@@ -1343,8 +1481,10 @@ textarea.input {
 
 .stepper__input {
   width: 80px;
+  /* Tall and round enough for the keyboard's ring to sit well around the number. */
+  height: 36px;
   border: 0;
-  outline: none;
+  border-radius: 12px;
   background: none;
   text-align: center;
   font: 700 18px/1 var(--font-display);
@@ -1447,9 +1587,36 @@ textarea.input {
   background: var(--tri-page), var(--grad-deep);
   color: #fff;
   /* A line of baby blue light along the foot sets the bar off from the galaxy behind it. */
-  box-shadow:
-    inset 0 -1px 0 rgba(184, 227, 255, 0.34),
-    0 14px 34px -14px rgba(63, 139, 245, 0.55);
+  box-shadow: inset 0 -1px 0 rgba(184, 227, 255, 0.34);
+}
+
+/* And a glow of blue light falls from under the foot onto the galaxy. It lies behind the page, not over it. As a
+   shadow of the bar itself it lay on whatever scrolled past, and words within a finger's width of the bar lost a
+   third of their contrast in it: muted ink on a white card fell from 5.4:1 to 3.4:1. Behind the page it lights the
+   galaxy alone; a card that passes covers it. Words that stand on the galaxy itself are light and now have a
+   brighter ground there, so the glow is held back on the left, where the galaxy is bright already and its muted
+   words have little to spare. */
+.shell::before,
+.shell::after {
+  content: '';
+  position: fixed;
+  z-index: -1;
+  left: 14px;
+  right: 14px;
+  background: linear-gradient(90deg, rgba(63, 139, 245, 0.22) 0%, rgba(63, 139, 245, 0.55) 46%);
+  pointer-events: none;
+}
+
+/* A band hidden behind the lower half of the bar, blurred until it reaches out from under the foot. */
+.shell::before {
+  top: 28px;
+  height: calc(var(--top-h) - 28px);
+  filter: blur(17px);
+}
+
+/* The phone's bar at the bottom glows upwards the same way (see "Small screens"). */
+.shell::after {
+  display: none;
 }
 
 .brand {
@@ -1743,12 +1910,24 @@ textarea.input {
   background: var(--paper);
 }
 
+/* The name of a card and what is said about it: at the two ends of one line where both fit, and where they do not
+   (on a phone) the second under the first, each whole. As loose pieces of the row they were squeezed instead, and
+   each broke in two: "Demo card ••••" over "4242", "Always" over "approved". */
+.method__words {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0 10px;
+  min-width: 0;
+}
+
 .method__label {
   font-weight: 600;
 }
 
 .method__hint {
-  margin-left: auto;
   font-size: 13px;
   color: var(--text-muted);
 }
@@ -2392,6 +2571,10 @@ textarea.input {
 
 .page {
   display: grid;
+  /* One column, as wide as the page and no wider. Left to itself the column grows to the longest thing in it that
+     cannot break (a row of the door list on a small phone), and everything else on the page grows with it, off the
+     right edge of the screen. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   align-content: start;
   width: min(820px, 100%);
@@ -2514,6 +2697,12 @@ textarea.input {
   background: var(--spot);
 }
 
+/* The age limit keeps its dark pill here too: its figures are white, and on the near-white of the other labels
+   they could not be seen at all. */
+.hero .tag--age {
+  background: var(--ink);
+}
+
 .hostline {
   display: flex;
   flex-wrap: wrap;
@@ -2545,8 +2734,12 @@ textarea.input {
   color: var(--text-muted);
 }
 
+/* Where a fact needs two lines they are about as long as one another. Filled from the left, the second was a scrap:
+   "Exact address after you" over "join", "ID-verified guests, 18 and" over "over". (A browser that does not know
+   the rule fills the lines as before.) */
 .facts dd {
   font-weight: 600;
+  text-wrap: balance;
 }
 
 .facts dd small {
@@ -2555,6 +2748,21 @@ textarea.input {
   gap: 4px;
   margin-top: 2px;
   font-size: 13px;
+}
+
+/* On a small laptop or a tablet held sideways the box for joining still stands beside them, and three across leaves
+   each about 150px: the hours of an activity broke into three lines there, and an address into five. Under one
+   another each has the whole column, as on a phone. */
+@media (max-width: 1080px) {
+  .facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* So it is on any screen for an activity with a long address (see ActivityPage.tsx): in a third of the column it
+   ran to seven lines and more in a wide font, and ended in a scrap, because browsers even out six lines at most. */
+.facts--stacked {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .prose {
@@ -2657,6 +2865,12 @@ textarea.input {
 .lobby__activity h1 {
   margin: 4px 0 2px;
   font-size: 22px;
+}
+
+/* Each piece of the line under the title moves to the next line whole. (A piece too long for a line of its own still
+   breaks inside, which a piece that may not wrap would not.) */
+.lobby__facts span {
+  display: inline-block;
 }
 
 .invite {
@@ -2834,7 +3048,7 @@ textarea.input {
 }
 
 .payoption:disabled {
-  opacity: 0.5;
+  opacity: 0.6;
   cursor: not-allowed;
 }
 
@@ -3113,7 +3327,7 @@ textarea.input {
 }
 
 .choice:disabled {
-  opacity: 0.55;
+  opacity: 0.6;
   cursor: not-allowed;
 }
 
@@ -3235,8 +3449,11 @@ textarea.input {
 
 .door li {
   display: flex;
+  /* On the smallest phones the name, the code and "In · 11:49 PM" do not fit side by side: the button then goes
+     under the name, at the right edge, instead of pushing the row off the screen. */
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 20px;
@@ -3251,8 +3468,13 @@ textarea.input {
 .door__who {
   display: grid;
   gap: 2px;
-  flex: 1;
+  /* The least a name is given beside the button before the button goes under it. */
+  flex: 1 1 96px;
   min-width: 0;
+}
+
+.door .checkbtn {
+  margin-left: auto;
 }
 
 .door__who .muted {
@@ -3347,16 +3569,23 @@ textarea.input {
   text-decoration: underline;
 }
 
+/* The icon, then the words beside it on as many lines as they need. (The words were loose text in a row that could
+   wrap: an address too long for one line went under its pin as a whole, and the pin stood alone.) */
 .ticket__fact {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   color: var(--text-soft);
 }
 
-.ticket__fact svg {
+.ticket__fact > svg {
   flex: none;
+  /* Level with the first line of the words. */
+  margin-top: 3px;
+}
+
+.ticket__fact > span {
+  min-width: 0;
 }
 
 .ticket__foot {
@@ -3461,11 +3690,28 @@ textarea.input {
   min-width: 0;
 }
 
-.entries .muted {
+/* What an entry was for, and when. Only what it was for is cut short where the line is too long: cut as one, the
+   line lost its end first, and that was the date. */
+.entries__about {
+  display: flex;
+  min-width: 0;
   font-size: 13px;
+}
+
+.entries__memo {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.entries__when {
+  flex: none;
+  white-space: nowrap;
+}
+
+.entries__when::before {
+  content: '\00a0· ';
 }
 
 .entries__icon {
@@ -3917,10 +4163,14 @@ a.hostline:hover strong {
   border-radius: 22px;
 }
 
+/* The key somebody types into their authenticator app by hand, in groups of four. It has a line of its own and
+   breaks between groups only: broken anywhere, a group was split over two lines and read as two. */
 .secret {
+  display: block;
+  margin-top: 4px;
   font: 600 13px/1.6 ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   letter-spacing: 0.04em;
-  word-break: break-all;
+  overflow-wrap: normal;
   color: var(--text);
 }
 
@@ -4121,14 +4371,21 @@ a.hostline:hover strong {
 .citypick select {
   height: 100%;
   border: 0;
-  outline: none;
   background: none;
   font: inherit;
   cursor: pointer;
 }
 
-.citypick:focus-within {
-  box-shadow: var(--shadow), 0 0 0 3px rgba(47, 111, 237, 0.35);
+/* As with the search field: the ring goes around the pill, not around the list inside it. */
+.citypick select:focus-visible {
+  outline: none;
+  box-shadow: none !important;
+}
+
+.citypick:has(select:focus-visible) {
+  outline: 2px solid var(--focus-line);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px var(--focus-halo);
 }
 
 /* ---------- Small screens ---------- */
@@ -4167,9 +4424,18 @@ a.hostline:hover strong {
     background-position:
       0 calc(var(--tab-h) - 100dvh),
       0 0;
-    box-shadow:
-      inset 0 1px 0 rgba(184, 227, 255, 0.34),
-      0 -10px 30px -12px rgba(63, 139, 245, 0.5);
+    box-shadow: inset 0 1px 0 rgba(184, 227, 255, 0.34);
+  }
+
+  /* Its glow, behind the page like the top bar's. */
+  .shell::after {
+    display: block;
+    left: 12px;
+    right: 12px;
+    bottom: 22px;
+    height: calc(var(--tab-h) - 24px);
+    opacity: 0.9;
+    filter: blur(15px);
   }
 
   .tabbar a {
@@ -4184,6 +4450,15 @@ a.hostline:hover strong {
 
   .tabbar a.active {
     color: var(--text);
+  }
+
+  /* The first and the last sit in the bar's round corners, and so does the ring of each. */
+  .tabbar a:first-child:focus-visible {
+    border-top-left-radius: 26px;
+  }
+
+  .tabbar a:last-child:focus-visible {
+    border-top-right-radius: 26px;
   }
 
   .tabbar__plus {
@@ -4235,10 +4510,12 @@ a.hostline:hover strong {
     pointer-events: auto;
   }
 
+  /* A row that scrolls sideways cuts off what reaches above and below it. So it is taller than its chips by the
+     width of the keyboard's ring, and takes up no more room for it. */
   .chiprow {
     flex-wrap: nowrap;
-    margin: 0 -12px;
-    padding: 0 12px;
+    margin: -7px -12px;
+    padding: 7px 12px;
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -4420,17 +4697,26 @@ a.hostline:hover strong {
     flex-wrap: wrap;
   }
 
+  /* Beside the amount there is room for the date or for what the entry was for, not for both. */
+  .entries__about {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .entries__when::before {
+    content: none;
+  }
+
   .hostrow__actions {
     width: 100%;
   }
 
-  .payout .btn,
-  .checkin .btn {
+  .payout .btn {
     flex: 1;
   }
 
   /* Stretched like that, "Pay out" is as wide as its card and takes the strip the wide buttons wear. ("Check in"
-     shares its row with the field for the code and stays half as wide.) */
+     stays as wide as its words: the row is the field's, where a code of eight letters is typed and read back.) */
   .payout .btn--primary {
     background: var(--tri-btn-wide), var(--grad-action) border-box;
   }
@@ -4438,6 +4724,13 @@ a.hostline:hover strong {
   .checkin,
   .listtools {
     flex-wrap: wrap;
+  }
+
+  /* Enough of the field for the words "Find a guest": on the smallest phones what stands beside it goes under it, and
+     the field is no longer squeezed to its first three letters. (No more than this: on a phone of 375 px the two
+     still stand side by side, with 154 px for the field.) */
+  .listtools .search {
+    flex-basis: 150px;
   }
 
   .card,
@@ -4456,5 +4749,402 @@ a.hostline:hover strong {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* ---------- Paper ---------- */
+
+/* A printed page is white paper with dark words on it: no galaxy, no bars, nothing to press. A browser leaves every
+   background away on paper unless it is told to keep it, so nothing here counts on one: what is light text on a dark
+   fill on the screen is dark text on white here. The few things that keep their colour are small and are content: a
+   face, the bar that shows how full an activity is, the mark that says which choice is the chosen one. */
+@media print {
+  @page {
+    margin: 14mm 12mm;
+  }
+
+  /* The whole sheet is a light surface (see "Light surfaces"), and its hairlines are drawn for paper. */
+  :root {
+    --text: var(--ink);
+    --text-soft: var(--ink-soft);
+    --text-muted: #4d5876;
+    --calm-text: #06626b;
+    --lively-text: #4d25c4;
+    --active-text: #b0330f;
+    --ok-text: var(--ok);
+    --danger-text: var(--danger);
+    --rule: #aab6cc;
+    --line: #b9c5da;
+    --line-strong: #8f9cb8;
+    --shadow-sm: none;
+    --shadow: none;
+    --shadow-lg: none;
+    --top-h: 0px;
+    --tab-h: 0px;
+  }
+
+  html,
+  body {
+    background: #fff;
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-shadow: none !important;
+    text-shadow: none !important;
+    animation: none !important;
+    transition: none !important;
+  }
+
+  /* The galaxy, the bars and their glow, and whatever is there to be pressed, typed in or dragged about. */
+  body::before,
+  .shell::before,
+  .shell::after,
+  .topbar,
+  .tabbar,
+  .toasts,
+  .pagebar,
+  .btn,
+  .iconbtn,
+  .mapbtn,
+  .viewtoggle,
+  .citypick,
+  .search,
+  .checkin,
+  .checkin + .fineprint,
+  .listtools,
+  .explore__filters,
+  .explore__map,
+  .map-canvas,
+  .map-canvas + .link,
+  button.link,
+  .ticket__fact .link,
+  .acard__star,
+  .preview,
+  .demo-note,
+  /* "Where" with nothing but a map under it; the address stands among the facts further up. */
+  section:has(> .map-canvas):not(:has(> p)),
+  /* The shade over the foot of a photo: a browser that leaves backgrounds away prints it as a white sheet over the
+     whole picture. */
+  .hero--photo::after {
+    display: none !important;
+  }
+
+  .shell {
+    display: block;
+    min-height: 0;
+  }
+
+  .page {
+    width: auto;
+    padding: 0;
+  }
+
+  /* What stays in sight while the screen scrolls would lie over the lines that follow it on paper. */
+  .detail__side,
+  .hostform__side {
+    position: static;
+  }
+
+  /* The list beside the map is the page itself on paper, from its first card to its last. */
+  .explore {
+    display: block;
+    height: auto;
+  }
+
+  .explore__panel,
+  .explore__list {
+    position: static;
+    display: block !important;
+    height: auto;
+    padding: 0;
+    overflow: visible;
+    background: none !important;
+  }
+
+  a {
+    text-decoration: none;
+  }
+
+  h1,
+  h2,
+  h3 {
+    break-after: avoid;
+  }
+
+  /* Whatever stands in a frame of its own stays on one sheet. */
+  .card,
+  .acard,
+  .stat,
+  .ticket,
+  .pasttickets li,
+  .door li,
+  .hostrow,
+  .joinbox,
+  .facts > div,
+  .going li,
+  .members li,
+  .entries li {
+    break-inside: avoid;
+  }
+
+  /* Dark fills that carry light words on the screen, and the light fades: a white ground, a rim, dark words. */
+  .stat--ink,
+  .stat--spot,
+  .intro,
+  .holdclock,
+  .tile.is-on {
+    border: 1px solid var(--line-strong);
+    background: #fff;
+    color: var(--ink);
+  }
+
+  .hero:not(.hero--photo) {
+    border: 1px solid var(--line-strong);
+    background: #fff;
+  }
+
+  /* The logo is white on a dark tile; on paper it is the dark dial on white. */
+  .logo-tile {
+    border: 1px solid var(--line-strong);
+    background: #fff;
+  }
+
+  .logo {
+    color: var(--ink);
+  }
+
+  .stat--ink .stat__label,
+  .stat--ink .stat__hint,
+  .intro p,
+  .holdclock span {
+    color: var(--ink-soft);
+  }
+
+  /* These keep their fill: without it a face is a white letter on white, a bar says nothing about how full it is,
+     and a chosen chip looks like the ones that were not chosen. */
+  .avatar,
+  .spots__bar,
+  .spots__bar span,
+  .caticon,
+  .tag,
+  .chip.is-on,
+  .segmented button.is-on,
+  .switch,
+  .vibe.is-on,
+  .choice.is-on,
+  .method.is-on,
+  img {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* A ticket: its frame, its tear line and its code in plain black, and a code that stays sharp however far the
+     printer enlarges it (it is a small picture of squares). */
+  .ticket {
+    border-color: #000;
+  }
+
+  .ticket__stub {
+    border-left-color: #000;
+    background: #fff;
+  }
+
+  .ticket__qr {
+    image-rendering: pixelated;
+  }
+
+  .ticket__code,
+  .ticketcode {
+    color: #000;
+  }
+
+  /* The door list is a list to tick off with a pen: one line for each guest, a box at its end for whoever has not
+     come yet, and the time of arrival for whoever has. */
+  .door {
+    gap: 0;
+  }
+
+  .door li,
+  .door li.is-in {
+    padding: 9px 2px;
+    border: 0;
+    border-bottom: 1px solid var(--line-strong);
+    border-radius: 0;
+    background: none;
+  }
+
+  .checkbtn,
+  .checkbtn.is-on {
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink);
+  }
+
+  .checkbtn:not(.is-on) {
+    gap: 0;
+    font-size: 0;
+  }
+
+  .checkbtn:not(.is-on) svg {
+    display: none;
+  }
+
+  .checkbtn:not(.is-on)::after {
+    content: '';
+    width: 20px;
+    height: 20px;
+    border: 1.5px solid var(--ink);
+    border-radius: 5px;
+  }
+}
+
+/* ---------- Forced colours ---------- */
+
+/* Windows' contrast themes, and whoever else sets the colours for the reader: the browser then paints every text and
+   every ground in the reader's own colours and leaves away shadows and fades. What is left to do here is what it
+   cannot know: take the pictures away that would lie behind text (the triangles are pictures), give every surface the
+   rim that its shadow or its fill used to be, show what is chosen and what has the keyboard without a shadow, and
+   let the few pictures that are content keep their colours. */
+@media (forced-colors: active) {
+  body::before,
+  .shell::before,
+  .shell::after {
+    display: none;
+  }
+
+  /* Not on a map: its pins are drawn on its own ground, in their own colours (see the end of this block). */
+  :not(.map-canvas, .map-canvas *),
+  :not(.map-canvas, .map-canvas *)::before,
+  :not(.map-canvas, .map-canvas *)::after {
+    background-image: none !important;
+  }
+
+  /* The two bars, cards, pills and fields are told apart from the page by a rim. */
+  .topbar,
+  .tabbar,
+  .card,
+  .acard,
+  .stat,
+  .tag,
+  .chip,
+  .btn,
+  .iconbtn,
+  .mapbtn,
+  .search,
+  .citypick,
+  .toast,
+  .modal,
+  .joinbox,
+  .hostrow,
+  .payout,
+  .entries,
+  .authcard,
+  .callout,
+  .intro,
+  .holdclock,
+  .tile,
+  .persona,
+  .try,
+  .facts > div,
+  .going li,
+  .members li,
+  .pasttickets li,
+  .lobby__activity,
+  .lobby__action,
+  .lobby__done,
+  .invite,
+  .breakdown,
+  .logo-tile,
+  .explore__filters {
+    border: 1px solid CanvasText;
+  }
+
+  .topbar,
+  .tabbar,
+  .explore__filters {
+    border-width: 0 0 1px;
+  }
+
+  .tabbar {
+    border-width: 1px 0 0;
+  }
+
+  /* What is chosen wears the colours the reader has set for a selection, and keeps them as they are. */
+  .chip.is-on,
+  .tile.is-on,
+  .segmented button.is-on,
+  .vibe.is-on,
+  .choice.is-on,
+  .method.is-on,
+  .persona.is-on,
+  .checkbtn.is-on,
+  .topnav a.active,
+  .tabbar a.active {
+    forced-color-adjust: none;
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .btn:disabled,
+  .chip:disabled,
+  .payoption:disabled,
+  .choice:disabled,
+  .stepper button:disabled {
+    opacity: 1;
+    border-color: GrayText;
+    color: GrayText;
+  }
+
+  /* The keyboard's ring has no shadow to stand on here, and needs none: one thick line in the reader's own colour
+     for it, on a ground that is the reader's own as well. */
+  :focus-visible:not([role='dialog'], .leaflet-marker-icon, .globe, .globe *) {
+    outline: 3px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .topnav a:focus-visible,
+  .tabbar a:focus-visible,
+  .map-canvas:focus-visible,
+  .hero__photo:focus-visible {
+    outline: 3px solid Highlight;
+    outline-offset: -4px;
+  }
+
+  .search:focus-within,
+  .citypick:has(select:focus-visible) {
+    outline: 3px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  /* Pictures that are content keep their own colours: a face, a photo, a map and its pins, the code on a ticket. */
+  img,
+  .avatar,
+  .map-canvas,
+  .ticket__qr {
+    forced-color-adjust: none;
+  }
+
+  /* The letters of the logo are white, for the dark bar they stand on, and here the bar is the reader's own ground:
+     on a white one they were gone and only the dial was left. They take the reader's text colour. The dial keeps
+     its colours, as a picture does. */
+  .logo {
+    color: CanvasText;
+  }
+
+  /* The bar that shows how full an activity is was a fade on a pale track: here it is the reader's text colour in
+     a frame of the same. */
+  .spots__bar {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+
+  .spots__bar span {
+    background: CanvasText;
   }
 }

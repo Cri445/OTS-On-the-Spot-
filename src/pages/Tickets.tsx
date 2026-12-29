@@ -111,14 +111,18 @@ export function Tickets() {
                       <span className={cx('muted', phaseOf(t.activity, now) === 'live' && 'is-live')}>{timingLabel(t.activity, now)}</span>
                     </div>
                   </div>
+                  {/* The words of a fact are one piece beside its icon, so that a long one wraps there and not under the icon. */}
                   <p className="ticket__fact">
-                    <CalendarClock size={16} aria-hidden /> {formatWhen(t.activity, new Date(now))}
+                    <CalendarClock size={16} aria-hidden /> <span>{formatWhen(t.activity, new Date(now))}</span>
                   </p>
                   <p className="ticket__fact">
-                    <MapPin size={16} aria-hidden /> {t.activity.address}
-                    <a className="link" href={`https://www.google.com/maps/search/?api=1&query=${t.activity.lat},${t.activity.lng}`} target="_blank" rel="noreferrer">
-                      <Navigation size={13} aria-hidden /> Directions
-                    </a>
+                    <MapPin size={16} aria-hidden />
+                    <span>
+                      {t.activity.address}{' '}
+                      <a className="link" href={`https://www.google.com/maps/search/?api=1&query=${t.activity.lat},${t.activity.lng}`} target="_blank" rel="noreferrer">
+                        <Navigation size={13} aria-hidden /> Directions
+                      </a>
+                    </span>
                   </p>
                   <div className="ticket__foot">
                     <span className="tag">{t.priceCents ? `Paid ${money(t.priceCents, t.currency)}` : 'Free'}</span>

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { canBeClockAt, clockAtPlace, clocksOfCountry, fitsTheSun, zoneMoment, zoneOffsetMinutes } from '../../shared/clock';
 import {
-  LOCAL_TIME, dayLabel, formatDateTime, formatDay, formatExact, formatStart, formatTime, formatWhen, isLocalTime, startElsewhere, timingLabel, type Reader,
+  LOCAL_TIME, dayLabel, formatDateTime, formatDay, formatDuration, formatExact, formatStart, formatTime, formatWhen, isLocalTime, startElsewhere, timingLabel, type Reader,
 } from '../../src/lib/format';
 import { clockOfPlace } from '../activities';
 import { ensureDemoData } from '../demo';
@@ -251,12 +251,13 @@ test('times: where the two clocks agree, and where nothing is known, a time read
   assert.equal(plain(formatTime(lagos.startsAt, null, IN_LOS_ANGELES)), '10:00 AM');
   assert.equal(dayLabel(lagos.startsAt, now, undefined, IN_LOS_ANGELES), 'Tomorrow');
 
-  // Without a reader named it is the clock of the machine, as in a browser: the text of before, to the letter.
-  const before = (iso: string): string => new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date(iso));
+  // Without a reader named it is the clock of the machine, as in a browser: the text of before, to the letter,
+  // but for the space before AM or PM, plain or narrow as the machine has it, which is now one a line cannot end at.
+  const before = (iso: string): string => new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date(iso)).replace(/[ \u202f](?=[AP]M$)/, '\u00a0');
   const mine = -new Date(lagos.startsAt).getTimezoneOffset();
   const here = { ...lagos, utcOffsetMinutes: mine };
   assert.equal(formatTime(here.startsAt, mine), before(here.startsAt));
-  assert.equal(formatWhen(here, now), `${dayLabel(here.startsAt, now)} · ${before(here.startsAt)} – ${before(here.endsAt)}`);
+  assert.equal(formatWhen(here, now), `${dayLabel(here.startsAt, now)} · ${before(here.startsAt)}\u00a0– ${before(here.endsAt)}`);
   assert.ok(!formatWhen(here, now).includes(LOCAL_TIME) && !formatStart(here, now).includes(LOCAL_TIME));
   assert.ok(formatStart({ ...here, utcOffsetMinutes: mine + 60 }, now).endsWith(` ${LOCAL_TIME}`));
 
@@ -271,6 +272,53 @@ test('times: where the two clocks agree, and where nothing is known, a time read
   assert.equal(timingLabel(soon, now.getTime()), 'Starts in 2 h');
   assert.equal(timingLabel(soon, Date.parse(soon.startsAt) + 30 * MINUTE), 'Happening now · 1 h 30 min left');
   assert.equal(timingLabel(soon, Date.parse(soon.endsAt) + 1), 'Ended');
+});
+
+test('times: a countdown in days never says more days than there are, so "Tomorrow" is not "in 2 days"', () => {
+  const HOUR = 60 * MINUTE;
+  assert.equal(formatDuration(23 * HOUR + 59 * MINUTE), '23 h 59 min');
+  assert.equal(formatDuration(24 * HOUR), '1 day');
+  // From nine in the morning to midnight of the next day: as far away as "Tomorrow" can be, give or take an hour of summer time.
+  assert.equal(formatDuration(39 * HOUR), '1 day');
+  assert.equal(formatDuration(47 * HOUR + 59 * MINUTE), '1 day');
+  assert.equal(formatDuration(48 * HOUR), '2 days');
+  assert.equal(formatDuration(71 * HOUR), '2 days');
+  assert.equal(formatDuration(30 * 24 * HOUR), '30 days');
+  // And on a screen: an activity tomorrow evening, seen this morning.
+  const now = new Date('2026-12-28T08:00:00Z');
+  const tomorrowEvening = { startsAt: '2026-12-29T23:00:00Z', endsAt: '2026-12-30T01:00:00Z', status: 'active' as const };
+  assert.equal(timingLabel(tomorrowEvening, now.getTime()), 'Starts in 1 day');
+});
+
+test('times: a clock time and a date are one piece each, so that no line ends between "2:00" and "AM" or between "Dec" and "29"', () => {
+  const party = { startsAt: '2026-12-29T21:00:00Z', endsAt: '2026-12-30T02:00:00Z', utcOffsetMinutes: 0, status: 'active' as const };
+  const later = { startsAt: '2027-01-03T18:30:00Z', endsAt: '2027-01-03T20:30:00Z', utcOffsetMinutes: 540, status: 'active' as const };
+  const now = at('2026-12-29T08:00:00Z');
+  /** Where a line may end: at a plain space. */
+  const pieces = (text: string): string[] => text.split(' ');
+  for (const reader of ELSEWHERE) {
+    const said = [formatWhen(party, now, reader), formatWhen(later, now, reader), formatStart(later, now, reader), formatDateTime(later.startsAt, later.utcOffsetMinutes, reader), formatTime(party.endsAt, 0, reader), formatDay(later, now, reader)];
+    for (const text of said) {
+      for (const piece of pieces(text)) {
+        // No piece is the figures of an hour without its AM or PM, an AM or PM alone, a month alone, or the day of the month alone.
+        assert.ok(!/^\d{1,2}:\d{2}$/.test(piece), `"${piece}" stands alone in "${text}"`);
+        assert.ok(!/^[AP]M[.,]?$/.test(piece), `"${piece}" stands alone in "${text}"`);
+        assert.ok(!/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)$/.test(piece), `"${piece}" stands alone in "${text}"`);
+        assert.ok(!/^\d{1,2},?$/.test(piece), `"${piece}" stands alone in "${text}"`);
+      }
+    }
+  }
+  // The words are what they were, and a line can still end after the day of the week, after the date and after the dash.
+  assert.equal(plain(formatWhen(party, now, IN_UTC)), 'Today · 9:00 PM – 2:00 AM');
+  // And the dash between two hours stays with the first of them, so that no line begins with it.
+  assert.deepEqual(pieces(formatWhen(party, now, IN_UTC)).map(plain), ['Today', '·', '9:00 PM –', '2:00 AM']);
+  assert.equal(formatWhen(party, now, IN_UTC), 'Today · 9:00\u00a0PM\u00a0– 2:00\u00a0AM');
+  assert.deepEqual(pieces(formatDateTime(later.startsAt, null, IN_UTC)).map(plain), ['Sun,', 'Jan 3,', '6:30 PM']);
+  // The space that holds a piece together is as wide as a plain one, on every machine: not the narrow one some of them write.
+  assert.equal(formatDateTime(later.startsAt, null, IN_UTC), 'Sun, Jan\u00a03, 6:30\u00a0PM');
+  // A reader whose language writes the hour without AM and PM gets it as their language writes it.
+  assert.equal(formatTime(party.startsAt, 0, { timeZone: 'UTC', locale: 'de-DE' }), '21:00');
+  assert.equal(formatDateTime(later.startsAt, null, { timeZone: 'UTC', locale: 'de-DE' }), 'So., 3. Jan., 18:30');
 });
 
 test('times: before paying, the hour of another place is said once more, and nothing where the hour is the reader\'s own', () => {
@@ -301,7 +349,7 @@ test('times: summer time that begins or ends between now and the start', () => {
   assert.ok(isLocalTime(saturday.startsAt, 60, IN_ZURICH) && !isLocalTime(monday.startsAt, 60, IN_ZURICH));
   // The reader's days are counted on the reader's own clock, also across the night the clocks change.
   assert.equal(dayLabel('2026-10-25T22:30:00.000Z', at('2026-10-24T21:30:00.000Z'), null, IN_ZURICH), 'Tomorrow');
-  assert.equal(dayLabel('2026-10-25T23:30:00.000Z', at('2026-10-24T21:30:00.000Z'), null, IN_ZURICH), 'Mon, Oct 26');
+  assert.equal(dayLabel('2026-10-25T23:30:00.000Z', at('2026-10-24T21:30:00.000Z'), null, IN_ZURICH), 'Mon, Oct\u00a026');
 
   // The place changes its clock and the reader does not: Christchurch goes from twelve hours ahead to thirteen on 27 September 2026.
   const then = at('2026-09-25T20:00:00.000Z');

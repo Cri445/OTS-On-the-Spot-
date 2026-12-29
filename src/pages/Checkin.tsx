@@ -54,7 +54,7 @@ export function Checkin() {
             <p className="muted">{error}</p>
             <p className="fineprint">Only the host can check a ticket in. If you're a guest, show this QR code to your host.</p>
             <Link to="/hosting" className="btn btn--ghost btn--block">
-              Go to my activities
+              Go to Hosting
             </Link>
           </>
         )}
