@@ -64,6 +64,8 @@ const FOUND = {
   'check tokyo': [{ display_name: 'Station square, Chiyoda, Tokyo, Japan', lat: '35.6812', lon: '139.7671', address: { country_code: 'jp' } }],
   // And one in Iran, where a price runs to nine digits.
   'check tehran': [{ display_name: 'Park gate, Tehran, Iran', lat: '35.6997', lon: '51.3380', address: { country_code: 'ir' } }],
+  // And one in a country whose name takes "the" in a sentence.
+  'check new york': [{ display_name: 'Union Square, New York, United States', lat: '40.7359', lon: '-73.9911', address: { country_code: 'us' } }],
 };
 // Far from every demo city, from the pin above and from every city the world's samples are put in (the nearest,
 // Ōsaka, is 230 km away): the middle of Kanazawa. A place with samples of the world would not offer to drop any.
@@ -176,6 +178,68 @@ async function insideScreen(page, locator, what) {
 async function onOneLine(locator, what) {
   const lines = await locator.evaluate((el) => new Set([...el.getClientRects()].map((r) => Math.round(r.top))).size > 1 || el.getBoundingClientRect().height > 1.9 * parseFloat(getComputedStyle(el).fontSize));
   check(!lines, `${what} is broken over more than one line`);
+}
+
+/**
+ * How many lines a phrase inside an element stands on, wherever its letters are kept: in one piece of text or in
+ * several, in the element itself or in what it holds. 0 where the element does not say it.
+ */
+function linesOfPhrase(locator, phrase) {
+  return locator.evaluate((el, wanted) => {
+    const letters = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) for (let i = 0; i < node.data.length; i++) letters.push({ node, i, ch: node.data[i] });
+    // Compared as the words, whatever kind of space lies between them.
+    const plain = (text) => text.replace(/[\u202f\u00a0\s]/g, ' ');
+    const from = plain(letters.map((letter) => letter.ch).join('')).indexOf(plain(wanted));
+    if (from < 0) return 0;
+    const tops = new Set();
+    for (const letter of letters.slice(from, from + wanted.length)) {
+      if (!letter.ch.trim()) continue;
+      const range = document.createRange();
+      range.setStart(letter.node, letter.i);
+      range.setEnd(letter.node, letter.i + 1);
+      const box = range.getBoundingClientRect();
+      // Letters of one line begin within a few pixels of one another, whatever their size.
+      if (![...tops].some((top) => Math.abs(top - box.top) < box.height / 2)) tops.add(box.top);
+    }
+    return tops.size;
+  }, phrase);
+}
+
+/** How bright a patch of the screen is on the scale contrast is worked out on: 0 for black, 1 for white, the mean of its pixels. */
+async function brightness(page, clip) {
+  const png = (await page.screenshot({ clip })).toString('base64');
+  return page.evaluate(async (data) => {
+    const picture = await createImageBitmap(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: 'image/png' }));
+    const canvas = new OffscreenCanvas(picture.width, picture.height);
+    const pen = canvas.getContext('2d');
+    pen.drawImage(picture, 0, 0);
+    const pixels = pen.getImageData(0, 0, picture.width, picture.height).data;
+    const linear = (level) => (level / 255 <= 0.03928 ? level / 255 / 12.92 : ((level / 255 + 0.055) / 1.055) ** 2.4);
+    let sum = 0;
+    for (let at = 0; at < pixels.length; at += 4) sum += 0.2126 * linear(pixels[at]) + 0.7152 * linear(pixels[at + 1]) + 0.0722 * linear(pixels[at + 2]);
+    return sum / (pixels.length / 4);
+  }, png);
+}
+
+/**
+ * How well each end of a button can be told from the page it stands on: the contrast between a patch just inside
+ * the end and the page right under it. 3:1 is what a control needs against what is next to it (WCAG 1.4.11).
+ */
+async function endsAgainstThePage(page, button) {
+  await button.scrollIntoViewIfNeeded();
+  // The pointer may lie on the button from the press before, and a button under the pointer is lit up.
+  await page.mouse.move(0, 0);
+  const box = await button.boundingBox();
+  const inside = (x) => ({ x: Math.round(x), y: Math.round(box.y + box.height / 2 - 5), width: 8, height: 10 });
+  const under = (x) => ({ x: Math.round(x), y: Math.round(box.y + box.height + 9), width: 8, height: 8 });
+  const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  const [left, right] = [box.x + 14, box.x + box.width - 22];
+  return {
+    left: contrast(await brightness(page, inside(left)), await brightness(page, under(left))),
+    right: contrast(await brightness(page, inside(right)), await brightness(page, under(right))),
+  };
 }
 
 /** The code an authenticator app would show for a key right now (RFC 6238). */
@@ -1995,6 +2059,248 @@ async function lookOf(page) {
   );
 }
 
+// ---- The pages: what stands where, at the widths between a phone and a laptop too ----
+
+/*
+ * These come last in a visit: they host one more activity as Demo and send two other members to it, and no check
+ * before them counts on what Demo hosts. Each leaves the visitor as Demo and the window at its own size.
+ */
+async function pageSteps(page, v, size, stamp) {
+  const title = `Long table ${size.name} ${stamp}`;
+  // Too long for one line of a ticket on any screen.
+  const address = 'Back room of the Old Tram Depot, 148 Harbour Road, second floor, through the green door beside the bakery';
+  let hosted = '';
+  /** The window at another size for as long as `look` takes. */
+  const atSize = async (width, height, look) => {
+    await page.setViewportSize({ width, height });
+    try {
+      await look();
+    } finally {
+      await page.setViewportSize(size.viewport);
+    }
+  };
+
+  await step('pages: the main button of an empty state stands out from the page at both of its ends', page, async () => {
+    await v.become('Demo');
+    await v.go(`/no-such-page-${stamp}`);
+    const button = page.locator('.empty .btn--primary');
+    await button.waitFor();
+    await noToasts(page);
+    const ends = await endsAgainstThePage(page, button);
+    check(ends.left >= 3 && ends.right >= 3, `"${(await button.innerText()).trim()}" should stand out from the page at both ends by 3:1 at least, it does by ${ends.left.toFixed(1)}:1 on the left and ${ends.right.toFixed(1)}:1 on the right`);
+  });
+
+  await step('pages: an activity keeps its hours on one line beside the join box on a small laptop, shows its age limit, and tells its host once how many spots are left', page, async () => {
+    await v.go('/wallet');
+    await page.getByRole('heading', { name: 'Wallet' }).waitFor();
+    await v.go('/host');
+    await page.locator('.moneyinput input').waitFor();
+    // What an earlier check left in the form comes back as a draft. This one starts from an empty form.
+    const startOver = page.getByRole('button', { name: 'Start over' });
+    if (await startOver.count()) await startOver.click();
+    await page.waitForFunction(() => !document.querySelector('.map-canvas--picker .pin-dot'));
+    await page.getByLabel('Title', { exact: true }).fill(title);
+    await page.getByRole('radio', { name: 'Party', exact: true }).click();
+    await page.getByRole('radio', { name: /Lively/ }).click();
+    await page.locator('.map-canvas--picker').click({ position: { x: 150, y: 150 } });
+    await page.locator('.map-canvas--picker .pin-dot').waitFor();
+    await page.waitForFunction((label) => [...document.querySelectorAll('label.field')].some((f) => f.querySelector('span')?.textContent === label && f.querySelector('input')?.value), 'Address or meeting point');
+    await page.getByLabel('Address or meeting point').fill(address);
+    await page.locator('.moneyinput input').fill('12');
+    await page.getByRole('radio', { name: /ID-verified only/ }).click();
+    await page.getByRole('button', { name: '18+' }).click();
+    await page.getByRole('button', { name: /^Continue/ }).click();
+    await page.getByRole('dialog', { name: 'Put it on the map' }).getByRole('button', { name: /Pay .* & publish/ }).click();
+    await page.getByRole('heading', { level: 1, name: title }).waitFor();
+    hosted = v.here();
+    await noToasts(page);
+
+    // The age limit in the corner of the picture: its figures against the pill they stand on.
+    const age = await page.locator('.hero .tag--age').evaluate((tag) => {
+      const levels = (colour) => (colour.match(/[\d.]+/g) ?? []).map(Number);
+      const linear = (level) => (level / 255 <= 0.03928 ? level / 255 / 12.92 : ((level / 255 + 0.055) / 1.055) ** 2.4);
+      const light = ([r, g, b]) => 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+      const style = getComputedStyle(tag);
+      const [ink, pill] = [levels(style.color), levels(style.backgroundColor)];
+      // A pill that lets the picture through is as light as what shows through it: take it over white, the lightest there is in that corner.
+      const alpha = pill[3] ?? 1;
+      const solid = pill.slice(0, 3).map((level) => level * alpha + 255 * (1 - alpha));
+      const [a, b] = [light(ink), light(solid)];
+      return { text: tag.textContent, contrast: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) };
+    });
+    check(age.text === '18+' && age.contrast >= 4.5, `the age limit "${age.text}" should read on its pill at 4.5:1 at least, it does at ${age.contrast.toFixed(1)}:1`);
+
+    // The host's box: how many are in, and what is left said once.
+    const box = page.locator('.joinbox');
+    const heading = (await box.getByRole('heading').innerText()).trim();
+    check(/^\d+ of \d+ going$/.test(heading), `the host's box should say how many of how many are going, it says "${heading}"`);
+    const said = ((await box.innerText()).match(/spots? left/g) ?? []).length;
+    check(said === 1, `the host's box says how many spots are left ${said} times`);
+
+    // Between a tablet and a laptop the join box still stands beside the facts, and each fact keeps its line.
+    const when = (await page.locator('.facts dd').first().evaluate((dd) => dd.firstChild?.textContent ?? '')).trim();
+    const looks = async (what) => {
+      await fitsScreen(page, `the activity page ${what}`);
+      for (const fact of await page.locator('.facts > div').all()) await insideScreen(page, fact, `a fact of the activity ${what}`);
+      const lines = await linesOfPhrase(page.locator('.facts dd').first(), when);
+      check(lines === 1, `${what} "${when}" stands on ${lines} lines`);
+    };
+    if (v.phone) await looks('on a phone');
+    else {
+      for (const width of [880, 1000, 1080]) {
+        await atSize(width, 800, async () => {
+          const [head, side] = [await page.locator('.detail__head').boundingBox(), await page.locator('.detail__side').boundingBox()];
+          check(side.x > head.x + head.width, `at ${width} px the join box should still stand beside the facts`);
+          await looks(`at ${width} px`);
+        });
+      }
+    }
+  });
+
+  await step('pages: the door list fits the smallest phone, its code field shows its whole hint, and "Check in" stands out from the page', page, async () => {
+    check(hosted, 'needs the activity hosted in the check before this one');
+    await v.go(`${hosted}/door`);
+    const field = page.getByLabel('Ticket code');
+    await field.waitFor();
+    await page.getByRole('button', { name: 'Add sample guests' }).first().click();
+    await page.locator('.door li').first().waitFor();
+    await noToasts(page);
+    // One guest has arrived: the button of that row says the hour, and is the widest a row can hold.
+    await page.locator('.door li').first().getByRole('button', { name: 'Check in' }).click();
+    await page.locator('.door li.is-in').first().waitFor();
+    const fits = async (what) => {
+      await fitsScreen(page, `the door list ${what}`);
+      for (const piece of await page.locator('.page > *, .door li, .door li button').all()) await insideScreen(page, piece, `a piece of the door list ${what}`);
+      const hint = await field.evaluate((input) => {
+        const pen = document.createElement('canvas').getContext('2d');
+        const style = getComputedStyle(input);
+        pen.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        return { text: input.placeholder, needs: pen.measureText(input.placeholder).width, has: input.clientWidth };
+      });
+      check(hint.text.includes('Ticket code') && hint.needs <= hint.has, `${what} the hint "${hint.text}" needs ${Math.round(hint.needs)} px and the field has ${Math.round(hint.has)}`);
+    };
+    await fits(v.phone ? 'on a phone' : 'on a laptop');
+    if (v.phone) await atSize(320, 568, () => fits('at 320 px'));
+    // The example of a code is still on the page, for whoever has never seen one.
+    check((await page.locator('.page .fineprint', { hasText: 'ABCD-2345' }).count()) === 1, 'the door list no longer shows what a ticket code looks like');
+    // With a code typed the button can be pressed, and then it has to be told from the page behind it.
+    await field.fill('ABCD2345');
+    const press = page.locator('.checkin').getByRole('button', { name: 'Check in' });
+    check(await press.isEnabled(), 'with a code typed "Check in" should be ready to press');
+    const ends = await endsAgainstThePage(page, press);
+    check(ends.left >= 3 && ends.right >= 3, `"Check in" should stand out from the page at both ends by 3:1 at least, it does by ${ends.left.toFixed(1)}:1 on the left and ${ends.right.toFixed(1)}:1 on the right`);
+    await field.fill('');
+  });
+
+  await step('pages: the line under the title of a group breaks between its pieces, never inside the price or the spots', page, async () => {
+    check(hosted, 'needs the activity hosted two checks before this one');
+    await v.become('Sam');
+    try {
+      await v.go(hosted);
+      await page.getByRole('button', { name: /Party up with friends/ }).click();
+      const card = page.locator('.lobby__activity');
+      await card.waitFor();
+      const line = card.locator('.muted');
+      const said = (await line.innerText()).replace(/\s+/g, ' ').trim();
+      // The last two of its pieces: "$12 each" and "7 spots left". (The first, the day and the hour, may say "· in 2 h" itself.)
+      const [price, spots] = said.split(' · ').slice(-2);
+      check(/ each$/.test(price ?? '') && /^\d+ spots? left$/.test(spots ?? ''), `the line under the title should end with the price for each and the spots left, it says "${said}"`);
+      // The card is made narrower step by step, down to where the line needs three lines: at none of the widths is a piece torn.
+      const full = (await card.boundingBox()).width;
+      try {
+        for (let width = Math.min(full, 400); width >= 250; width -= 4) {
+          await card.evaluate((el, w) => void (el.style.width = `${w}px`), width);
+          for (const piece of [price, spots]) {
+            const lines = await linesOfPhrase(line, piece);
+            check(lines === 1, `in a card of ${width} px "${piece}" is torn over ${lines} lines`);
+          }
+        }
+      } finally {
+        await card.evaluate((el) => void (el.style.width = ''));
+      }
+      // The group is given up again: Sam goes to this activity alone in the check after this one.
+      await page.getByRole('button', { name: 'Dissolve the group' }).click();
+      await page.locator('.joinbox').waitFor();
+      await noToasts(page);
+    } finally {
+      await v.become('Demo');
+    }
+  });
+
+  await step('pages: on a ticket a long address stands beside its pin, and a wallet entry keeps its date in sight', page, async () => {
+    check(hosted, 'needs the activity hosted three checks before this one');
+    await v.become('Sam');
+    try {
+      await v.go(hosted);
+      await page.getByRole('button', { name: /^Join · / }).click();
+      await page.getByRole('dialog', { name: 'Get your spot' }).getByRole('button', { name: /^Pay / }).click();
+      await page.locator('.joinbox--in').waitFor();
+      await noToasts(page);
+      await v.go('/tickets');
+      const ticket = page.locator('.ticket', { has: page.locator('.ticket__title', { hasText: title }) });
+      await ticket.waitFor();
+      const where = ticket.locator('.ticket__fact', { hasText: 'Harbour Road' });
+      // The pin and the first word of the address are on one line: the address did not go under the pin as a whole.
+      const beside = await where.evaluate((fact) => {
+        const pin = fact.querySelector('svg').getBoundingClientRect();
+        const walker = document.createTreeWalker(fact, NodeFilter.SHOW_TEXT);
+        let node = walker.nextNode();
+        while (node && !node.data.trim()) node = walker.nextNode();
+        const range = document.createRange();
+        range.setStart(node, node.data.search(/\S/));
+        range.setEnd(node, node.data.search(/\S/) + 1);
+        const first = range.getBoundingClientRect();
+        return { pin: [Math.round(pin.top), Math.round(pin.bottom)], word: [Math.round(first.top), Math.round(first.bottom)], level: first.top < pin.bottom && first.bottom > pin.top && first.left > pin.right };
+      });
+      check(beside.level, `the address of the ticket should begin beside its pin: the pin lies from ${beside.pin[0]} to ${beside.pin[1]} px down the screen, the first word from ${beside.word[0]} to ${beside.word[1]}`);
+      check((await where.getByRole('link', { name: 'Directions' }).count()) === 1, 'the ticket lost its link to directions');
+      await fitsScreen(page, 'the tickets page');
+
+      await v.go('/wallet');
+      const entry = page.locator('.entries li', { hasText: title }).first();
+      await entry.waitFor();
+      // The hour the ticket was paid at: every letter of it lies inside the row and inside whatever cuts its line short.
+      const date = await entry.evaluate((row) => {
+        const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const found = /\d{1,2}:\d{2}/.exec(node.data);
+          if (!found) continue;
+          const range = document.createRange();
+          range.setStart(node, found.index);
+          range.setEnd(node, node.data.length);
+          const box = range.getBoundingClientRect();
+          for (let around = node.parentElement; around; around = around === row ? null : around.parentElement) {
+            const frame = around.getBoundingClientRect();
+            if (box.right > frame.right + 1 || box.left < frame.left - 1) return { said: node.data, cut: around.className || around.tagName };
+          }
+          return { said: node.data, cut: null };
+        }
+        return { said: null, cut: null };
+      });
+      check(date.said !== null, 'the wallet entry of the ticket says no hour');
+      check(date.cut === null, `the date of the wallet entry, "${date.said}", runs out of its line and is cut off (by "${date.cut}")`);
+      await fitsScreen(page, 'the wallet');
+    } finally {
+      await v.become('Demo');
+    }
+  });
+
+  await step('pages: the host form names a country that takes "the" with it', page, async () => {
+    await v.go('/wallet');
+    await page.getByRole('heading', { name: 'Wallet' }).waitFor();
+    await v.go('/host');
+    await page.locator('.moneyinput input').waitFor();
+    const startOver = page.getByRole('button', { name: 'Start over' });
+    if (await startOver.count()) await startOver.click();
+    await page.waitForFunction(() => !document.querySelector('.map-canvas--picker .pin-dot'));
+    await v.pinAt('check new york');
+    const note = page.locator('#price-money');
+    await page.waitForFunction(() => /Your pin is in/.test(document.querySelector('#price-money')?.textContent ?? ''));
+    const said = (await note.innerText()).replace(/\s+/g, ' ').trim();
+    check(said === 'Your pin is in the United States, so guests pay in US dollars.', `with the pin in New York the form says "${said}"`);
+  });
+}
+
 // ---- The static demo, once per screen size ---------------------------------
 
 async function demoVisit(browser, size) {
@@ -3471,6 +3777,11 @@ async function demoVisit(browser, size) {
     await password.fill(PASSWORD);
     await setup.getByRole('button', { name: 'Continue' }).click();
     const key = await setup.locator('code.secret').innerText();
+    // Typed by hand, it is read group by group: a group of four on two lines reads as two.
+    const groups = key.trim().split(/\s+/);
+    check(groups.length >= 4 && groups.every((group) => group.length <= 4), `the key should be shown in groups of four, it is "${key}"`);
+    for (const group of new Set(groups)) check((await linesOfPhrase(setup.locator('code.secret'), group)) === 1, `the group "${group}" of the key "${key}" is split over two lines`);
+    await insideScreen(page, setup.locator('code.secret'), 'the key for the authenticator app');
     await setup.getByLabel('The 6-digit code the app shows').fill(authenticatorCode(key));
     await setup.getByRole('button', { name: 'Turn on' }).click();
     const codes = page.getByRole('dialog', { name: 'Save your recovery codes' });
@@ -3679,6 +3990,8 @@ async function demoVisit(browser, size) {
     await page.keyboard.press('Escape');
     await guide.waitFor({ state: 'detached' });
   });
+
+  await pageSteps(page, v, size, stamp);
 
   await context.close();
 }
