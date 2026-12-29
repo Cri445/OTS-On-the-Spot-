@@ -3514,11 +3514,28 @@ textarea.input {
   min-width: 0;
 }
 
-.entries .muted {
+/* What an entry was for, and when. Only what it was for is cut short where the line is too long: cut as one, the
+   line lost its end first, and that was the date. */
+.entries__about {
+  display: flex;
+  min-width: 0;
   font-size: 13px;
+}
+
+.entries__memo {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.entries__when {
+  flex: none;
+  white-space: nowrap;
+}
+
+.entries__when::before {
+  content: '\00a0· ';
 }
 
 .entries__icon {
@@ -4471,6 +4488,16 @@ a.hostline:hover strong {
   .hostrow,
   .payout {
     flex-wrap: wrap;
+  }
+
+  /* Beside the amount there is room for the date or for what the entry was for, not for both. */
+  .entries__about {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .entries__when::before {
+    content: none;
   }
 
   .hostrow__actions {
