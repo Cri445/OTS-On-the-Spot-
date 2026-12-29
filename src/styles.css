@@ -2269,10 +2269,12 @@ textarea.input {
   transform: translate(-50%, calc(-100% - 7px)) scale(1.14);
 }
 
+/* A selected pin that stands on the mark of a group is raised to the rim of that mark (--lift: the map says by how much). */
 .pin-anchor.is-selected .pin {
   --pin: var(--ink);
   background: var(--ink);
   color: #fff;
+  transform: translate(-50%, calc(-100% - 7px - var(--lift, 0px))) scale(1.14);
 }
 
 /* On the dark selected pin the icon takes the light blue a featured pin has: the dark tone of a vibe cannot be read there. */
@@ -2347,6 +2349,189 @@ textarea.input {
   .pin-mini {
     --reach: min(22px, var(--near, 22px));
   }
+}
+
+/* Places that stand too close together to tell apart share one round mark (the map decides which: see pin-groups.ts).
+   It is drawn as the globe draws its own (globe.css): the number of what it stands for on a white disc, in a ring that
+   is shared out between their vibes. A press flies in to them, and the group falls apart. Leaflet gives the mark its
+   size, which grows with the digits of its number. */
+.pin-group {
+  display: grid;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+/* It takes a press a little beyond its rim: as far as the map says the next mark leaves room (--more). */
+.pin-group::before {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * min(var(--more, 0px), 3px));
+  border-radius: 50%;
+}
+
+.pin-group__disc {
+  position: relative;
+  display: grid;
+  padding: 3.5px;
+  border-radius: 50%;
+  background: var(--ring, var(--ink));
+  box-shadow:
+    0 0 0 1.5px #fff,
+    0 2px 8px rgba(7, 12, 46, 0.32);
+  transition: transform 0.12s;
+}
+
+.pin-group b {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #fff;
+  color: var(--ink);
+  font: 700 12.5px/1 var(--font-display);
+  letter-spacing: -0.01em;
+}
+
+/* With something featured among them the number wears the brand, as the price of a featured pin does: white on the deep end of the fade. */
+.pin-group.has-featured b {
+  background: var(--navy);
+  color: #fff;
+}
+
+.pin-group:hover .pin-group__disc,
+.pin-group:focus-visible .pin-group__disc,
+.pin-group.is-hover .pin-group__disc,
+.pin-group.is-open .pin-group__disc {
+  transform: scale(1.14);
+}
+
+/* The group that holds the activity a card of the list is pointed at, or whose own list is open: a dark ring around the white one. */
+.pin-group.is-hover .pin-group__disc,
+.pin-group.is-open .pin-group__disc {
+  box-shadow:
+    0 0 0 1.5px #fff,
+    0 0 0 4.5px var(--ink),
+    0 2px 8px rgba(7, 12, 46, 0.32);
+}
+
+.pin-group:focus-visible {
+  z-index: 100000 !important;
+  outline: none;
+}
+
+.pin-group:focus-visible .pin-group__disc {
+  outline: 3px solid var(--info);
+  outline-offset: 3px;
+}
+
+@media (pointer: coarse) {
+  .pin-group::before {
+    inset: calc(-1 * min(var(--more, 0px), 8px));
+  }
+}
+
+/* The activities of a group that no zoom can part, to choose one from: a small card beside the mark. A light surface of
+   its own: it sets the dark text itself (see "Light surfaces"). On a phone the same list is in a sheet (PinList in maps.tsx). */
+.pin-list {
+  --text: var(--ink);
+  --text-soft: var(--ink-soft);
+  --text-muted: var(--muted);
+  --calm-text: #06626b;
+  --lively-text: #4d25c4;
+  --active-text: #b0330f;
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  width: min(330px, calc(100% - 20px));
+  max-height: min(372px, calc(100% - 20px));
+  padding: 14px 8px 8px;
+  border-radius: 24px;
+  background: var(--card);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  outline: none;
+  animation: fade 0.14s;
+}
+
+.pin-list h2 {
+  padding: 0 10px 8px;
+  font-size: 15.5px;
+}
+
+.pin-list__items {
+  display: grid;
+  gap: 2px;
+  overflow-y: auto;
+}
+
+.pin-list__item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 16px;
+  background: none;
+  color: var(--text);
+  text-align: left;
+}
+
+.pin-list__item:hover {
+  background: var(--spot-wash);
+}
+
+.pin-list__icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+}
+
+.pin-list__icon--calm {
+  background: var(--calm-wash);
+  color: var(--calm-text);
+}
+
+.pin-list__icon--lively {
+  background: var(--lively-wash);
+  color: var(--lively-text);
+}
+
+.pin-list__icon--active {
+  background: var(--active-wash);
+  color: var(--active-text);
+}
+
+.pin-list__what {
+  display: grid;
+  min-width: 0;
+}
+
+.pin-list__what strong {
+  overflow: hidden;
+  font: 700 14.5px/1.3 var(--font-display);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pin-list__what span {
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+.pin-list__price {
+  font: 700 14px/1.2 var(--font-display);
+}
+
+/* In the sheet the lines reach to its edges, as its own padding already keeps them clear of them. */
+.modal .pin-list__items {
+  margin: 0 -10px;
 }
 
 .pin-dot {
