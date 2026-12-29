@@ -2232,8 +2232,117 @@ async function pageSteps(page, v, size, stamp) {
     }
   });
 
-  await step('pages: on a ticket a long address stands beside its pin, and a wallet entry keeps its date in sight', page, async () => {
+  await step('pages: no hour of an activity is torn from its AM or PM, no line of a fact begins with the dash or ends in a scrap, at any width', page, async () => {
     check(hosted, 'needs the activity hosted three checks before this one');
+    // As a guest: the box for joining then says until when a ticket can be given back, which is one more hour on the page.
+    await v.become('Sam');
+    try {
+      await v.go(hosted);
+      await page.locator('.joinbox').waitFor();
+      await page.locator('.facts dd').first().waitFor();
+      const looks = async (width) => {
+        const found = await page.evaluate(() => {
+          const out = { hours: 0, torn: [], dash: [], scraps: [], lines: 0 };
+          /** The lines a piece of text stands on, from the top: where each begins and ends. */
+          const linesOf = (range) => {
+            const lines = new Map();
+            for (const box of range.getClientRects()) {
+              if (!box.width) continue;
+              const top = [...lines.keys()].find((t) => Math.abs(t - box.top) < box.height / 2) ?? box.top;
+              const line = lines.get(top) ?? { left: box.left, right: box.right };
+              lines.set(top, { left: Math.min(line.left, box.left), right: Math.max(line.right, box.right) });
+            }
+            return [...lines.entries()].sort((a, b) => a[0] - b[0]).map(([, line]) => line);
+          };
+          for (const part of document.querySelectorAll('.facts, .joinbox')) {
+            const walker = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+              const hour = /\d{1,2}:\d{2}[\s\u202f\u00a0]?[AP]M/g;
+              for (let m = hour.exec(node.data); m; m = hour.exec(node.data)) {
+                const range = document.createRange();
+                range.setStart(node, m.index);
+                range.setEnd(node, m.index + m[0].length);
+                out.hours += 1;
+                if (linesOf(range).length > 1) out.torn.push(`"${m[0]}" in "${node.data.trim()}"`);
+              }
+              // The dash between two hours: the letter before it is on its line.
+              const dash = node.data.indexOf('–');
+              if (dash > 1) {
+                const range = document.createRange();
+                range.setStart(node, dash - 2);
+                range.setEnd(node, dash + 1);
+                if (linesOf(range).length > 1) out.dash.push(`"${node.data.trim()}"`);
+              }
+            }
+          }
+          // What a fact says, and the small line under it: where it needs more than one line, the last is no scrap.
+          for (const dd of document.querySelectorAll('.facts dd')) {
+            for (const node of [dd.firstChild, dd.querySelector('small')?.lastChild]) {
+              if (!node || node.nodeType !== Node.TEXT_NODE || !node.data.trim()) continue;
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              const widths = linesOf(range).map((line) => line.right - line.left);
+              out.lines = Math.max(out.lines, widths.length);
+              if (widths.length > 1 && widths[widths.length - 1] < Math.max(...widths) / 3) out.scraps.push(`"${node.data.trim()}" ends in a line of ${Math.round(widths[widths.length - 1])} px under one of ${Math.round(Math.max(...widths))}`);
+            }
+          }
+          return out;
+        });
+        // The start and the end at the least, or nothing was looked at.
+        check(found.hours >= 2, `at ${width} px the activity page shows ${found.hours} hours, it should show when it starts and when it ends`);
+        check(!found.torn.length, `at ${width} px an hour is torn over two lines: ${found.torn.join('; ')}`);
+        check(!found.dash.length, `at ${width} px a line begins with the dash between two hours: ${found.dash.join('; ')}`);
+        check(!found.scraps.length, `at ${width} px a fact ends in a scrap of a line: ${found.scraps.join('; ')}`);
+        return found.lines;
+      };
+      let most = 0;
+      for (const width of v.phone ? [320, 360, 390] : [768, 900, 1081, 1180, 1280, 1440, 1920]) {
+        await atSize(width, 800, async () => {
+          most = Math.max(most, await looks(width));
+        });
+      }
+      // Three across beside the join box, a fact has to break somewhere: if none did, nothing above was put to the test.
+      if (!v.phone) check(most > 1, 'at none of the widths a fact of the activity needed a second line, so this check has shown nothing');
+    } finally {
+      await v.become('Demo');
+    }
+  });
+
+  await step('pages: the payment sheet says the name of a card on one line and what the card does on one line, on the narrowest phone too', page, async () => {
+    check(hosted, 'needs the activity hosted four checks before this one');
+    await v.become('Sam');
+    try {
+      await v.go(hosted);
+      await page.getByRole('button', { name: /^Join · / }).click();
+      const sheet = page.getByRole('dialog', { name: 'Get your spot' });
+      await sheet.waitFor();
+      const cards = sheet.locator('.method');
+      check((await cards.count()) >= 2, 'the payment sheet of the demo should offer two cards');
+      const looks = async (what) => {
+        for (const card of await cards.all()) {
+          const [name, does] = [(await card.locator('.method__label').innerText()).trim(), (await card.locator('.method__hint').innerText()).trim()];
+          check(name && does, `a card of the payment sheet has no name or says nothing about itself ${what}`);
+          const [nameLines, doesLines] = [await linesOfPhrase(card, name), await linesOfPhrase(card, does)];
+          check(nameLines === 1, `${what} the name of the card "${name}" stands on ${nameLines} lines`);
+          check(doesLines === 1, `${what} "${does}" under the card "${name}" stands on ${doesLines} lines`);
+          await insideScreen(page, card, `the card "${name}" ${what}`);
+        }
+        await fitsScreen(page, `the payment sheet ${what}`);
+      };
+      await looks(v.phone ? 'on a phone' : 'on a laptop');
+      if (v.phone) await atSize(320, 568, () => looks('at 320 px'));
+      // The second card can still be picked, by its name.
+      await sheet.getByRole('radio', { name: /0002/ }).check();
+      check(await cards.nth(1).evaluate((card) => card.classList.contains('is-on')), 'the second card was pressed and is not the one picked');
+      await page.keyboard.press('Escape');
+      await sheet.waitFor({ state: 'detached' });
+    } finally {
+      await v.become('Demo');
+    }
+  });
+
+  await step('pages: on a ticket a long address stands beside its pin, and a wallet entry keeps its date in sight', page, async () => {
+    check(hosted, 'needs the activity hosted five checks before this one');
     await v.become('Sam');
     try {
       await v.go(hosted);
