@@ -132,17 +132,13 @@ async function openWindow(browser, { tilesUnreachable = false, firstTileFails = 
 /** Go to a screen by its in-app path. Only for builds that keep the screen after the "#". */
 const go = (page, appPath) => page.evaluate((to) => void (window.location.hash = to), appPath);
 
+// Every mark of a map: the pin of an activity that stands by itself, or the round mark of some that stand close together.
 const pins = (scope) => scope.locator('.leaflet-marker-icon');
-/** How many pins stand on the part of the world the map shows. The map also keeps the ones a little beyond its edge. */
-const pinsInView = (scope) =>
-  scope.locator('.explore__map').evaluate((map) => {
-    const edge = map.getBoundingClientRect();
-    const within = (pin) => {
-      const at = pin.getBoundingClientRect();
-      return at.left >= edge.left && at.left <= edge.right && at.top >= edge.top && at.top <= edge.bottom;
-    };
-    return [...map.querySelectorAll('.leaflet-marker-icon')].filter(within).length;
-  });
+/**
+ * How many activities have their mark on the part of the world the map shows: a pin of their own, or a number
+ * they share with their neighbours. The map also keeps the marks a little beyond its edge.
+ */
+const pinsInView = async (scope) => (await pinsOnMap(scope)).inView;
 const nav = (scope, name) => scope.locator('.topnav').getByRole('link', { name, exact: true });
 const stat = (scope, label) => scope.locator('.stat', { hasText: label }).locator('.stat__value');
 
@@ -326,7 +322,8 @@ async function fullVisit(browser) {
   await step('the map shows pins', page, async () => {
     await page.goto(baseUrl);
     await waitForMap(page);
-    check((await pins(page).count()) >= 5, 'expected at least five pins on the map');
+    const marked = (await pinsOnMap(page)).count;
+    check(marked >= 5, `expected marks for at least five activities on the map, there are marks for ${marked}`);
     check(await page.evaluate(() => typeof window.otsDemo?.skipTime === 'function'), 'the demo controls are missing');
   });
 
@@ -1003,8 +1000,10 @@ async function offlineMapVisit(browser) {
         const view = await jumpTo(city, [12, 13, 14]);
         // The pins come a moment after the map has landed: wait for those of this city.
         let seen = await pinsOnMap(page);
-        for (const until = Date.now() + 10_000; Date.now() < until && (seen.pins.length < 20 || seen.hidden.length > 0); await sleep(150)) seen = await pinsOnMap(page);
-        check(seen.pins.length >= 20, `after the jump to ${city.name} the map of a phone has ${seen.pins.length} pins`);
+        for (const until = Date.now() + 10_000; Date.now() < until && (seen.count < 20 || seen.hidden.length > 0); await sleep(150)) seen = await pinsOnMap(page);
+        // On a phone some of them stand too close together for a mark each and share a number: counted is what the marks stand for.
+        check(seen.count >= 20 && new Set(seen.ids).size === seen.count, `after the jump to ${city.name} the marks on the map of a phone stand for ${seen.count} activities, ${new Set(seen.ids).size} different ones`);
+        check(seen.stacked.length === 0, `after the jump to ${city.name} on a phone (zoom ${view.zoom}) marks lie on each other: ${seen.stacked.join('; ')}`);
         check(seen.hidden.length === 0, `after the jump to ${city.name} on a phone (zoom ${view.zoom}): ${seen.hidden.join('; ')}`);
         const lines = 1 - (await shareOfColours(page, PLAIN_COLOURS, [city.lat, city.lng]));
         check(lines >= ALL_STREETS_SHARE, `expected every street of ${city.name} on the map a phone lands on (zoom ${view.zoom}), but only ${(lines * 100).toFixed(0)}% around its centre is lines and names`);
@@ -1126,7 +1125,7 @@ async function offlineMapVisit(browser) {
     // "There" is the nearest place with something on, seen from close up, with its pins on the map again.
     const there = await flatAtRest(page);
     const back = await pinsInView(page);
-    check(there.zoom >= 10 && back >= 1, `"Take me there" should end close to the nearest activities, it ended on zoom ${there.zoom} with ${back} pins`);
+    check(there.zoom >= 10 && back >= 1, `"Take me there" should end close to the nearest activities, it ended on zoom ${there.zoom} with marks for ${back} activities in view`);
     const busy = await longestBusy();
     check(busy <= BUSY_MS, `the page was busy for ${busy} ms in one go on the way back to the activities`);
   });
@@ -2080,7 +2079,8 @@ async function worldVisit(browser) {
     await page.goto(baseUrl);
     await waitForMap(page);
     await page.locator('.topbar__me').waitFor();
-    check((await pins(page).count()) === SAMPLES_PER_DEMO_CITY, `the map should open on its own city with ${SAMPLES_PER_DEMO_CITY} activities, it shows ${await pins(page).count()}`);
+    const opened = await pinsOnMap(page);
+    check(opened.count === SAMPLES_PER_DEMO_CITY && new Set(opened.ids).size === opened.count, `the map should open on its own city with ${SAMPLES_PER_DEMO_CITY} activities, its marks stand for ${opened.count}`);
     first = await pinsOfTheWorld();
     checkWorld(first, 'a new demo');
     // Seen from this far, neighbours stand together under one mark with their number on it.
@@ -2104,7 +2104,13 @@ async function worldVisit(browser) {
       await jump.selectOption(city.id);
       await page.waitForFunction((count) => document.querySelector('.listhead h1')?.textContent.startsWith(`${count} activities`), SAMPLES_PER_DEMO_CITY);
       await sleep(600);
-      const titles = await pins(page).evaluateAll((anchors) => anchors.map((anchor) => anchor.title));
+      // On its way to the city the map passes zooms from which neighbours share a number: what counts is what stands there once it has landed.
+      await flatAtRest(page);
+      await page.waitForFunction((count) => document.querySelector('.listhead h1')?.textContent.startsWith(`${count} activities`), SAMPLES_PER_DEMO_CITY);
+      // What the marks stand for: a pin says so itself, and what shares a number is named by its card in the list.
+      const seen = await pinsOnMap(page);
+      const shared = seen.groups.flatMap((group) => group.ids);
+      const titles = [...seen.pins.map((pin) => pin.title), ...(await Promise.all(shared.map((id) => page.locator(`#card-${id} h3`).textContent()))).map((title) => title.trim())];
       const strangers = titles.filter((title) => cityInTitle(title, cities));
       check(titles.length === SAMPLES_PER_DEMO_CITY && strangers.length === 0, `${city.name} should have its ${SAMPLES_PER_DEMO_CITY} activities around it, it has ${titles.length}${strangers.length ? `, among them "${strangers[0]}"` : ''}`);
     }

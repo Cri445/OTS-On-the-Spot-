@@ -7,7 +7,7 @@ import type { ActivitySummary } from '../../shared/types';
 import { api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
 import { ActivityCard } from '../components/ActivityCard';
-import { ExploreMap, type Bounds, type Covered, type ExploreMapHandle, type MapView } from '../components/maps';
+import { ExploreMap, marksOnMap, type Bounds, type Covered, type ExploreMapHandle, type MapView } from '../components/maps';
 import { CategoryGlyph, VibeGlyph } from '../components/glyphs';
 import { Empty, Modal, Spinner, cx } from '../components/ui';
 import { elsewhereLine, nearestPlace } from '../lib/elsewhere';
@@ -85,6 +85,17 @@ function toQuery(f: Filters, currency: string): string {
 }
 
 const inside = (b: Bounds) => (a: LatLng) => a.lat >= b.south && a.lat <= b.north && a.lng >= b.west && a.lng <= b.east;
+
+/**
+ * The activities whose mark is in view on the flat map. One that stands by itself is where its pin is; those
+ * that stand too close together to tell apart share a round mark with their number in the middle of them, and
+ * are in view when that mark is. So the list names what the marks on the map stand for, and the two counts agree.
+ */
+function markedIn(activities: ActivitySummary[], bounds: Bounds, zoom: number, selectedId: number | null): ActivitySummary[] {
+  const markOf = new Map<number, LatLng>();
+  for (const group of marksOnMap(activities, zoom, selectedId).groups) for (const id of group.ids) markOf.set(id, group);
+  return activities.filter((a) => inside(bounds)(markOf.get(a.id) ?? a));
+}
 
 /**
  * The part of the world to ask the server for: what the map shows and half a
@@ -192,9 +203,14 @@ export function Explore() {
   const fromGlobe = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [bounds, setBounds] = useState<Bounds | null>(null);
+  /** The zoom of the flat map at those bounds: which activities share a mark depends on it. */
+  const [zoom, setZoom] = useState<number | null>(null);
   // The view the list on screen was loaded for. After the map moves, the list is out of date until the next answer.
   const [shownFor, setShownFor] = useState<Bounds | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  /** The selection as it is right now, for a question that was asked before it changed. */
+  const selectedNow = useRef(selectedId);
+  selectedNow.current = selectedId;
   const [hoverId, setHoverId] = useState<number | null>(null);
   const [view, setView] = useState<'map' | 'list'>(leftAt?.listUp ? 'list' : 'map');
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -249,7 +265,7 @@ export function Explore() {
       const here = await ask(areaAround(bounds));
       if (mine !== request.current) return;
       // Nothing in view: look everywhere once, so the list can say what there is elsewhere and take the visitor there.
-      const far = here.some(inside(bounds)) ? [] : await ask();
+      const far = (zoom === null ? here.filter(inside(bounds)) : markedIn(here, bounds, zoom, selectedNow.current)).length ? [] : await ask();
       if (mine !== request.current) return;
       setActivities(here);
       setElsewhere(far);
@@ -258,7 +274,7 @@ export function Explore() {
     } catch (err) {
       if (mine === request.current) setError(errorMessage(err));
     }
-  }, [query, question, bounds, onGlobe]);
+  }, [query, question, bounds, zoom, onGlobe]);
   const load = useCallback(() => look(false), [look]);
 
   // Reload shortly after the filters or the map settle, and keep spots and times fresh while the map is open.
@@ -274,8 +290,8 @@ export function Explore() {
   const inView = useMemo(() => {
     if (!activities) return [];
     if (!bounds) return activities;
-    return activities.filter(inside(bounds));
-  }, [activities, bounds]);
+    return zoom === null ? activities.filter(inside(bounds)) : markedIn(activities, bounds, zoom, selectedId);
+  }, [activities, bounds, zoom, selectedId]);
   // The map has moved and the answer for the new view is still on its way.
   const moved = bounds !== shownFor;
   // With nothing in view: the nearest place where something is on, for "Take me there".
@@ -552,6 +568,7 @@ export function Explore() {
           onViewChange={(v, b) => {
             memory.view = v;
             setBounds(b);
+            setZoom(v.zoom);
             // A new view is a new attempt: an earlier failure says nothing about it.
             setError(null);
             if (fromGlobe.current && everywhere) {
