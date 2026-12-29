@@ -1449,9 +1449,36 @@ textarea.input {
   background: var(--tri-page), var(--grad-deep);
   color: #fff;
   /* A line of baby blue light along the foot sets the bar off from the galaxy behind it. */
-  box-shadow:
-    inset 0 -1px 0 rgba(184, 227, 255, 0.34),
-    0 14px 34px -14px rgba(63, 139, 245, 0.55);
+  box-shadow: inset 0 -1px 0 rgba(184, 227, 255, 0.34);
+}
+
+/* And a glow of blue light falls from under the foot onto the galaxy. It lies behind the page, not over it. As a
+   shadow of the bar itself it lay on whatever scrolled past, and words within a finger's width of the bar lost a
+   third of their contrast in it: muted ink on a white card fell from 5.4:1 to 3.4:1. Behind the page it lights the
+   galaxy alone; a card that passes covers it. Words that stand on the galaxy itself are light and now have a
+   brighter ground there, so the glow is held back on the left, where the galaxy is bright already and its muted
+   words have little to spare. */
+.shell::before,
+.shell::after {
+  content: '';
+  position: fixed;
+  z-index: -1;
+  left: 14px;
+  right: 14px;
+  background: linear-gradient(90deg, rgba(63, 139, 245, 0.22) 0%, rgba(63, 139, 245, 0.55) 46%);
+  pointer-events: none;
+}
+
+/* A band hidden behind the lower half of the bar, blurred until it reaches out from under the foot. */
+.shell::before {
+  top: 28px;
+  height: calc(var(--top-h) - 28px);
+  filter: blur(17px);
+}
+
+/* The phone's bar at the bottom glows upwards the same way (see "Small screens"). */
+.shell::after {
+  display: none;
 }
 
 .brand {
@@ -4169,9 +4196,18 @@ a.hostline:hover strong {
     background-position:
       0 calc(var(--tab-h) - 100dvh),
       0 0;
-    box-shadow:
-      inset 0 1px 0 rgba(184, 227, 255, 0.34),
-      0 -10px 30px -12px rgba(63, 139, 245, 0.5);
+    box-shadow: inset 0 1px 0 rgba(184, 227, 255, 0.34);
+  }
+
+  /* Its glow, behind the page like the top bar's. */
+  .shell::after {
+    display: block;
+    left: 12px;
+    right: 12px;
+    bottom: 22px;
+    height: calc(var(--tab-h) - 24px);
+    opacity: 0.9;
+    filter: blur(15px);
   }
 
   .tabbar a {
