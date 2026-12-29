@@ -2586,8 +2586,12 @@ textarea.input {
   color: var(--text-muted);
 }
 
+/* Where a fact needs two lines they are about as long as one another. Filled from the left, the second was a scrap:
+   "Exact address after you" over "join", "ID-verified guests, 18 and" over "over". (A browser that does not know
+   the rule fills the lines as before.) */
 .facts dd {
   font-weight: 600;
+  text-wrap: balance;
 }
 
 .facts dd small {
