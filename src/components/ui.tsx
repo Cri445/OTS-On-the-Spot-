@@ -1,10 +1,13 @@
 import { useEffect, useId, useRef, useState, type FormHTMLAttributes, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { BadgeCheck, CloudOff, LoaderCircle, ShieldCheck, X, type LucideIcon } from 'lucide-react';
+import { BadgeCheck, CloudOff, ShieldCheck, X, type LucideIcon } from 'lucide-react';
 import { tagLabel, vibeOf } from '../../shared/catalog';
 import { CategoryGlyph, VibeGlyph } from './glyphs';
+import { LoadingDial } from './Logo';
 import type { ActivitySummary } from '../../shared/types';
+import { connection, wordsFor } from '../lib/connection';
 import { plural } from '../lib/format';
+import { useConnection, useSaysItHere } from '../lib/use-connection';
 
 export const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(' ');
 
@@ -29,11 +32,43 @@ export function UserAvatar({ user, size }: { user: { displayName: string; avatar
   return <Avatar name={user.displayName} color={user.avatarColor} src={user.avatarUrl} size={size} />;
 }
 
-export function Spinner({ label = 'Loading' }: { label?: string }) {
+/**
+ * The sign that something is being waited for, with its name for a screen reader: the dial of the logo at work
+ * (see LoadingDial). 18 pixels beside the words of a button; larger where it stands alone.
+ */
+export function Spinner({ label = 'Loading', size = 18 }: { label?: string; size?: number }) {
   return (
     <span className="spinner" role="status" aria-label={label}>
-      <LoaderCircle size={18} />
+      <LoadingDial size={size} />
     </span>
+  );
+}
+
+/**
+ * A wait that has the page to itself: the dial, and under it a line that says what the connection is like once
+ * there is something to say (an answer that takes longer than a second, or no connection at all). The line has
+ * its place from the start, so nothing moves when the words come. Until then it holds `calm`, which only a
+ * screen reader hears and someone who asked for less motion sees: for them the dial stands still, and the words
+ * have to say that something is loading.
+ *
+ * With no connection the wait goes on: what was asked for is asked again by itself when the connection is back
+ * (see send in api.ts), and "Try again" asks at once.
+ */
+export function Waiting({ calm = 'Loading…', size = 56, className }: { calm?: string; size?: number; className?: string }) {
+  const state = useConnection();
+  useSaysItHere();
+  const words = wordsFor(state);
+  const lost = state.reach === 'none';
+  return (
+    <div className={cx('waiting', className)} role="status">
+      <LoadingDial size={size} resting={lost && !state.trying} />
+      <p className="waiting__words">{words ?? <span className="waiting__calm">{calm}</span>}</p>
+      {lost && (
+        <button type="button" className="btn btn--onink btn--sm" onClick={() => connection.tryAgain()}>
+          Try again
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -121,13 +156,7 @@ export function LoadState({ loading, error, onRetry, children }: { loading: bool
       </Empty>
     );
   }
-  if (loading) {
-    return (
-      <div className="page-loading">
-        <Spinner />
-      </div>
-    );
-  }
+  if (loading) return <Waiting className="page-loading" />;
   return null;
 }
 

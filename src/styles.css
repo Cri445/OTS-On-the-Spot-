@@ -618,17 +618,114 @@ small {
   color: var(--danger-text);
 }
 
+/* The sign that something loads: the dial of the logo at work (LoadingDial in Logo.tsx). A .spinner is that dial
+   with its name for a screen reader. */
 .spinner {
   display: inline-grid;
+  flex: none;
 }
 
-.spinner svg {
-  animation: spin 0.8s linear infinite;
+/* A button that is at work is not one that cannot be used: it keeps its colour, and its dial with it, where a
+   disabled button is washed out. It takes no press all the same. */
+.btn:disabled:has(> .spinner) {
+  opacity: 1;
+  cursor: progress;
 }
 
-@keyframes spin {
+/* The plate the dial stands on, so that its white start shows on a white card as well: the dark fade of the top
+   bar and of the logo's tile, made round. */
+.dial {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border-radius: 50%;
+  background: var(--grad-deep);
+}
+
+.dial svg {
+  display: block;
+}
+
+/* The dial that is not lit yet: a dim copy of itself. */
+.dial__dim {
+  opacity: 0.3;
+}
+
+/* The one thing that moves: the dash of the stroke that uncovers the lit dial (it is drawn in a mask). Counted in
+   degrees from the bottom of the ring: at 300 only the white start is lit, at 0 all of it. */
+.dial__sweep {
+  stroke-dasharray: 360 360;
+  stroke-dashoffset: 0;
+  animation: dial-sweep 1.5s cubic-bezier(0.5, 0, 0.3, 1) infinite;
+}
+
+/* Up to the dark end, a breath there, and back down faster than it rose: a gauge that is revved. */
+@keyframes dial-sweep {
+  0%,
+  100% {
+    stroke-dashoffset: 300;
+  }
+  62%,
+  72% {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* A gauge that reads nothing: only its start is lit, and it stands still. */
+.dial--resting .dial__sweep {
+  stroke-dashoffset: 300;
+  animation: none;
+}
+
+/* For someone who asked for less motion nothing moves (the rule at the foot of this file stops the sweep, which
+   leaves the dial whole). So that a wait still looks like one, the light of the dial slowly dims and comes back;
+   that rule would stop this too, which is why it is said with the same force here. */
+@media (prefers-reduced-motion: reduce) {
+  .dial:not(.dial--resting) .dial__lit {
+    animation: dial-breathe 1.8s ease-in-out infinite alternate !important;
+  }
+}
+
+@keyframes dial-breathe {
   to {
-    transform: rotate(360deg);
+    opacity: 0.2;
+  }
+}
+
+/* A wait that has the page to itself (Waiting in ui.tsx): the dial, and the line under it that says what the
+   connection is like. The line keeps its place while it is empty, so nothing moves when the words come. */
+.waiting {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.waiting__words {
+  min-height: 1.5em;
+  max-width: 34ch;
+  font-size: 14.5px;
+  color: var(--text-soft);
+}
+
+/* What the line holds until there is something to say. Only a screen reader hears it, and someone who asked for
+   less motion sees it: their dial stands still, so the words have to say that something is loading. */
+.waiting__calm {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .waiting__calm {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
   }
 }
 
@@ -679,19 +776,6 @@ small {
   border-radius: 22px;
   background: var(--tri-sm), var(--grad-deep);
   box-shadow: 0 10px 26px rgba(10, 22, 80, 0.3);
-}
-
-.logo-tile--pulse {
-  width: 76px;
-  height: 76px;
-  border-radius: 26px;
-  animation: breathe 1.1s ease-in-out infinite alternate;
-}
-
-@keyframes breathe {
-  to {
-    transform: scale(1.12);
-  }
 }
 
 /* Opening animation: five pieces of the O fly in from across the screen. */
@@ -1016,8 +1100,6 @@ small {
 }
 
 .page-loading {
-  display: grid;
-  place-items: center;
   padding: 80px 0;
 }
 
@@ -1789,11 +1871,6 @@ textarea.input {
   gap: 10px;
   padding: 24px 0 4px;
   text-align: center;
-}
-
-.verify-state .spinner svg {
-  width: 40px;
-  height: 40px;
 }
 
 .verify-state__ok {

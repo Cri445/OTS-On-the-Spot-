@@ -404,8 +404,8 @@ function JoinPanel({ a, now, onChange, reload }: { a: ActivityDetail; now: numbe
         </button>
       )}
 
-      <button className={cx('btn btn--ghost btn--block', busy && 'is-busy')} onClick={partyUp} disabled={busy || full || tooYoung}>
-        <Users size={18} aria-hidden /> Party up with friends
+      <button className="btn btn--ghost btn--block" onClick={partyUp} disabled={busy || full || tooYoung}>
+        {busy ? <Spinner /> : <Users size={18} aria-hidden />} Party up with friends
       </button>
       <p className="fineprint">Party up to get in together: either the whole group gets a spot, or nobody is charged.</p>
       {a.priceCents > 0 && (

@@ -72,6 +72,7 @@ function usePaints() {
   const dial: CSSProperties = { fill: `url(#${name}-dial) ${DIAL.plain}` };
   const field: CSSProperties = { fill: `url(#${name}-field) none` };
   return {
+    name,
     paints: (
       <defs>
         <Fan id={`${name}-dial`} />
@@ -122,6 +123,46 @@ export function Logo({ height = 26 }: { height?: number }) {
       <path className="logo__stroke" d={S_PATH} />
       <path className="logo__bit" d={S_BIT} transform="translate(6 -4)" />
     </svg>
+  );
+}
+
+/** The width and height of the plate under a loading dial of this size, in whole pixels. */
+const plateFor = (size: number) => Math.round((size * 2) / 3) * 2;
+
+/**
+ * The sign that something loads, everywhere in the app: the dial of the logo at work. It is the ring exactly as
+ * the logo draws it, lit from its white start round towards its dark end and falling back again, like a gauge
+ * that is revved, over a dim copy of itself. Nothing is added to it: no needle, no marks.
+ *
+ * It lights up by one moving line: a wide stroke round the ring, in a mask, whose dash grows and shrinks. The
+ * stroke starts at the bottom, in the middle of the slice that is cut out of the O, so what it uncovers first is
+ * the ring's own start. `resting` holds it there, with only the start lit: a gauge that reads nothing, for the
+ * notice that there is no connection.
+ *
+ * The dial starts white and ends almost black, so it stands on a small dark plate of its own, the dark fade of the
+ * top bar made round. On a white card its white start would be lost without one, and with one it is the same
+ * sign on every ground. For someone who asked for less motion nothing moves: the dial stands whole (see ".dial").
+ *
+ * It says nothing to a screen reader by itself. Spinner in ui.tsx is the one that does.
+ */
+export function LoadingDial({ size = 18, resting = false, className = '' }: { size?: number; resting?: boolean; className?: string }) {
+  const { name, paints, whole } = usePaints();
+  const plate = plateFor(size);
+  return (
+    <span className={`dial ${resting ? 'dial--resting' : ''} ${className}`} style={{ width: plate, height: plate }} aria-hidden>
+      <svg viewBox="0 0 100 100" width={size} height={size} focusable="false">
+        {paints}
+        <defs>
+          <mask id={`${name}-lit`} maskUnits="userSpaceOnUse" x="-2" y="-2" width="104" height="104">
+            <circle className="dial__sweep" cx="50" cy="50" r="39" fill="none" stroke="#fff" strokeWidth="28" pathLength="360" transform="rotate(90 50 50)" />
+          </mask>
+        </defs>
+        <g className="dial__dim">{whole}</g>
+        <g className="dial__lit" mask={`url(#${name}-lit)`}>
+          {whole}
+        </g>
+      </svg>
+    </span>
   );
 }
 
