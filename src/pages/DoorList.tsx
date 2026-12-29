@@ -138,13 +138,14 @@ export function DoorList() {
       <Form className="checkin" onSubmit={checkInCode}>
         <label className="search">
           <ScanLine size={18} aria-hidden />
-          <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="Ticket code, e.g. ABCD-2345" aria-label="Ticket code" autoComplete="off" autoCapitalize="characters" spellCheck={false} />
+          <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="Ticket code" aria-label="Ticket code" autoComplete="off" autoCapitalize="characters" spellCheck={false} />
         </label>
         <button className="btn btn--primary" disabled={busy || !code.trim()}>
           {busy ? <Spinner /> : <Check size={18} aria-hidden />} Check in
         </button>
       </Form>
-      <p className="fineprint">Type the code from a guest's ticket, or scan its QR code with your phone's camera — it opens the check-in for you. You can also just tap a name below.</p>
+      {/* The example stands here and not in the field: beside the button the field is too short for it on a phone, where it was cut off after "e." */}
+      <p className="fineprint">Type the code from a guest's ticket, like ABCD-2345, or scan its QR code with your phone's camera — it opens the check-in for you. You can also just tap a name below.</p>
 
       {attendees.length === 0 ? (
         <Empty icon={DoorOpen} title="Nobody on the list yet">

@@ -2411,6 +2411,10 @@ textarea.input {
 
 .page {
   display: grid;
+  /* One column, as wide as the page and no wider. Left to itself the column grows to the longest thing in it that
+     cannot break (a row of the door list on a small phone), and everything else on the page grows with it, off the
+     right edge of the screen. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   align-content: start;
   width: min(820px, 100%);
@@ -3269,8 +3273,11 @@ textarea.input {
 
 .door li {
   display: flex;
+  /* On the smallest phones the name, the code and "In · 11:49 PM" do not fit side by side: the button then goes
+     under the name, at the right edge, instead of pushing the row off the screen. */
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 20px;
@@ -3285,8 +3292,13 @@ textarea.input {
 .door__who {
   display: grid;
   gap: 2px;
-  flex: 1;
+  /* The least a name is given beside the button before the button goes under it. */
+  flex: 1 1 96px;
   min-width: 0;
+}
+
+.door .checkbtn {
+  margin-left: auto;
 }
 
 .door__who .muted {
@@ -4458,13 +4470,12 @@ a.hostline:hover strong {
     width: 100%;
   }
 
-  .payout .btn,
-  .checkin .btn {
+  .payout .btn {
     flex: 1;
   }
 
   /* Stretched like that, "Pay out" is as wide as its card and takes the strip the wide buttons wear. ("Check in"
-     shares its row with the field for the code and stays half as wide.) */
+     stays as wide as its words: the row is the field's, where a code of eight letters is typed and read back.) */
   .payout .btn--primary {
     background: var(--tri-btn-wide), var(--grad-action) border-box;
   }
@@ -4472,6 +4483,12 @@ a.hostline:hover strong {
   .checkin,
   .listtools {
     flex-wrap: wrap;
+  }
+
+  /* Enough of the field for "Find a guest" and a name typed into it: on the smallest phones what stands beside it
+     goes under it, and the field is no longer squeezed to its first three letters. */
+  .listtools .search {
+    flex-basis: 170px;
   }
 
   .card,
