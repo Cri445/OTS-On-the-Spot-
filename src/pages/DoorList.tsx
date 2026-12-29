@@ -40,7 +40,12 @@ export function DoorList() {
   if (!data) {
     return (
       <div className="page">
-        <LoadState loading={loading} error={error} onRetry={reload} />
+        {/* Somebody who is not the host is told so, and "Try again" will not change it: the activity itself is open to them. */}
+        <LoadState loading={loading} error={error} onRetry={reload}>
+          <Link to={`/a/${id}`} className="btn btn--ghost">
+            Back to the activity
+          </Link>
+        </LoadState>
       </div>
     );
   }

@@ -41,7 +41,12 @@ export function ActivityPage() {
   if (!a) {
     return (
       <div className="page">
-        <LoadState loading={loading} error={error} onRetry={reload} />
+        {/* "Try again" does nothing for an activity that is not there: the link is the way on. */}
+        <LoadState loading={loading} error={error} onRetry={reload}>
+          <Link to="/" className="btn btn--ghost">
+            Back to the map
+          </Link>
+        </LoadState>
       </div>
     );
   }

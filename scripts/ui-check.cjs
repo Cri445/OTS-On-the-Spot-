@@ -3051,6 +3051,10 @@ async function demoVisit(browser, size) {
     await v.go('/a/999999');
     await page.getByRole('heading', { name: "That didn't load" }).waitFor();
     check((await page.getByRole('heading', { level: 1, name: title }).count()) === 0, 'the activity that was open before is still on screen');
+    // Trying again does nothing for an activity that is not there: the error offers a way on, under the same name as every other one.
+    check((await page.locator('.empty').getByRole('link', { name: 'Back to the map' }).count()) === 1, 'an activity that does not exist leaves the visitor with "Try again" and no way on');
+    await page.locator('.empty').getByRole('link', { name: 'Back to the map' }).click();
+    await page.locator('.explore').waitFor();
   });
 
   // ---- Long words ----
@@ -3246,7 +3250,7 @@ async function demoVisit(browser, size) {
     await v.go('/g/NOPE1234');
     await page.getByText('That group link is not valid.').waitFor();
     check((await page.getByText(title).count()) === 0, 'the group that was open before is still on screen');
-    await page.getByRole('link', { name: 'Go to the map' }).waitFor();
+    await page.getByRole('link', { name: 'Back to the map' }).waitFor();
     await page.evaluate(() => void (window.stillTheSamePage = true));
     await page.getByRole('button', { name: 'Try again' }).click();
     await page.getByText('That group link is not valid.').waitFor();

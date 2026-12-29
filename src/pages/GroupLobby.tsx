@@ -92,7 +92,7 @@ export function GroupLobby() {
         >
           {linksStayInThisBrowser && <p>This demo runs inside your browser, so a group started in another browser can't be opened here.</p>}
           <Link to="/" className="btn btn--ghost">
-            Go to the map
+            Back to the map
           </Link>
         </LoadState>
       </div>
