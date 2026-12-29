@@ -129,13 +129,7 @@ body::before {
   pointer-events: none;
 }
 
-/* On paper a browser leaves every background away unless it is told that they matter. Here they do: the words that
-   stand on the page itself are light, written for the galaxy, and without it they are pale grey on white. So a
-   printed page keeps its fades and its triangles and looks as it does on the screen. */
-:root {
-  -webkit-print-color-adjust: exact;
-  print-color-adjust: exact;
-}
+/* On paper there is no galaxy: see "Paper" at the end. */
 
 body.no-scroll {
   overflow: hidden;
@@ -4617,5 +4611,255 @@ a.hostline:hover strong {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* ---------- Paper ---------- */
+
+/* A printed page is white paper with dark words on it: no galaxy, no bars, nothing to press. A browser leaves every
+   background away on paper unless it is told to keep it, so nothing here counts on one: what is light text on a dark
+   fill on the screen is dark text on white here. The few things that keep their colour are small and are content: a
+   face, the bar that shows how full an activity is, the mark that says which choice is the chosen one. */
+@media print {
+  @page {
+    margin: 14mm 12mm;
+  }
+
+  /* The whole sheet is a light surface (see "Light surfaces"), and its hairlines are drawn for paper. */
+  :root {
+    --text: var(--ink);
+    --text-soft: var(--ink-soft);
+    --text-muted: #4d5876;
+    --calm-text: #06626b;
+    --lively-text: #4d25c4;
+    --active-text: #b0330f;
+    --ok-text: var(--ok);
+    --danger-text: var(--danger);
+    --rule: #aab6cc;
+    --line: #b9c5da;
+    --line-strong: #8f9cb8;
+    --shadow-sm: none;
+    --shadow: none;
+    --shadow-lg: none;
+    --top-h: 0px;
+    --tab-h: 0px;
+  }
+
+  html,
+  body {
+    background: #fff;
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-shadow: none !important;
+    text-shadow: none !important;
+    animation: none !important;
+    transition: none !important;
+  }
+
+  /* The galaxy, the bars and their glow, and whatever is there to be pressed, typed in or dragged about. */
+  body::before,
+  .shell::before,
+  .shell::after,
+  .topbar,
+  .tabbar,
+  .toasts,
+  .pagebar,
+  .btn,
+  .iconbtn,
+  .mapbtn,
+  .viewtoggle,
+  .citypick,
+  .search,
+  .checkin,
+  .checkin + .fineprint,
+  .listtools,
+  .explore__filters,
+  .explore__map,
+  .map-canvas,
+  .map-canvas + .link,
+  button.link,
+  .ticket__fact .link,
+  .acard__star,
+  .preview,
+  .demo-note,
+  /* "Where" with nothing but a map under it; the address stands among the facts further up. */
+  section:has(> .map-canvas):not(:has(> p)),
+  /* The shade over the foot of a photo: a browser that leaves backgrounds away prints it as a white sheet over the
+     whole picture. */
+  .hero--photo::after {
+    display: none !important;
+  }
+
+  .shell {
+    display: block;
+    min-height: 0;
+  }
+
+  .page {
+    width: auto;
+    padding: 0;
+  }
+
+  /* What stays in sight while the screen scrolls would lie over the lines that follow it on paper. */
+  .detail__side,
+  .hostform__side {
+    position: static;
+  }
+
+  /* The list beside the map is the page itself on paper, from its first card to its last. */
+  .explore {
+    display: block;
+    height: auto;
+  }
+
+  .explore__panel,
+  .explore__list {
+    position: static;
+    display: block !important;
+    height: auto;
+    padding: 0;
+    overflow: visible;
+    background: none !important;
+  }
+
+  a {
+    text-decoration: none;
+  }
+
+  h1,
+  h2,
+  h3 {
+    break-after: avoid;
+  }
+
+  /* Whatever stands in a frame of its own stays on one sheet. */
+  .card,
+  .acard,
+  .stat,
+  .ticket,
+  .pasttickets li,
+  .door li,
+  .hostrow,
+  .joinbox,
+  .facts > div,
+  .going li,
+  .members li,
+  .entries li {
+    break-inside: avoid;
+  }
+
+  /* Dark fills that carry light words on the screen, and the light fades: a white ground, a rim, dark words. */
+  .stat--ink,
+  .stat--spot,
+  .intro,
+  .holdclock,
+  .tile.is-on {
+    border: 1px solid var(--line-strong);
+    background: #fff;
+    color: var(--ink);
+  }
+
+  .hero:not(.hero--photo) {
+    border: 1px solid var(--line-strong);
+    background: #fff;
+  }
+
+  /* The logo is white on a dark tile; on paper it is the dark dial on white. */
+  .logo-tile {
+    border: 1px solid var(--line-strong);
+    background: #fff;
+  }
+
+  .logo {
+    color: var(--ink);
+  }
+
+  .stat--ink .stat__label,
+  .stat--ink .stat__hint,
+  .intro p,
+  .holdclock span {
+    color: var(--ink-soft);
+  }
+
+  /* These keep their fill: without it a face is a white letter on white, a bar says nothing about how full it is,
+     and a chosen chip looks like the ones that were not chosen. */
+  .avatar,
+  .spots__bar,
+  .spots__bar span,
+  .caticon,
+  .tag,
+  .chip.is-on,
+  .segmented button.is-on,
+  .switch,
+  .vibe.is-on,
+  .choice.is-on,
+  .method.is-on,
+  img {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* A ticket: its frame, its tear line and its code in plain black, and a code that stays sharp however far the
+     printer enlarges it (it is a small picture of squares). */
+  .ticket {
+    border-color: #000;
+  }
+
+  .ticket__stub {
+    border-left-color: #000;
+    background: #fff;
+  }
+
+  .ticket__qr {
+    image-rendering: pixelated;
+  }
+
+  .ticket__code,
+  .ticketcode {
+    color: #000;
+  }
+
+  /* The door list is a list to tick off with a pen: one line for each guest, a box at its end for whoever has not
+     come yet, and the time of arrival for whoever has. */
+  .door {
+    gap: 0;
+  }
+
+  .door li,
+  .door li.is-in {
+    padding: 9px 2px;
+    border: 0;
+    border-bottom: 1px solid var(--line-strong);
+    border-radius: 0;
+    background: none;
+  }
+
+  .checkbtn,
+  .checkbtn.is-on {
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink);
+  }
+
+  .checkbtn:not(.is-on) {
+    gap: 0;
+    font-size: 0;
+  }
+
+  .checkbtn:not(.is-on) svg {
+    display: none;
+  }
+
+  .checkbtn:not(.is-on)::after {
+    content: '';
+    width: 20px;
+    height: 20px;
+    border: 1.5px solid var(--ink);
+    border-radius: 5px;
   }
 }
