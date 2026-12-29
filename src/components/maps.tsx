@@ -674,9 +674,9 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
     const ahead = setTimeout(() => void loadGlobe().catch(() => globeIsLost.current()), 1500);
     // Closer up places stand further apart and there is room for more prices, further out for fewer. A price is also as wide as its letters, which change once the font has arrived.
     const again = () => gather.current();
-    m.on('zoomend', again);
-    // A flight or two fingers pass through many zooms before they end: the marks are made anew at each whole one they pass, so a group falls apart on the way in and not all at once on arrival.
-    m.on('zoom', () => {
+    // A flight or two fingers pass through many zooms before they end: the marks are made anew at each whole one they pass, so a group
+    // falls apart on the way in and not all at once on arrival. A zoom that ends where the marks were made for needs nothing more.
+    m.on('zoom zoomend', () => {
       if (Math.round(m.getZoom()) !== madeFor.current) again();
     });
     // The list of a group stands beside its mark: once the map moves it would stand beside nothing.
