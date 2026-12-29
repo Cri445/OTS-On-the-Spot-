@@ -1762,12 +1762,24 @@ textarea.input {
   background: var(--paper);
 }
 
+/* The name of a card and what is said about it: at the two ends of one line where both fit, and where they do not
+   (on a phone) the second under the first, each whole. As loose pieces of the row they were squeezed instead, and
+   each broke in two: "Demo card ••••" over "4242", "Always" over "approved". */
+.method__words {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0 10px;
+  min-width: 0;
+}
+
 .method__label {
   font-weight: 600;
 }
 
 .method__hint {
-  margin-left: auto;
   font-size: 13px;
   color: var(--text-muted);
 }

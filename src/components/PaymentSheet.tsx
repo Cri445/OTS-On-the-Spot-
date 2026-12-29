@@ -58,8 +58,11 @@ export function PaymentSheet({ title, lines, currency, note, confirmLabel, onPay
             <label key={m.id} className={cx('method', method === m.id && 'is-on')}>
               <input type="radio" name="payment-method" value={m.id} checked={method === m.id} onChange={() => setMethod(m.id)} />
               <CreditCard size={18} aria-hidden />
-              <span className="method__label">{m.label}</span>
-              <span className="method__hint">{m.hint}</span>
+              {/* One piece beside the icon: where the two do not fit on a line, the second goes under the first. */}
+              <span className="method__words">
+                <span className="method__label">{m.label}</span>
+                <span className="method__hint">{m.hint}</span>
+              </span>
             </label>
           ))}
           {config.simulated.payments && (
