@@ -4284,6 +4284,44 @@ async function waitingVisit(browser, size) {
     await note.waitFor({ state: 'detached' });
     check(!/Offline map/.test(await credit.textContent()), `the street map is back and its credit line still reads "${await credit.textContent()}"`);
   });
+
+  // The address search of the host form asks a service of its own as well. In the same window: a request that
+  // fails is an error in the browser's own log here too, and is meant to.
+  await step('waiting: an address search that cannot be reached, or is turned away, says so, and not that it found nothing', tiled.page, async () => {
+    const form = tiled.page;
+    let service = 'gone';
+    const stoodIn = async (route) => {
+      if (service === 'gone') return route.abort().catch(() => {});
+      if (service === 'turned away') return route.fulfill({ status: 429, contentType: 'text/plain', headers: { 'access-control-allow-origin': '*' }, body: 'Too many requests' }).catch(() => {});
+      return route.fallback();
+    };
+    await form.route(/\/\/nominatim\.openstreetmap\.org\/search/, stoodIn);
+    try {
+      // From a demo of its own, with tiles that come at once: this is about the address service alone.
+      tiles = 'good';
+      await form.goto(`${baseUrl}?nointro`);
+      await pins(form).first().waitFor({ state: 'attached', timeout: 30_000 });
+      await visitor(form, size, baseUrl, true).go('/host');
+      const field = form.getByLabel('Search for an address or place');
+      const said = form.locator('.places li');
+      for (const how of ['gone', 'turned away']) {
+        service = how;
+        await field.fill('Nowhere Street');
+        await field.press('Enter');
+        await said.filter({ hasText: "Can't reach the address search right now. Try again, or drop the pin by hand." }).waitFor();
+        check((await form.locator('.places', { hasText: 'No matches' }).count()) === 0, `with the address service ${how} the form says that nothing was found`);
+        await insideScreen(form, said.first(), 'what the address search says');
+        check((await field.inputValue()) === 'Nowhere Street', `what was searched for is gone from the field: "${await field.inputValue()}"`);
+      }
+      // The service answers again, and the same search is told what it really found: nothing.
+      service = 'good';
+      await field.press('Enter');
+      await form.locator('.places', { hasText: 'No matches' }).waitFor();
+      check((await said.filter({ hasText: "Can't reach" }).count()) === 0, 'the address service answered and the form still says that it cannot be reached');
+    } finally {
+      await form.unroute(/\/\/nominatim\.openstreetmap\.org\/search/, stoodIn);
+    }
+  });
   await tiled.context.close();
 }
 
