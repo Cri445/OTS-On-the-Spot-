@@ -1,8 +1,9 @@
 import type { DemoRuntime } from '../src/lib/demo-runtime';
 import { forgetSavedDemo, type Backend } from './backend';
+import type { Simulation } from './transport';
 
 /** The demo controls offered to the web app. They act on the backend once it has started. */
-export function createRuntime(starting: Promise<Backend>): DemoRuntime {
+export function createRuntime(starting: Promise<Backend>, simulation: Simulation): DemoRuntime {
   let backend: Backend | undefined;
   starting.then(
     (started) => (backend = started),
@@ -21,5 +22,7 @@ export function createRuntime(starting: Promise<Backend>): DemoRuntime {
       if (location.hash) location.replace(location.pathname + location.search);
       else location.reload();
     },
+    connection: simulation.now,
+    setConnection: simulation.set,
   };
 }

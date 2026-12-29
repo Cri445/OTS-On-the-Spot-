@@ -1,4 +1,6 @@
 import L from 'leaflet';
+import { mountMapNote, type MapTiles } from '../components/MapNote';
+import { connection, SLOW_AFTER_MS } from './connection';
 import { offlineLayer } from './offline-map';
 import { TileHealth } from './tile-health';
 
@@ -10,6 +12,10 @@ import { TileHealth } from './tile-health';
  * the real map back when its tiles arrive again. src/lib/tile-health.ts has
  * the rule for tiles that fail; a tile the tile server says nothing about is
  * counted as one that failed here, by the clock.
+ *
+ * None of that happens behind the visitor's back. A notice on the map (see
+ * MapNote) says so when its tiles take longer than a second, and for as long
+ * as the offline map stands in, where it offers to try the street map again.
  */
 
 /** How long the offline map stays before the real tiles are given another try, in milliseconds. Twice as long after every try that fails. */
@@ -54,6 +60,43 @@ export function addBaseLayer(map: L.Map, tileUrl: string, attribution: string): 
   let silence: ReturnType<typeof setTimeout> | undefined;
   /** The map itself has been taken away: nothing may be added to it any more. */
   let gone = false;
+  /** The tiles of `real` that have been asked for and not heard of since, with the time each was asked for. */
+  let realAwaited: Map<HTMLElement, number> | null = null;
+  /** A tile on show has been awaited for longer than a second, and not all of them have been heard of since. */
+  let slow = false;
+  let slowCheck: ReturnType<typeof setTimeout> | undefined;
+
+  const note = mountMapNote(map.getContainer(), () => online(true));
+  // A press on the notice is not a press on the map under it.
+  L.DomEvent.disableClickPropagation(note.element).disableScrollPropagation(note.element);
+
+  /** Say on the map how its tiles are doing, whenever that may have changed. */
+  const tell = (): void => {
+    if (gone) return;
+    const tiles: MapTiles = offline ? (real ? 'trying' : 'offline') : slow ? 'slow' : 'good';
+    note.say(tiles);
+  };
+
+  /**
+   * See whether a tile on show has been awaited for longer than a second. Once that is so the map counts as
+   * slow until every tile has been heard of, so that the notice does not blink while one tile after another
+   * comes in late. Tiles fetched on trial behind the offline map are not on show and do not count.
+   */
+  const watchForSlow = (): void => {
+    clearTimeout(slowCheck);
+    const awaited = offline || !real ? null : realAwaited;
+    if (!awaited || awaited.size === 0) {
+      slow = false;
+      return tell();
+    }
+    if (!slow) {
+      const oldest = Math.min(...awaited.values());
+      const left = oldest + SLOW_AFTER_MS - Date.now();
+      if (left > 0) slowCheck = setTimeout(watchForSlow, left);
+      else slow = true;
+    }
+    tell();
+  };
 
   const dropKept = (): void => {
     kept?.remove();
@@ -72,11 +115,12 @@ export function addBaseLayer(map: L.Map, tileUrl: string, attribution: string): 
     if (offline) {
       // A try that failed. Leaflet is often in the middle of reporting on this very layer, and trips over it if the layer is gone when it carries on: so it goes a moment later.
       setTimeout(() => given.remove(), 0);
-      return;
+      return tell();
     }
     kept = given;
     offline = offlineLayer().addTo(map);
     offline.once('tileload', dropKept);
+    watchForSlow();
   };
 
   /** A whole view of real tiles has arrived behind the offline map's back: they take its place, with their credit line. */
@@ -89,14 +133,15 @@ export function addBaseLayer(map: L.Map, tileUrl: string, attribution: string): 
     offline = null;
     dropKept();
     backSince = Date.now();
+    watchForSlow();
   };
 
   /** Ask for the real tiles of the view. On trial they are not shown, and not credited, until all of them are there. */
   const ask = (onTrial: boolean): void => {
     const layer = L.tileLayer(tileUrl, { maxZoom: 19, attribution: onTrial ? undefined : attribution, opacity: onTrial ? 0 : 1 });
     const health = new TileHealth();
-    /** The tiles asked for and not heard of since. */
-    const awaited = new Set<HTMLElement>();
+    /** The tiles asked for and not heard of since, with the time each was asked for. */
+    const awaited = new Map<HTMLElement, number>();
     /**
      * Every tile asked for has arrived, failed or been given up. Leaflet has an
      * event for that too, but it never comes while a single tile is left
@@ -116,16 +161,19 @@ export function addBaseLayer(map: L.Map, tileUrl: string, attribution: string): 
       awaited.clear();
       if (tooMany) lost();
       else settle();
+      // Given up, those tiles are not awaited any more, whatever became of the layer.
+      watchForSlow();
     };
     /** Something was heard of a tile: the time allowed for silence starts again, if any tile is still awaited. */
     const heard = (): void => {
       clearTimeout(silence);
       if (awaited.size) silence = setTimeout(silent, SILENT_FOR_MS);
+      watchForSlow();
     };
     // A layer that has been given up still hears of its tiles for as long as it is on the map. None of that counts any more.
     layer.on('tileloadstart', (event: L.TileEvent) => {
       if (real !== layer) return;
-      awaited.add(event.tile);
+      awaited.set(event.tile, Date.now());
       if (awaited.size === 1) heard();
     });
     layer.on('tileload', (event: L.TileEvent) => {
@@ -147,26 +195,43 @@ export function addBaseLayer(map: L.Map, tileUrl: string, attribution: string): 
       if (real === layer && awaited.delete((event as L.TileEvent).tile) && !awaited.size) heard();
     });
     real = layer;
+    realAwaited = awaited;
     layer.addTo(map);
+    tell();
   };
 
-  /** Give the real tiles another try, if the offline map has stood in for long enough. A browser that knows it is offline is spared the attempt. */
-  const tryAgain = (): void => {
-    if (gone || real || !offline || Date.now() < nextTryAt || navigator.onLine === false) return;
+  /**
+   * Give the real tiles another try, if the offline map has stood in for long enough. A browser that knows it is
+   * offline is spared the attempt, unless the visitor asked for it: then it is made, and seen to fail.
+   */
+  const tryAgain = (asked = false): void => {
+    if (gone || real || !offline || Date.now() < nextTryAt || (!asked && navigator.onLine === false)) return;
     ask(true);
   };
-  const online = (): void => {
+  const online = (asked = false): void => {
     nextTryAt = 0;
-    tryAgain();
+    tryAgain(asked);
   };
+  const browserOnline = (): void => online();
+  const moved = (): void => tryAgain();
 
-  // A try is made when the visitor moves the map or the browser says the network is back, never on a timer: a map nobody looks at fetches nothing.
-  map.on('moveend', tryAgain);
-  window.addEventListener('online', online);
+  // A try is made when the visitor moves the map or asks for one, or when the network is back, never on a timer: a map nobody looks at fetches nothing.
+  map.on('moveend', moved);
+  window.addEventListener('online', browserOnline);
+  // The connection to OTS coming back says the same as the browser does, and often sooner.
+  let reach = connection.state().reach;
+  const unsubscribe = connection.subscribe(() => {
+    const before = reach;
+    reach = connection.state().reach;
+    if (before === 'none' && reach !== 'none') online();
+  });
   map.on('unload', () => {
     gone = true;
     clearTimeout(silence);
-    window.removeEventListener('online', online);
+    clearTimeout(slowCheck);
+    window.removeEventListener('online', browserOnline);
+    unsubscribe();
+    note.remove();
   });
   ask(false);
 }

@@ -13,7 +13,7 @@ import { routerKind } from '../src/lib/app-url';
 import { setDemoRuntime } from '../src/lib/demo-runtime';
 import { startBackend } from './backend';
 import { createRuntime } from './runtime';
-import { createTransport } from './transport';
+import { connectionAskedFor, createTransport, simulateConnection } from './transport';
 
 /*
  * The static demo: the complete app with no server behind it. The API the web
@@ -40,11 +40,15 @@ const backend = afterNextPaint().then(startBackend);
 backend.catch((err) => console.error('The demo backend failed to start', err));
 
 const transport = createTransport(backend);
-setTransport(transport);
-const runtime = createRuntime(backend);
+// The app's calls go over a connection that the demo guide can make slow or take away (see transport.ts). While the
+// backend is still starting, a wait is the demo's own doing and not that connection's.
+const simulation = simulateConnection(transport, connectionAskedFor(window.location.search));
+setTransport(simulation.transport, backend);
+const runtime = createRuntime(backend, simulation);
 setDemoRuntime(runtime);
 // Also within reach of the browser console (and of scripts/demo-smoke.cjs): otsDemo.skipTime(24). The checks
-// that hold the screen against what the server in this page answers read it with otsDemo.ask('/activities').
+// that hold the screen against what the server in this page answers read it with otsDemo.ask('/activities'), which
+// goes straight to that server whatever the simulated connection is like.
 const ask = (path: string) => transport({ method: 'GET', path }).then((answer) => answer.body);
 Object.assign(window, { otsDemo: { ...runtime, ask } });
 

@@ -3,7 +3,10 @@ import { formatMoney } from '../shared/money';
 import type { AppConfig, Me } from '../shared/types';
 import { useLocation, useNavigate } from 'react-router';
 import { api, errorMessage, onAuthLost, post } from './api';
+import { ConnectionNotice } from './components/ConnectionNotice';
 import { Intro, LogoMark, shouldPlayIntro } from './components/Logo';
+import { Waiting } from './components/ui';
+import { connection } from './lib/connection';
 import { takeDemoWelcome } from './lib/demo-welcome';
 import { dropAllDrafts } from './lib/drafts';
 
@@ -74,6 +77,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [demoGuideOpen, setDemoGuideOpen] = useState(false);
   const nextId = useRef(1);
 
+  // With no connection these two wait and are asked again by themselves when it is back (see send in api.ts); the
+  // screen below says so meanwhile. What fails here is something else: a server that answers with an error.
   useEffect(() => {
     Promise.all([api<AppConfig>('/config'), api<{ user: Me | null }>('/me')])
       .then(async ([c, me]) => {
@@ -132,7 +137,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       asking = true;
       const before = identity.current;
       try {
-        const me = await api<{ user: Me | null }>('/me');
+        // Nobody is waiting for this one: it never shows as a slow connection.
+        const me = await api<{ user: Me | null }>('/me', { quiet: true });
         // A new account id gives the screen a new key (see App.tsx), so it loads again as that person.
         if (before === identity.current) setUserState((current) => ((current?.id ?? null) === (me.user?.id ?? null) ? current : me.user));
       } catch {
@@ -148,6 +154,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       document.removeEventListener('visibilitychange', ask);
     };
   }, [loaded]);
+
+  // The notice that there is no connection goes away by itself when it is back. Say that it is, once.
+  useEffect(() => {
+    if (!loaded) return;
+    let lost = connection.state().reach === 'none';
+    return connection.subscribe(() => {
+      const now = connection.state().reach === 'none';
+      if (lost && !now) toast('Connected again.');
+      lost = now;
+    });
+  }, [loaded, toast]);
 
   const value = useMemo<AppState | null>(
     () =>
@@ -179,11 +196,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return (
       <>
         {opening}
-        <div className="splash" role="status" aria-label="Loading OTS">
-          <span className="logo-tile logo-tile--pulse">
-            <LogoMark size={40} />
-          </span>
-        </div>
+        <Waiting className="splash" calm="Loading OTS…" size={64} />
       </>
     );
   }
@@ -198,6 +211,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
               {t.text}
             </div>
           ))}
+          {/* Last, at the foot of the pile: the messages come and go above it, and it stays where it is. */}
+          <ConnectionNotice />
         </div>
       </AppContext.Provider>
     </>
