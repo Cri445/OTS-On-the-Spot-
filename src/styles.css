@@ -2582,6 +2582,15 @@ textarea.input {
   font-size: 13px;
 }
 
+/* On a small laptop or a tablet held sideways the box for joining still stands beside them, and three across leaves
+   each about 150px: the hours of an activity broke into three lines there, and an address into five. Under one
+   another each has the whole column, as on a phone. */
+@media (max-width: 1080px) {
+  .facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .prose {
   white-space: pre-wrap;
   font-size: 16px;
