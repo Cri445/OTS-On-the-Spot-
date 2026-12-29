@@ -46,7 +46,7 @@ export function Checkin() {
   return (
     <div className="page page--narrow">
       <div className="authcard checkinresult">
-        {!result && !error && <Spinner label="Checking the ticket" />}
+        {!result && !error && <Spinner label="Checking the ticket" size={40} />}
         {error && (
           <>
             <CircleAlert size={56} className="is-bad" aria-hidden />

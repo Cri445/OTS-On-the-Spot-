@@ -245,7 +245,7 @@ export function GroupLobby() {
         )}
         {viewer.isLeader && (
           <button className="btn btn--text" onClick={() => act('release', 'release')} disabled={busy !== null}>
-            Release the hold
+            {busy === 'release' && <Spinner />} Release the hold
           </button>
         )}
         <p className="fineprint">If someone doesn't pay before the clock runs out, the spots are released and nobody is charged.</p>
@@ -422,7 +422,7 @@ export function GroupLobby() {
 
         {viewer.isMember && group.status === 'open' && (
           <button className="btn btn--text btn--danger" onClick={leave} disabled={busy !== null}>
-            {viewer.isLeader ? 'Dissolve the group' : 'Leave the group'}
+            {busy === 'leave' && <Spinner />} {viewer.isLeader ? 'Dissolve the group' : 'Leave the group'}
           </button>
         )}
       </div>

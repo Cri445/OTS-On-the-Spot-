@@ -632,6 +632,12 @@ small {
   cursor: progress;
 }
 
+/* A button that is only its words is as tall as they are. The plate of the dial is taller, and the button must
+   not grow when it is pressed. */
+.btn--text .dial {
+  margin-block: -6px;
+}
+
 /* The plate the dial stands on, so that its white start shows on a white card as well: the dark fade of the top
    bar and of the logo's tile, made round. */
 .dial {

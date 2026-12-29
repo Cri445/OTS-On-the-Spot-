@@ -38,19 +38,18 @@ export type Transport = (request: ApiRequest) => Promise<ApiResponse>;
 export { NotSent };
 
 const overHttp: Transport = async ({ method, path, body }) => {
+  // What would change something is not handed to a network that is not there: only then is it certain that it
+  // never left. Once it has been handed over, a failure can mean that it arrived and the answer was lost,
+  // whatever the browser says about its network afterwards. A browser can also be wrong about having none, so
+  // a read is tried all the same, and once the server has answered one, everything is sent again.
+  if (method !== 'GET' && navigator.onLine === false && connection.state().reach === 'none') throw new NotSent();
   const raw = body instanceof Blob;
-  let res: Response;
-  try {
-    res = await fetch(`/api${path}`, {
-      method,
-      headers: body === undefined ? undefined : { 'Content-Type': raw ? body.type : 'application/json' },
-      body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
-      credentials: 'same-origin',
-    });
-  } catch (err) {
-    // A browser that says it is offline has sent nothing. One that says it is online may have, and lost the answer.
-    throw navigator.onLine === false ? new NotSent() : err;
-  }
+  const res = await fetch(`/api${path}`, {
+    method,
+    headers: body === undefined ? undefined : { 'Content-Type': raw ? body.type : 'application/json' },
+    body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
+    credentials: 'same-origin',
+  });
   return { status: res.status, body: await res.json().catch(() => null) };
 };
 
