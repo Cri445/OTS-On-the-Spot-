@@ -159,6 +159,61 @@ export function Logo({ height = 26 }: { height?: number }) {
   );
 }
 
+/** The width and height of the plate under a loading dial of this size, in whole pixels. */
+const plateFor = (size: number) => Math.round((size * 2) / 3) * 2;
+
+/**
+ * A line round the middle of the ring, 360 long, from the bottom of the O backwards: first through the dark end
+ * of the dial, last through its white start. The shade over the part of the dial that is not lit is drawn along it.
+ */
+const SHADE = 'M50 89A39 39 0 0 0 50 11A39 39 0 0 0 50 89';
+
+/**
+ * The sign that something loads, everywhere in the app: the dial of the logo at work. It is the mark exactly as
+ * the logo draws it, with whatever the logo's dial is made of, lit from its white start round towards its dark
+ * end and falling back again, like a gauge that is revved. Nothing is added to it: no needle, no marks.
+ *
+ * The dial itself never changes. What is not lit lies under a shade: one wide line in the colour of the plate
+ * that reaches back from the dark end, and all that moves is where the dash of that line ends
+ * (".dial__shade"). The line starts at the bottom, in the middle of the slice that is cut out of the O, so what
+ * it uncovers last is the ring's dark end. It is cut to the ring just inside its hairline, which so stays to be
+ * seen all the way round, like the bezel of a gauge whose scale lights up. `resting` holds the shade with only
+ * the white start uncovered: a gauge that reads nothing, for the notice that there is no connection.
+ *
+ * It is drawn this way round, and not as the dial behind a mask that moves, because a mask that changes has the
+ * browser lay the drawing out and paint all of it again for every frame: measured, some 54 layouts a second for
+ * a single dial. A dash that changes is one plain line painted again, and nothing is laid out. And it is the
+ * logo's own mark under the shade, not a copy painted a second way: lit, it is the mark of the logo to the
+ * pixel, and it follows whatever the dial of the logo becomes.
+ *
+ * The dial starts white and ends almost black, so it stands on a small dark plate of its own, the dark fade of the
+ * top bar made round. On a white card its white start would be lost without one, and with one it is the same
+ * sign on every ground. For someone who asked for less motion nothing moves: the dial stands whole (see ".dial").
+ *
+ * It says nothing to a screen reader by itself. Spinner in ui.tsx is the one that does.
+ */
+export function LoadingDial({ size = 18, resting = false, className = '' }: { size?: number; resting?: boolean; className?: string }) {
+  const { paints, whole } = usePaints();
+  const inside = `ots-${useId().replace(/[^a-zA-Z0-9]/g, '')}-inside`;
+  const plate = plateFor(size);
+  return (
+    <span className={`dial ${resting ? 'dial--resting' : ''} ${className}`} style={{ width: plate, height: plate }} aria-hidden>
+      <svg viewBox="0 0 100 100" width={size} height={size} focusable="false">
+        {paints}
+        <defs>
+          <clipPath id={inside}>
+            <path d={DIAL.rim.d} />
+          </clipPath>
+        </defs>
+        {whole}
+        <g clipPath={`url(#${inside})`}>
+          <path className="dial__shade" d={SHADE} pathLength="360" />
+        </g>
+      </svg>
+    </span>
+  );
+}
+
 const INTRO_KEY = 'ots:intro-played';
 
 /** Play the opening once per browser session (or whenever the address has ?intro in it). */

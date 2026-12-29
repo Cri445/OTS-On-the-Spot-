@@ -732,17 +732,124 @@ html {
   color: var(--danger-text);
 }
 
+/* The sign that something loads: the dial of the logo at work (LoadingDial in Logo.tsx). A .spinner is that dial
+   with its name for a screen reader. */
 .spinner {
   display: inline-grid;
+  flex: none;
 }
 
-.spinner svg {
-  animation: spin 0.8s linear infinite;
+/* A button that is at work is not one that cannot be used: it keeps its colour, and its dial with it, where a
+   disabled button is washed out. It takes no press all the same. */
+.btn:disabled:has(> .spinner) {
+  opacity: 1;
+  cursor: progress;
 }
 
-@keyframes spin {
+/* A button that is only its words is as tall as they are. The plate of the dial is taller, and the button must
+   not grow when it is pressed. */
+.btn--text .dial {
+  margin-block: -6px;
+}
+
+/* The plate the dial stands on, so that its white start shows on a white card as well: the dark fade of the top
+   bar and of the logo's tile, made round. */
+.dial {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border-radius: 50%;
+  background: var(--grad-deep);
+}
+
+.dial svg {
+  display: block;
+}
+
+/* The one thing that moves: where the dash of the shade over the dial ends. The shade is a line in the colour of
+   the plate that reaches back from the dark end of the ring, and its offset is how far the dial is lit, in
+   degrees from the bottom of the ring: at 60 only the white start, at 360 all of it. The line is wider than the
+   ring, which it is cut to. */
+.dial__shade {
+  fill: none;
+  stroke: #0a1750;
+  stroke-opacity: 0.72;
+  stroke-width: 28;
+  stroke-dasharray: 360 360;
+  stroke-dashoffset: 360;
+  animation: dial-sweep 1.5s cubic-bezier(0.5, 0, 0.3, 1) infinite;
+}
+
+/* Up to the dark end, a breath there, and back down faster than it rose: a gauge that is revved. */
+@keyframes dial-sweep {
+  0%,
+  100% {
+    stroke-dashoffset: 60;
+  }
+  62%,
+  72% {
+    stroke-dashoffset: 360;
+  }
+}
+
+/* A gauge that reads nothing: only its start is lit, and it stands still. */
+.dial--resting .dial__shade {
+  stroke-dashoffset: 60;
+  animation: none;
+}
+
+/* For someone who asked for less motion nothing moves: the sweep does not run, and the dial stands whole. So
+   that a wait still looks like one, the shade lies over all of the dial and slowly comes and goes. The rule at
+   the foot of this file, which cuts every animation short, would stop that too, so it is said with the same
+   force here. */
+@media (prefers-reduced-motion: reduce) {
+  .dial:not(.dial--resting) .dial__shade {
+    stroke-dashoffset: 0;
+    opacity: 0;
+    animation: dial-breathe 1.8s ease-in-out infinite alternate !important;
+  }
+}
+
+@keyframes dial-breathe {
   to {
-    transform: rotate(360deg);
+    opacity: 0.8;
+  }
+}
+
+/* A wait that has the page to itself (Waiting in ui.tsx): the dial, and the line under it that says what the
+   connection is like. The line keeps its place while it is empty, so nothing moves when the words come. */
+.waiting {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.waiting__words {
+  min-height: 1.5em;
+  max-width: 34ch;
+  font-size: 14.5px;
+  color: var(--text-soft);
+}
+
+/* What the line holds until there is something to say. Only a screen reader hears it, and someone who asked for
+   less motion sees it: their dial stands still, so the words have to say that something is loading. */
+.waiting__calm {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .waiting__calm {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
   }
 }
 
@@ -789,19 +896,6 @@ html {
   border-radius: 22px;
   background: var(--tri-sm), var(--grad-deep);
   box-shadow: 0 10px 26px rgba(10, 22, 80, 0.3);
-}
-
-.logo-tile--pulse {
-  width: 76px;
-  height: 76px;
-  border-radius: 26px;
-  animation: breathe 1.1s ease-in-out infinite alternate;
-}
-
-@keyframes breathe {
-  to {
-    transform: scale(1.12);
-  }
 }
 
 /* Opening animation: five pieces of the O fly in from across the screen. */
@@ -1141,8 +1235,6 @@ html {
 }
 
 .page-loading {
-  display: grid;
-  place-items: center;
   padding: 80px 0;
 }
 
@@ -1770,6 +1862,88 @@ textarea.input {
   background: var(--danger);
 }
 
+/* What the connection is like, when it is slow or gone (ConnectionNotice): a pill with the dial, at the foot of
+   the pile of messages, so that it stays where it is while they come and go above it. A press goes through it
+   to the page, as through the messages; only "Try again" takes one. */
+.connection {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-self: center;
+  max-width: 100%;
+  padding: 6px 16px 6px 6px;
+  border: 1px solid rgba(184, 227, 255, 0.4);
+  border-radius: 999px;
+  background: var(--grad-deep) border-box;
+  color: #fff;
+  font-weight: 600;
+  font-size: 14px;
+  line-height: 1.3;
+  box-shadow: var(--shadow-lg);
+  animation: rise 0.2s ease-out;
+}
+
+.connection:has(.connection__again) {
+  padding-right: 6px;
+}
+
+.connection__again {
+  flex: none;
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1.5px solid rgba(255, 255, 255, 0.45);
+  border-radius: 999px;
+  background: none;
+  color: #fff;
+  font: 600 13.5px/1 var(--font-display);
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+.connection__again:hover {
+  border-color: #fff;
+}
+
+/* On a phone the map keeps its buttons where the messages come up. A message is gone in a moment; this notice
+   stays for as long as the connection is gone, so over the map it stands above them. */
+@media (max-width: 860px) {
+  body:has(.explore[data-view='map']) .connection {
+    margin-bottom: 64px;
+  }
+}
+
+/* The same notice on a map, about the map's own tiles (MapNote). It stands in a corner of the map, over the
+   tiles and under the map's buttons, and a press goes through it to the map. */
+.mapnote {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 900;
+  max-width: calc(100% - 20px);
+  pointer-events: none;
+}
+
+.mapnote__pill {
+  box-shadow: var(--shadow);
+}
+
+/* The big map has its city picker in that corner, so there the notice stands under it. On a phone the search
+   lies over the top of the map and its round buttons stand along the bottom: the notice stands just above those. */
+.explore__map .mapnote {
+  top: 64px;
+  left: 14px;
+  max-width: calc(100% - 28px);
+}
+
+@media (max-width: 860px) {
+  .explore__map .mapnote {
+    top: auto;
+    bottom: 84px;
+    left: 12px;
+    max-width: calc(100% - 24px);
+  }
+}
+
 .toast--ok {
   border-left: 5px solid var(--spot);
 }
@@ -1964,11 +2138,6 @@ textarea.input {
   gap: 10px;
   padding: 24px 0 4px;
   text-align: center;
-}
-
-.verify-state .spinner svg {
-  width: 40px;
-  height: 40px;
 }
 
 .verify-state__ok {
@@ -4334,6 +4503,28 @@ a.hostline:hover strong {
 
 .try__actions .btn svg {
   flex: none;
+}
+
+/* The two switches of the simulated connection: a card like the things to try, with its switch at the end. */
+.simulate {
+  align-items: center;
+  cursor: pointer;
+}
+
+.simulate__text {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.simulate__text strong {
+  font: 700 16px/1.2 var(--font-display);
+}
+
+.simulate__text span {
+  font-size: 14px;
+  color: var(--text-soft);
 }
 
 .guide__foot {

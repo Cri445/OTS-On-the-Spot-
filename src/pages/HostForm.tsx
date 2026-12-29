@@ -299,6 +299,8 @@ export function HostForm() {
   const [query, setQuery] = useState('');
   const [places, setPlaces] = useState<Place[] | null>(null);
   const [searching, setSearching] = useState(false);
+  /** The last search got no answer from the address service: that is said, and not that nothing was found. */
+  const [searchLost, setSearchLost] = useState(false);
   const addressIsAuto = useRef(kept?.addressIsAuto ?? true);
   // Counts the times a place was chosen, so a slow answer about an earlier pin can be told apart.
   const picks = useRef(0);
@@ -309,8 +311,10 @@ export function HostForm() {
     setSearching(true);
     try {
       setPlaces(await searchAddress(config.geocoderUrl, query));
+      setSearchLost(false);
     } catch {
       setPlaces([]);
+      setSearchLost(true);
     } finally {
       setSearching(false);
     }
@@ -669,7 +673,7 @@ export function HostForm() {
                   </div>
                   {places && (
                     <ul className="places">
-                      {places.length === 0 && <li className="muted">No matches. Try a different search, or drop the pin by hand.</li>}
+                      {places.length === 0 && <li className="muted">{searchLost ? "Can't reach the address search right now. Try again, or drop the pin by hand." : 'No matches. Try a different search, or drop the pin by hand.'}</li>}
                       {places.map((p) => (
                         <li key={`${p.lat},${p.lng}`}>
                           <button type="button" onClick={() => choosePlace(p)}>

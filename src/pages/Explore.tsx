@@ -225,13 +225,15 @@ export function Explore() {
   // What the visitor asks for, whatever money the place in view has: the same filters over another country are the same question.
   const question = toQuery(filters, config.currency);
   const request = useRef(0);
-  const load = useCallback(async () => {
+  // `unasked` is the look the map takes by itself now and then: nobody stands waiting for that one, so a slow
+  // connection is not announced for it.
+  const look = useCallback(async (unasked: boolean) => {
     // The map says what it shows as soon as it is drawn; there is nothing to ask for before that.
     if (!bounds) return;
     const mine = ++request.current;
     const ask = async (area?: string) => {
       const params = [query, area && `bbox=${area}`].filter(Boolean).join('&');
-      return (await api<{ activities: ActivitySummary[] }>(`/activities${params ? `?${params}` : ''}`)).activities;
+      return (await api<{ activities: ActivitySummary[] }>(`/activities${params ? `?${params}` : ''}`, { quiet: unasked })).activities;
     };
     try {
       if (onGlobe) {
@@ -257,16 +259,17 @@ export function Explore() {
       if (mine === request.current) setError(errorMessage(err));
     }
   }, [query, question, bounds, onGlobe]);
+  const load = useCallback(() => look(false), [look]);
 
   // Reload shortly after the filters or the map settle, and keep spots and times fresh while the map is open.
   useEffect(() => {
     const soon = setTimeout(load, 200);
-    const poll = setInterval(load, 45_000);
+    const poll = setInterval(() => void look(true), 45_000);
     return () => {
       clearTimeout(soon);
       clearInterval(poll);
     };
-  }, [load, user?.id]);
+  }, [load, look, user?.id]);
 
   const inView = useMemo(() => {
     if (!activities) return [];

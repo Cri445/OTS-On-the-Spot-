@@ -18,12 +18,17 @@ const countryCode = (address: Record<string, string> | undefined): string | null
   return typeof code === 'string' && /^[A-Za-z]{2}$/.test(code) ? code.toUpperCase() : null;
 };
 
+/**
+ * The places the service finds for these words. It fails when the service cannot be reached or turns the
+ * question away (it does when it is asked too often): that is not the same as having found nothing, and whoever
+ * asked must be able to say so.
+ */
 export async function searchAddress(baseUrl: string, query: string, signal?: AbortSignal): Promise<Place[]> {
   if (!baseUrl || query.trim().length < 3) return [];
   // The address in parts is asked for only for the country it names.
   const url = `${baseUrl}/search?format=jsonv2&limit=5&addressdetails=1&q=${encodeURIComponent(query.trim())}`;
   const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error(`The address search answered ${res.status}.`);
   const rows = (await res.json()) as { display_name: string; lat: string; lon: string; address?: Record<string, string> }[];
   // An answer that is no list (a service that is being stood in for) has found nothing.
   if (!Array.isArray(rows)) return [];
