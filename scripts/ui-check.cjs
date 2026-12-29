@@ -2290,17 +2290,20 @@ async function pageSteps(page, v, size, stamp) {
         });
         // The start and the end at the least, or nothing was looked at.
         check(found.hours >= 2, `at ${width} px the activity page shows ${found.hours} hours, it should show when it starts and when it ends`);
-        check(!found.torn.length, `at ${width} px an hour is torn over two lines: ${found.torn.join('; ')}`);
-        check(!found.dash.length, `at ${width} px a line begins with the dash between two hours: ${found.dash.join('; ')}`);
-        check(!found.scraps.length, `at ${width} px a fact ends in a scrap of a line: ${found.scraps.join('; ')}`);
+        if (found.torn.length) wrong.push(`at ${width} px an hour is torn over two lines: ${found.torn.join('; ')}`);
+        if (found.dash.length) wrong.push(`at ${width} px a line begins with the dash between two hours: ${found.dash.join('; ')}`);
+        if (found.scraps.length) wrong.push(`at ${width} px a fact ends in a scrap of a line: ${found.scraps.join('; ')}`);
         return found.lines;
       };
+      // Every width is looked at before anything is said, so that one report names all that is wrong.
+      const wrong = [];
       let most = 0;
       for (const width of v.phone ? [320, 360, 390] : [768, 900, 1081, 1180, 1280, 1440, 1920]) {
         await atSize(width, 800, async () => {
           most = Math.max(most, await looks(width));
         });
       }
+      check(!wrong.length, wrong.join('\n        '));
       // Three across beside the join box, a fact has to break somewhere: if none did, nothing above was put to the test.
       if (!v.phone) check(most > 1, 'at none of the widths a fact of the activity needed a second line, so this check has shown nothing');
     } finally {
@@ -2334,9 +2337,13 @@ async function pageSteps(page, v, size, stamp) {
       // The second card can still be picked, by its name.
       await sheet.getByRole('radio', { name: /0002/ }).check();
       check(await cards.nth(1).evaluate((card) => card.classList.contains('is-on')), 'the second card was pressed and is not the one picked');
-      await page.keyboard.press('Escape');
-      await sheet.waitFor({ state: 'detached' });
     } finally {
+      // The sheet is closed whatever the check found: left open, it lies over the button that leads back to Demo.
+      const open = page.getByRole('dialog', { name: 'Get your spot' });
+      if (await open.count()) {
+        await page.keyboard.press('Escape');
+        await open.waitFor({ state: 'detached' });
+      }
       await v.become('Demo');
     }
   });
