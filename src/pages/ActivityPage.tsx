@@ -16,6 +16,9 @@ import { copyText } from '../lib/clipboard';
 import { formatDateTime, formatWhen, phaseOf, plural, prettyCode, startElsewhere, timingLabel } from '../lib/format';
 import { useLoad, useNow } from '../lib/use-load';
 
+// An address longer than this many letters gets the whole width of the page's column for itself.
+const LONG_ADDRESS = 56;
+
 /** Hand a link to the device's share sheet; where there is none, or it may not be used here, copy the link instead. */
 export async function shareLink(url: string, title: string, toast: (text: string, kind?: 'ok' | 'error') => void) {
   if (navigator.share) {
@@ -114,7 +117,9 @@ export function ActivityPage() {
             {a.host.verified && <VerifiedBadge />}
           </Link>
 
-          <dl className="facts">
+          {/* Three across, each fact has a narrow column. A long address would need seven lines or more there, which
+              is also more than a browser will even out, so the facts of such an activity stand under one another. */}
+          <dl className={`facts ${(a.address ?? '').length > LONG_ADDRESS ? 'facts--stacked' : ''}`}>
             <div>
               <dt>
                 <CalendarClock size={16} aria-hidden /> When

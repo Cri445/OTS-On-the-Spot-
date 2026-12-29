@@ -2759,6 +2759,12 @@ textarea.input {
   }
 }
 
+/* So it is on any screen for an activity with a long address (see ActivityPage.tsx): in a third of the column it
+   ran to seven lines and more in a wide font, and ended in a scrap, because browsers even out six lines at most. */
+.facts--stacked {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .prose {
   white-space: pre-wrap;
   font-size: 16px;

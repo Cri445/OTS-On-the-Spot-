@@ -2241,80 +2241,115 @@ async function pageSteps(page, v, size, stamp) {
     }
   });
 
-  await step('pages: no hour of an activity is torn from its AM or PM, no line of a fact begins with the dash or ends in a scrap, at any width', page, async () => {
+  await step('pages: no hour of an activity is torn from its AM or PM, no line of a fact begins with the dash or ends in a scrap, at any width and in wider letters too', page, async () => {
     check(hosted, 'needs the activity hosted three checks before this one');
     // As a guest: the box for joining then says until when a ticket can be given back, which is one more hour on the page.
     await v.become('Sam');
     try {
-      await v.go(hosted);
-      await page.locator('.joinbox').waitFor();
-      await page.locator('.facts dd').first().waitFor();
-      const looks = async (width) => {
-        const found = await page.evaluate(() => {
-          const out = { hours: 0, torn: [], dash: [], scraps: [], lines: 0 };
-          /** The lines a piece of text stands on, from the top: where each begins and ends. */
-          const linesOf = (range) => {
-            const lines = new Map();
-            for (const box of range.getClientRects()) {
-              if (!box.width) continue;
-              const top = [...lines.keys()].find((t) => Math.abs(t - box.top) < box.height / 2) ?? box.top;
-              const line = lines.get(top) ?? { left: box.left, right: box.right };
-              lines.set(top, { left: Math.min(line.left, box.left), right: Math.max(line.right, box.right) });
-            }
-            return [...lines.entries()].sort((a, b) => a[0] - b[0]).map(([, line]) => line);
-          };
-          for (const part of document.querySelectorAll('.facts, .joinbox')) {
-            const walker = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
-            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-              const hour = /\d{1,2}:\d{2}[\s\u202f\u00a0]?[AP]M/g;
-              for (let m = hour.exec(node.data); m; m = hour.exec(node.data)) {
-                const range = document.createRange();
-                range.setStart(node, m.index);
-                range.setEnd(node, m.index + m[0].length);
-                out.hours += 1;
-                if (linesOf(range).length > 1) out.torn.push(`"${m[0]}" in "${node.data.trim()}"`);
+      // Where a line breaks depends on the letters of the machine: one address stood on five even lines here and on
+      // seven with a scrap at the end on another, whose font sets the same words a sixth wider. So every width is
+      // looked at three times, twice with the letters set further apart, which is what a wider font does to a line:
+      // by 1 px a letter the address above is as long as in the widest font found on the machines that run this, by
+      // 2 px a good deal longer.
+      const WIDER = [0, 1, 2];
+      // Browsers even out the lines of a short text only, six at the most. Beside one another a fact stays within
+      // that, or whether it ends in a scrap is a matter of luck.
+      const EVENED = 6;
+      const looks = async (width, wider, where) => {
+        const found = await page.evaluate((wider) => {
+          const out = { hours: 0, torn: [], dash: [], scraps: [], lines: 0, across: 0 };
+          const parts = [...document.querySelectorAll('.facts, .joinbox')];
+          for (const part of parts) part.style.letterSpacing = wider ? `${wider}px` : '';
+          try {
+            /** The lines a piece of text stands on, from the top: where each begins and ends. */
+            const linesOf = (range) => {
+              const lines = new Map();
+              for (const box of range.getClientRects()) {
+                if (!box.width) continue;
+                const top = [...lines.keys()].find((t) => Math.abs(t - box.top) < box.height / 2) ?? box.top;
+                const line = lines.get(top) ?? { left: box.left, right: box.right };
+                lines.set(top, { left: Math.min(line.left, box.left), right: Math.max(line.right, box.right) });
               }
-              // The dash between two hours: the letter before it is on its line.
-              const dash = node.data.indexOf('–');
-              if (dash > 1) {
-                const range = document.createRange();
-                range.setStart(node, dash - 2);
-                range.setEnd(node, dash + 1);
-                if (linesOf(range).length > 1) out.dash.push(`"${node.data.trim()}"`);
+              return [...lines.entries()].sort((a, b) => a[0] - b[0]).map(([, line]) => line);
+            };
+            for (const part of parts) {
+              const walker = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+              for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                const hour = /\d{1,2}:\d{2}[\s\u202f\u00a0]?[AP]M/g;
+                for (let m = hour.exec(node.data); m; m = hour.exec(node.data)) {
+                  const range = document.createRange();
+                  range.setStart(node, m.index);
+                  range.setEnd(node, m.index + m[0].length);
+                  out.hours += 1;
+                  if (linesOf(range).length > 1) out.torn.push(`"${m[0]}" in "${node.data.trim()}"`);
+                }
+                // The dash between two hours: the letter before it is on its line.
+                const dash = node.data.indexOf('–');
+                if (dash > 1) {
+                  const range = document.createRange();
+                  range.setStart(node, dash - 2);
+                  range.setEnd(node, dash + 1);
+                  if (linesOf(range).length > 1) out.dash.push(`"${node.data.trim()}"`);
+                }
               }
             }
-          }
-          // What a fact says, and the small line under it: where it needs more than one line, the last is no scrap.
-          for (const dd of document.querySelectorAll('.facts dd')) {
-            for (const node of [dd.firstChild, dd.querySelector('small')?.lastChild]) {
-              if (!node || node.nodeType !== Node.TEXT_NODE || !node.data.trim()) continue;
-              const range = document.createRange();
-              range.selectNodeContents(node);
-              const widths = linesOf(range).map((line) => line.right - line.left);
-              out.lines = Math.max(out.lines, widths.length);
-              if (widths.length > 1 && widths[widths.length - 1] < Math.max(...widths) / 3) out.scraps.push(`"${node.data.trim()}" ends in a line of ${Math.round(widths[widths.length - 1])} px under one of ${Math.round(Math.max(...widths))}`);
+            // What a fact says, and the small line under it: where it needs more than one line, the last is no scrap.
+            for (const dd of document.querySelectorAll('.facts dd')) {
+              for (const node of [dd.firstChild, dd.querySelector('small')?.lastChild]) {
+                if (!node || node.nodeType !== Node.TEXT_NODE || !node.data.trim()) continue;
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                const widths = linesOf(range).map((line) => line.right - line.left);
+                out.lines = Math.max(out.lines, widths.length);
+                if (widths.length > 1 && widths[widths.length - 1] < Math.max(...widths) / 3) out.scraps.push(`"${node.data.trim()}" ends in a line of ${Math.round(widths[widths.length - 1])} px under one of ${Math.round(Math.max(...widths))}`);
+              }
             }
+            // How many facts stand beside one another.
+            const tops = [...document.querySelectorAll('.facts > div')].map((fact) => Math.round(fact.getBoundingClientRect().top));
+            out.across = tops.filter((top) => top === tops[0]).length;
+            return out;
+          } finally {
+            for (const part of parts) part.style.letterSpacing = '';
           }
-          return out;
-        });
+        }, wider);
+        const at = `at ${width} px${wider ? `, with its letters ${wider} px further apart,` : ''} ${where}`;
         // The start and the end at the least, or nothing was looked at.
-        check(found.hours >= 2, `at ${width} px the activity page shows ${found.hours} hours, it should show when it starts and when it ends`);
-        if (found.torn.length) wrong.push(`at ${width} px an hour is torn over two lines: ${found.torn.join('; ')}`);
-        if (found.dash.length) wrong.push(`at ${width} px a line begins with the dash between two hours: ${found.dash.join('; ')}`);
-        if (found.scraps.length) wrong.push(`at ${width} px a fact ends in a scrap of a line: ${found.scraps.join('; ')}`);
-        return found.lines;
+        check(found.hours >= 2, `${at} shows ${found.hours} hours, it should show when it starts and when it ends`);
+        if (found.torn.length) wrong.push(`${at} tears an hour over two lines: ${found.torn.join('; ')}`);
+        if (found.dash.length) wrong.push(`${at} begins a line with the dash between two hours: ${found.dash.join('; ')}`);
+        if (found.scraps.length) wrong.push(`${at} ends a fact in a scrap of a line: ${found.scraps.join('; ')}`);
+        if (found.across > 1 && found.lines > EVENED) wrong.push(`${at} has a fact of ${found.lines} lines beside the others, more than the ${EVENED} a browser evens out`);
+        return found;
       };
-      // Every width is looked at before anything is said, so that one report names all that is wrong.
+      // The activity hosted above, whose address is a long one, and three that every world of the demo begins with:
+      // the first that keeps its address until a guest has joined, and the first two that show theirs.
+      const world = (await page.evaluate(() => window.otsDemo.ask('/activities'))).activities.sort((one, other) => one.id - other.id);
+      const samples = [world.find((a) => a.address === null), ...world.filter((a) => a.address !== null && `/a/${a.id}` !== hosted).slice(0, 2)].filter(Boolean);
+      check(samples.length === 3, `the demo should have an activity that keeps its address and two that show theirs, ${samples.length} of the three were found`);
+      const pages = [{ path: hosted, where: 'the page of an activity with a long address' }, ...samples.map((a) => ({ path: `/a/${a.id}`, where: `the page of "${a.title}"` }))];
+      // Every page and width is looked at before anything is said, so that one report names all that is wrong.
       const wrong = [];
-      let most = 0;
-      for (const width of v.phone ? [320, 360, 390] : [768, 900, 1081, 1180, 1280, 1440, 1920]) {
-        await atSize(width, 800, async () => {
-          most = Math.max(most, await looks(width));
-        });
+      const seen = { across: 0, under: 0, broken: 0 };
+      for (const { path, where } of pages) {
+        await v.go(path);
+        await page.locator('.joinbox').waitFor();
+        await page.locator('.facts dd').first().waitFor();
+        for (const width of v.phone ? [320, 360, 390] : [768, 900, 1081, 1180, 1280, 1440, 1920]) {
+          await atSize(width, 800, async () => {
+            for (const wider of WIDER) {
+              const found = await looks(width, wider, where);
+              if (found.across > 1) seen.across += 1;
+              else seen.under += 1;
+              if (found.across > 1 && found.lines > 1) seen.broken += 1;
+            }
+          });
+        }
       }
       check(!wrong.length, wrong.join('\n        '));
-      // Three across beside the join box, a fact has to break somewhere: if none did, nothing above was put to the test.
-      if (!v.phone) check(most > 1, 'at none of the widths a fact of the activity needed a second line, so this check has shown nothing');
+      // Both ways the facts can stand have to have been looked at, and beside one another a fact has to have needed a
+      // second line somewhere: otherwise nothing above was put to the test.
+      check(seen.under > 0, 'on none of the pages the facts of an activity stood under one another, so this check has not looked at that');
+      if (!v.phone) check(seen.across > 0 && seen.broken > 0, `the facts stood beside one another ${seen.across} times and a fact needed a second line there ${seen.broken} times, so this check has shown nothing of that`);
     } finally {
       await v.become('Demo');
     }
