@@ -232,10 +232,12 @@ async function endsAgainstThePage(page, button) {
   // The pointer may lie on the button from the press before, and a button under the pointer is lit up.
   await page.mouse.move(0, 0);
   const box = await button.boundingBox();
-  const inside = (x) => ({ x: Math.round(x), y: Math.round(box.y + box.height / 2 - 5), width: 8, height: 10 });
-  const under = (x) => ({ x: Math.round(x), y: Math.round(box.y + box.height + 9), width: 8, height: 8 });
+  // Seven pixels across, between the rounded end and the label: the label of a button begins 14 px in at the least,
+  // and white letters in the patch would make a dark end look light.
+  const inside = (x) => ({ x: Math.round(x), y: Math.round(box.y + box.height / 2 - 5), width: 7, height: 10 });
+  const under = (x) => ({ x: Math.round(x), y: Math.round(box.y + box.height + 9), width: 7, height: 8 });
   const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-  const [left, right] = [box.x + 14, box.x + box.width - 22];
+  const [left, right] = [box.x + 5, box.x + box.width - 12];
   return {
     left: contrast(await brightness(page, inside(left)), await brightness(page, under(left))),
     right: contrast(await brightness(page, inside(right)), await brightness(page, under(right))),
@@ -2218,11 +2220,14 @@ async function pageSteps(page, v, size, stamp) {
       } finally {
         await card.evaluate((el) => void (el.style.width = ''));
       }
-      // The group is given up again: Sam goes to this activity alone in the check after this one.
-      await page.getByRole('button', { name: 'Dissolve the group' }).click();
-      await page.locator('.joinbox').waitFor();
-      await noToasts(page);
     } finally {
+      // The group is given up again, whatever the check found: Sam goes to this activity alone in the check after this one.
+      const giveUp = page.getByRole('button', { name: 'Dissolve the group' });
+      if (await giveUp.count()) {
+        await giveUp.click();
+        await page.locator('.joinbox').waitFor();
+        await noToasts(page);
+      }
       await v.become('Demo');
     }
   });
