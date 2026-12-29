@@ -134,8 +134,9 @@ interface GlobeMark extends LatLng {
   detail: string;
   vibe: VibeId;
   featured: boolean;
-  /** Of a mark that stands for several: how its ring is shared out between the vibes. */
+  /** Of a mark that stands for several: how its ring is shared out between the vibes, and whether something featured is among them. */
   ring?: string;
+  holdsFeatured?: boolean;
 }
 
 /** "Berlin", "Berlin and London", "Berlin, London and Zürich", "Germany, France and 3 more countries" */
@@ -181,6 +182,7 @@ function marksOf(activities: ReadonlyArray<ActivitySummary>, zoom: number, citie
       vibe: [...perVibe].sort((a, b) => b.n - a.n)[0].id,
       featured: false,
       ring: `conic-gradient(${ring})`,
+      holdsFeatured: members.some((member) => member.featured),
     };
   });
 }
@@ -962,7 +964,7 @@ export default function Globe({ activities, hoverId, opening, leaving, listId, n
             type="button"
             hidden
             tabIndex={-1}
-            className={cx('globe__mark', `globe__mark--${mark.vibe}`, many && 'is-many', mark.featured && 'is-featured', mark.activities.some((a) => a.id === hoverId) && 'is-hover', mark.key === notedKey && 'is-noted')}
+            className={cx('globe__mark', `globe__mark--${mark.vibe}`, many && 'is-many', mark.featured && 'is-featured', mark.holdsFeatured && 'has-featured', mark.activities.some((a) => a.id === hoverId) && 'is-hover', mark.key === notedKey && 'is-noted')}
             aria-label={mark.label}
             data-first={mark.activities[0].id}
             data-ids={mark.activities.map((a) => a.id).join(' ')}

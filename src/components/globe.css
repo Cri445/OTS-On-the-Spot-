@@ -178,6 +178,12 @@
   letter-spacing: -0.01em;
 }
 
+/* With something featured among them the middle is the brand's dark blue, as on the flat map (.pin-group in styles.css). */
+.globe__mark.is-many.has-featured b {
+  background: var(--navy);
+  color: #fff;
+}
+
 .globe__mark:hover,
 .globe__mark:focus-visible,
 .globe__mark.is-hover,
