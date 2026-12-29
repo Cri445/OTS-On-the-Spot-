@@ -2310,7 +2310,8 @@ async function groupSteps(browser, page, v, size, stamp) {
 
   await step('groups: places at one address share a number at every zoom, and a press offers them as a list; choosing from it is pressing that pin', page, async () => {
     const marked = `door ${stamp}`;
-    const titles = ['First', 'Second', 'Third'].map((nth) => `${nth} ${marked}`);
+    // The third has a name too long for one line of the list.
+    const titles = ['First', 'Second', 'Third, with a name too long for one line,'].map((nth) => `${nth} ${marked}`);
     // Three activities at the very same point. Others may stand there already; the search leaves these three.
     for (const [i, title] of titles.entries()) await v.hostAt('check tokyo', { title, price: String(500 + 100 * i), currency: 'JPY' });
     const search = page.getByLabel('Search activities');
@@ -2349,13 +2350,20 @@ async function groupSteps(browser, page, v, size, stamp) {
       await page.mouse.click(mark.x, mark.y);
       await dialog.waitFor();
       const items = dialog.locator('.pin-list__item');
-      const offered = await items.evaluateAll((all) => all.map((item) => ({ title: item.querySelector('strong').textContent, price: item.querySelector('.pin-list__price').textContent, when: item.querySelector('.pin-list__what span').textContent })));
+      const offered = await items.evaluateAll((all) =>
+        all.map((item) => {
+          const title = item.querySelector('strong');
+          return { title: title.textContent, price: item.querySelector('.pin-list__price').textContent, when: item.querySelector('.pin-list__what span').textContent, cut: title.scrollWidth > title.clientWidth + 1 || title.scrollHeight > title.clientHeight + 1 };
+        }),
+      );
       const cards = await page.locator('.explore__list .acard').evaluateAll((all) => all.map((card) => ({ title: card.querySelector('h3').textContent.trim(), price: card.querySelector('.price').textContent.trim() })));
       check(offered.length === 3 && titles.every((title) => offered.some((item) => item.title === title)), `the list should offer ${titles.join(', ')}; it offers ${offered.map((item) => item.title).join(', ')}`);
       for (const item of offered) {
         const card = cards.find((one) => one.title === item.title);
         check(card && card.price === item.price && /^¥\d/.test(item.price), `"${item.title}" costs ${item.price} in the list of its group and ${card?.price} on its card`);
         check(item.when.length > 5, `"${item.title}" should say when it is, the list of its group says "${item.when}"`);
+        // The lines are there to tell the activities apart: a long title takes a second line and is not cut short.
+        check(!item.cut, `the list of the group shows only a part of the title "${item.title}"`);
       }
       check((await group.getAttribute('aria-expanded')) === 'true', 'the mark does not say that its list is open');
       await fitsScreen(page, 'the page with the list of a group open');
