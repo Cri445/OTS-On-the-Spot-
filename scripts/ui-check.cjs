@@ -2209,6 +2209,105 @@ async function groupSteps(browser, page, v, size, stamp) {
     check(problems.length === errors, `pressing the numbers left errors behind: ${problems.slice(errors).join(' | ')}`);
   });
 
+  await step('groups: a double click on a number, a second press in the middle of the flight and a key held down are one press of it, and the map ends where one press takes it', page, async () => {
+    await v.openMap();
+    await showMap(page);
+    const errors = problems.length;
+    const far = (await furthest(page)) + 1;
+    const markOf = (p, group) => p.locator(`.explore__map .pin-group[data-ids="${group.ids.join(' ')}"]`);
+    /** From far out again, the map's middle where it is: the number to press, the largest in view or the one that was pressed before. */
+    const fromFar = async (p, pv, same) => {
+      await zoomTo(p, pv, far);
+      const numbers = numbersIn(await pinsOnMap(p));
+      const number = same ? numbers.find((group) => group.ids.join(' ') === same.ids.join(' ')) : numbers[0];
+      check(number && number.count >= SAMPLES_PER_CITY / 2, same ? `the ${same.written} that was pressed before should stand there again from zoom ${far}; the numbers in view are ${numbers.map((group) => group.written).join(', ') || 'none'}` : `expected a number for most of a city from this far out, the numbers in view are ${numbers.map((group) => group.written).join(', ') || 'none'}`);
+      return number;
+    };
+    /** Do something to a number and say where the map is once it has come to rest, and what is open then. */
+    const after = async (p, pv, number, act) => {
+      await act(number);
+      await p.waitForTimeout(600);
+      await settled(p, pv);
+      const [flat, seen] = [await flatNow(p), await pinsOnMap(p)];
+      return { flat, inView: number.ids.filter((id) => seen.idsInView.includes(id)).length, open: (await p.locator('.preview').count()) + (await p.getByRole('dialog').count()) };
+    };
+    /** Whatever was done to the number, the map is where one press of it took it, with all of it in view and nothing opened on the way. */
+    const asOnePress = (now, one, number, what) => {
+      const off = seenOnFlat(one.flat, now.flat);
+      check(now.flat.zoom === one.flat.zoom && Math.hypot(off.x, off.y) < 2, `${what} on the ${number.written} should end where one press of it ends, at zoom ${one.flat.zoom}; it ended at zoom ${now.flat.zoom}, ${Math.round(Math.hypot(off.x, off.y))} px from there`);
+      check(now.inView === number.count, `after ${what} on the ${number.written}, ${now.inView} of its activities are in view`);
+      check(now.open === 0, `${what} on the ${number.written} opened ${now.open} previews or lists on the way`);
+    };
+    // One press brings the map's middle over the places of the number. From far out again, every try begins at the same view.
+    const first = await fromFar(page, v);
+    await after(page, v, first, (number) => page.mouse.click(number.x, number.y));
+    const one = await after(page, v, await fromFar(page, v, first), (number) => page.mouse.click(number.x, number.y));
+    check(one.flat.zoom >= far + 1 && one.inView === first.count, `one press on the ${first.written} should bring all of it closer, the map went from zoom ${far} to ${one.flat.zoom} with ${one.inView} of them in view`);
+    const tries = {
+      // The two clicks of a double click and what the browser says after them: the map would zoom a step about the pointer and stop the flight.
+      'a double click': (number) => page.mouse.dblclick(number.x, number.y),
+      // By then the number has fallen apart, and other marks pass under the pointer.
+      'a second press a third of a second after the first': async (number) => {
+        await page.mouse.click(number.x, number.y);
+        await page.waitForTimeout(330);
+        await page.mouse.click(number.x, number.y);
+      },
+      // The key repeats for longer than the flight lasts: the mark the keyboard is on by then hears every repeat.
+      'Enter held down': async (number) => {
+        await page.keyboard.press('Shift');
+        await markOf(page, number).focus();
+        await page.keyboard.down('Enter');
+        for (let repeats = 0; repeats < 36; repeats++) {
+          await page.waitForTimeout(33);
+          await page.keyboard.down('Enter');
+        }
+        await page.keyboard.up('Enter');
+      },
+    };
+    for (const [what, act] of Object.entries(tries)) asOnePress(await after(page, v, await fromFar(page, v, first), act), one, first, what);
+
+    // The map has its own double click back: on free ground it zooms a step closer, as it always did.
+    const before = await flatNow(page);
+    const ground = await freePoint(page, before, [{ x: 0, y: before.box.height / 4 }, { x: -before.box.width / 4, y: before.box.height / 5 }, { x: before.box.width / 4, y: before.box.height / 5 }], FLAT_GROUND);
+    await page.mouse.dblclick(before.x + ground.x, before.y + ground.y);
+    await page.waitForTimeout(500);
+    await settled(page, v);
+    check((await flatNow(page)).zoom === before.zoom + 1, `a double click on the map itself should still zoom a step closer, the map went from zoom ${before.zoom} to ${(await flatNow(page)).zoom}`);
+
+    // A pin is a button as a number is: the space bar presses it, once however long it is held, and scrolls nothing.
+    const seen = await pinsOnMap(page);
+    const pin = seen.pins.find((one) => !seen.hiddenIds.includes(one.id) && (one.dot ? one.own : true));
+    check(pin, 'expected a pin in view from close up');
+    await page.keyboard.press('Shift');
+    await page.locator(`.explore__map .pin-anchor[data-id="${pin.id}"]`).focus();
+    await page.keyboard.down('Space');
+    await page.keyboard.down('Space');
+    await page.keyboard.up('Space');
+    await page.locator('.preview .acard', { hasText: pin.title }).waitFor();
+    check((await page.evaluate(() => window.scrollY)) === 0, 'the space bar on a pin scrolled the page');
+    await page.getByRole('button', { name: 'Close preview' }).click();
+
+    if (v.phone) {
+      // Two taps of a finger in a row, on a screen that is touched.
+      const touch = await freshWorld('touch for a double tap', { hasTouch: true });
+      try {
+        const [p, pv] = [touch.page, touch.pv];
+        const tapped = await fromFar(p, pv);
+        await after(p, pv, tapped, (number) => p.touchscreen.tap(number.x, number.y));
+        const tap = await after(p, pv, await fromFar(p, pv, tapped), (number) => p.touchscreen.tap(number.x, number.y));
+        const twice = await after(p, pv, await fromFar(p, pv, tapped), async (number) => {
+          await p.touchscreen.tap(number.x, number.y);
+          await p.waitForTimeout(120);
+          await p.touchscreen.tap(number.x, number.y);
+        });
+        asOnePress(twice, tap, tapped, 'a double tap');
+      } finally {
+        await touch.context.close();
+      }
+    }
+    check(problems.length === errors, `pressing a number twice left errors behind: ${problems.slice(errors).join(' | ')}`);
+  });
+
   await step('groups: places at one address share a number at every zoom, and a press offers them as a list; choosing from it is pressing that pin', page, async () => {
     const marked = `door ${stamp}`;
     const titles = ['First', 'Second', 'Third'].map((nth) => `${nth} ${marked}`);
@@ -2282,6 +2381,16 @@ async function groupSteps(browser, page, v, size, stamp) {
       check(await dialog.evaluate((el) => el.contains(document.activeElement)), 'the keyboard is not in the list that was opened');
       await keepsTheKeyboard(page, dialog, group, 'the list of a group');
       check((await group.getAttribute('aria-expanded')) === 'false', 'the mark still says its list is open after Escape');
+
+      if (!v.phone) {
+        // A double click is one press: the second half of it does not put away the list the first half opened.
+        await page.mouse.dblclick(mark.x, mark.y);
+        await dialog.waitFor();
+        await page.waitForTimeout(500);
+        check(await dialog.isVisible(), 'a double click on the mark opened its list and put it away again');
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'detached' });
+      }
 
       // A second press on the mark puts the list away, and so does a press beside it.
       await page.mouse.click(mark.x, mark.y);

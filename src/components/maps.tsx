@@ -70,6 +70,8 @@ const PIN_ON_GROUP = 6;
 const CLOSEST = 19;
 /** How long the map flies in to the places of a group that was pressed, in seconds: a moment for one zoom step, longer for many. */
 const FLY_IN_S = { least: 0.45, most: 0.9, step: 0.12 };
+/** Two presses that follow each other within this many milliseconds are one double click, and the second half of one is no press of its own. */
+const DOUBLE_PRESS_MS = 400;
 /** Below this width the app has its phone layout (styles.css): what would open beside a mark opens as a sheet from the bottom. */
 const PHONE_BELOW = 860;
 /** How far below the price pins the dots are stacked. Leaflet stacks pins by how far down the map they stand: this is more than any screen is high. */
@@ -330,6 +332,10 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
   const madeFor = useRef<number | null>(null);
   /** The activity whose pin gets the keyboard as soon as it is on the map: one that was chosen from the list of a group. */
   const pinToFocus = useRef<number | null>(null);
+  /** Until when the map is on its way in to a number that was pressed, by the clock of the page. */
+  const flyingInUntil = useRef(0);
+  /** The timer that gives the map its double click back a moment after a number was pressed. */
+  const doubleClicks = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [listed, setListed] = useState<Listed | null>(null);
   const me = useRef<L.CircleMarker | null>(null);
   const handlers = useRef({ onSelect, onViewChange, covered, onGlobe });
@@ -446,6 +452,15 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
     const m = map.current;
     const mark = groups.current.get(key);
     if (!m || !mark) return;
+    // While the map is on its way in, the marks change under the pointer: another press would land on whichever
+    // number stands there at that moment and send the map off after it.
+    const pressed = performance.now();
+    if (pressed < flyingInUntil.current) return;
+    // A double click on a number is one press of it. For that long the map does not zoom a step about the pointer
+    // on top of it, as it does for a double click anywhere else: that would stop the flight the press began.
+    m.doubleClickZoom.disable();
+    clearTimeout(doubleClicks.current);
+    doubleClicks.current = setTimeout(() => map.current?.doubleClickZoom.enable(), DOUBLE_PRESS_MS);
     if (mark.asList) {
       // A second press on the same mark puts the list away again.
       const at = m.latLngToContainerPoint(mark.marker.getLatLng());
@@ -462,8 +477,13 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
     // One step closer at the least, also where the bars leave no room to fit anything into. And closer still while that view would leave them all under one mark.
     let to = viewOfArea(m, box, handlers.current.covered?.(), Math.min(closest, from + 1), closest);
     while (to.zoom < closest && together(to.zoom)) to = viewOfArea(m, box, handlers.current.covered?.(), to.zoom + 1, closest);
-    if (calm()) m.setView(to.center, to.zoom, { animate: false });
-    else m.flyTo(to.center, to.zoom, { duration: Math.min(FLY_IN_S.most, Math.max(FLY_IN_S.least, (to.zoom - from) * FLY_IN_S.step + 0.3)) });
+    if (calm()) {
+      m.setView(to.center, to.zoom, { animate: false });
+      return;
+    }
+    const seconds = Math.min(FLY_IN_S.most, Math.max(FLY_IN_S.least, (to.zoom - from) * FLY_IN_S.step + 0.3));
+    flyingInUntil.current = pressed + seconds * 1000;
+    m.flyTo(to.center, to.zoom, { duration: seconds });
   };
 
   /**
@@ -508,13 +528,18 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
         Object.assign(mark, { group, html, asList });
       } else {
         const marker = L.marker([group.lat, group.lng], { icon, riseOnHover: true });
-        marker.on('click', () => pressGroup.current(key));
+        marker.on('click', (e) => {
+          // The second half of a double click is no press of its own: it would put away the list the first half opened.
+          if ((e as L.LeafletMouseEvent).originalEvent.detail > 1) return;
+          pressGroup.current(key);
+        });
         marker.on('keypress', (e) => {
           const event = (e as L.LeafletKeyboardEvent).originalEvent;
           if (event.key !== 'Enter' && event.key !== ' ') return;
           // The space bar would scroll the page as well.
           event.preventDefault();
-          pressGroup.current(key);
+          // A key that is held down is one press, not one for every time it repeats.
+          if (!event.repeat) pressGroup.current(key);
         });
         marker.addTo(m);
         groups.current.set(key, (mark = { key, marker, group, html, asList }));
@@ -685,6 +710,7 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
     const unwatch = watchSize(el.current!, m);
     return () => {
       clearTimeout(ahead);
+      clearTimeout(doubleClicks.current);
       unwatch();
       document.fonts?.removeEventListener('loadingdone', again);
       takeDown(m);
@@ -784,9 +810,15 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
       } else {
         // A pin pointed at comes to the front of all others, the selected one included: as a dot it has just grown into a price.
         const marker = L.marker([a.lat, a.lng], { icon: pinIcon(html), title: a.title, alt: a.title, riseOnHover: true, riseOffset: 2 * -DOTS_BELOW });
-        marker.on('click', () => handlers.current.onSelect(a.id));
+        // A pin that passes under the pointer while the map flies in to a number is not what a press there is meant for.
+        const press = () => performance.now() >= flyingInUntil.current && handlers.current.onSelect(a.id);
+        marker.on('click', press);
         marker.on('keypress', (e) => {
-          if ((e as L.LeafletKeyboardEvent).originalEvent.key === 'Enter') handlers.current.onSelect(a.id);
+          const event = (e as L.LeafletKeyboardEvent).originalEvent;
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          // A pin is a button like the number of a group: the space bar presses it too, and scrolls nothing. A key that is held down is one press.
+          event.preventDefault();
+          if (!event.repeat) press();
         });
         pins.current.set(a.id, { marker, html, name: `${a.title}, ${price}`, shown: false });
       }
