@@ -27,6 +27,12 @@
   /* The fade, in the three strengths the interface uses. */
   --grad-accent: linear-gradient(100deg, #eaf7ff 0%, #c4e8ff 46%, #9dd6ff 100%); /* the light end is the logo's own */
   --grad-action: linear-gradient(100deg, #2a6ad9 0%, #1c4fc0 42%, #0b1a5c 100%); /* white text reads on all of it */
+  /* The deep fade ends in the darkest navy, all but black, and stays there. Its triangles are drawn in a navy that
+     is darker still, so at that end the hairlines between them are faint: 1.04 to 1 against the triangles on the
+     top bar, the tab bar, the hold clock and the dark tiles, where the page has 1.07 (measured on the screen, in
+     the right-hand eighth of each). Ending it in the page's own #08113f would bring them to 1.07 as well, and was
+     weighed and left: the bars would end in the very colour of the page beside them, and the dark end is wanted
+     almost black. Nothing has to be read there but white words, which have 19 to 1. */
   --grad-deep: linear-gradient(100deg, #17389a 0%, #0b1a5c 46%, #050a28 100%);
 
   /* The galaxy behind every page: brightest on the left, a dark navy on the right. Nowhere brighter than a royal
@@ -4942,6 +4948,7 @@ a.hostline:hover strong {
   .lobby__done,
   .invite,
   .breakdown,
+  .logo-tile,
   .explore__filters {
     border: 1px solid CanvasText;
   }
@@ -5010,6 +5017,13 @@ a.hostline:hover strong {
   .map-canvas,
   .ticket__qr {
     forced-color-adjust: none;
+  }
+
+  /* The letters of the logo are white, for the dark bar they stand on, and here the bar is the reader's own ground:
+     on a white one they were gone and only the dial was left. They take the reader's text colour. The dial keeps
+     its colours, as a picture does. */
+  .logo {
+    color: CanvasText;
   }
 
   /* The bar that shows how full an activity is was a fade on a pale track: here it is the reader's text colour in
