@@ -4610,6 +4610,61 @@ async function waitingVisit(browser, size) {
     }
   });
 
+  await step('waiting: the map says "slow" for what the visitor asks of it, and never for the look it takes by itself now and then', page, async () => {
+    // While it is open the map asks again every 45 seconds, to keep spots and hours fresh. In a window of its own
+    // that look comes every two seconds, and each one is counted.
+    const own = await openWindow(browser, size, `${size.name}, the map's own looks`);
+    const notice = connectionNotice(own.page);
+    try {
+      await own.page.addInitScript(() => {
+        const every = window.setInterval.bind(window);
+        window.otsOwnLooks = 0;
+        window.setInterval = (run, ms, ...rest) =>
+          ms === 45_000
+            ? every(() => {
+                window.otsOwnLooks += 1;
+                run(...rest);
+              }, 2000)
+            : every(run, ms, ...rest);
+      });
+      await own.page.goto(`${baseUrl}?nointro`);
+      await pins(own.page).first().waitFor({ state: 'attached', timeout: 30_000 });
+      await own.page.locator('.topbar__me').waitFor();
+      await noToasts(own.page);
+      await pretend(own.page, 'slow');
+      // Every answer now takes two and a half seconds. Nine seconds are four looks of the map's own.
+      const shown = await own.page.evaluate(
+        () =>
+          new Promise((done) => {
+            const started = performance.now();
+            const before = window.otsOwnLooks;
+            let frames = 0;
+            let words = null;
+            const look = () => {
+              const on = document.querySelector('.toasts .connection');
+              if (on) {
+                frames++;
+                words = on.textContent;
+              }
+              if (performance.now() - started > 9000) return done({ frames, words, looks: window.otsOwnLooks - before });
+              requestAnimationFrame(look);
+            };
+            look();
+          }),
+      );
+      check(shown.looks >= 3, `in nine seconds the map looked ${shown.looks} times by itself, so this check has shown nothing`);
+      check(shown.frames === 0, `nobody asked the map for anything, and for ${shown.frames} frames of nine seconds it said "${shown.words}"`);
+      // A search is something the visitor asks for, and waits for.
+      await own.page.getByPlaceholder('Search activities').fill('tennis');
+      await notice.waitFor();
+      check((await notice.locator('span').last().textContent()) === 'Still loading. The connection is slow.', `while the map was searching the notice said "${await notice.textContent()}"`);
+      await pretend(own.page, 'good');
+      await notice.waitFor({ state: 'detached' });
+    } finally {
+      await own.context.close();
+    }
+  });
+
   await step('waiting: a check-in at the door that did not get through says so, offers "Try again", and is sent by itself when the connection is back', page, async () => {
     const card = page.locator('.checkinresult');
     const again = card.getByRole('button', { name: /Try again$/ });
