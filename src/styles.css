@@ -4529,10 +4529,11 @@ a.hostline:hover strong {
     flex-wrap: wrap;
   }
 
-  /* Enough of the field for "Find a guest" and a name typed into it: on the smallest phones what stands beside it
-     goes under it, and the field is no longer squeezed to its first three letters. */
+  /* Enough of the field for the words "Find a guest": on the smallest phones what stands beside it goes under it, and
+     the field is no longer squeezed to its first three letters. (No more than this: on a phone of 375 px the two
+     still stand side by side, with 154 px for the field.) */
   .listtools .search {
-    flex-basis: 170px;
+    flex-basis: 150px;
   }
 
   .card,
