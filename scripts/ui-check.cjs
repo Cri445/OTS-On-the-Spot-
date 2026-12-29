@@ -4070,6 +4070,50 @@ async function waitingVisit(browser, size) {
     }
   });
 
+  await step('waiting: a lobby says "slow" for what the visitor asks of it, and never for the looks it takes by itself every few seconds', page, async () => {
+    const notice = connectionNotice(page);
+    try {
+      await quietProfile();
+      await page.getByRole('button', { name: 'Demo guide' }).click();
+      await page.getByRole('dialog', { name: 'Demo guide' }).getByRole('button', { name: /Start a group/ }).click();
+      await page.locator('.members li').nth(2).waitFor();
+      await noToasts(page);
+      await pretend(page, 'slow');
+      // The lobby asks for its group every two and a half seconds, and now every answer takes as long. Seven seconds are three of them.
+      const shown = await page.evaluate(
+        () =>
+          new Promise((done) => {
+            const started = performance.now();
+            let frames = 0;
+            let words = null;
+            const look = () => {
+              const on = document.querySelector('.toasts .connection');
+              if (on) {
+                frames++;
+                words = on.textContent;
+              }
+              if (performance.now() - started > 7000) return done({ frames, words });
+              requestAnimationFrame(look);
+            };
+            look();
+          }),
+      );
+      check(shown.frames === 0, `nobody asked the lobby for anything, and for ${shown.frames} frames of seven seconds it said "${shown.words}"`);
+      // Something the visitor does ask for is still said to be slow, with the dial on what was pressed.
+      const dissolve = page.getByRole('button', { name: /Dissolve the group/ });
+      const sizeBefore = JSON.stringify(await dissolve.evaluate((el) => [el.offsetWidth, el.offsetHeight]));
+      await dissolve.click();
+      await dissolve.locator('.spinner[role=status] .dial').waitFor();
+      check(JSON.stringify(await dissolve.evaluate((el) => [el.offsetWidth, el.offsetHeight])) === sizeBefore, 'the button grew or shrank when its dial came');
+      await notice.waitFor();
+      check((await notice.locator('span').last().textContent()) === 'Still sending. The connection is slow.', `while the group was being dissolved the notice said "${await notice.textContent()}"`);
+      await page.locator('.joinbox').waitFor();
+      await notice.waitFor({ state: 'detached' });
+    } finally {
+      await pretend(page, 'good');
+    }
+  });
+
   await step('waiting: the demo guide has a switch for a slow connection and one for none, marked as a simulation, one of them at a time', page, async () => {
     const guide = page.getByRole('dialog', { name: 'Demo guide' });
     const pretended = () => page.evaluate(() => window.otsDemo.connection());

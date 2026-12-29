@@ -36,11 +36,16 @@ export function GroupLobby() {
   const version = useRef(0);
   const [attempt, setAttempt] = useState(0);
 
-  /** Ask for the group as it is now. Returns false when the server says there is no point in asking again. */
-  async function refresh(live: () => boolean = () => true): Promise<boolean> {
+  /**
+   * Ask for the group as it is now. Returns false when the server says there is no point in asking again.
+   * `unasked` is for the look this screen takes by itself every few seconds: nobody waits for that one, so it
+   * never shows as a slow connection. On a connection that answers in a second and a bit, the notice would
+   * otherwise come and go with every look for as long as the lobby is open.
+   */
+  async function refresh(live: () => boolean = () => true, unasked = false): Promise<boolean> {
     const asked = version.current;
     try {
-      const res = await api<{ group: GroupDTO }>(`/groups/${code}`);
+      const res = await api<{ group: GroupDTO }>(`/groups/${code}`, { quiet: unasked });
       if (live() && asked === version.current) {
         setGroup(res.group);
         setError(null);
@@ -57,12 +62,13 @@ export function GroupLobby() {
   useEffect(() => {
     let stop = false;
     let id: ReturnType<typeof setInterval> | undefined;
-    const tick = async () => {
-      if (!(await refresh(() => !stop))) clearInterval(id);
+    const tick = async (unasked: boolean) => {
+      if (!(await refresh(() => !stop, unasked))) clearInterval(id);
     };
-    void tick();
+    // The first look is what the visitor came for; the ones after it keep the screen fresh behind their back.
+    void tick(false);
     // Once the group is confirmed or dissolved there is nothing left to watch.
-    if (!settled) id = setInterval(tick, 2500);
+    if (!settled) id = setInterval(() => void tick(true), 2500);
     return () => {
       stop = true;
       clearInterval(id);
