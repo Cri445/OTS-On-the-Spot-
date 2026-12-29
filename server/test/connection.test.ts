@@ -120,6 +120,22 @@ test('connection: once slow it stays slow until nothing is awaited, so a screen 
   assert.deepEqual(said, ['slow', 'good'], 'said once, and taken back once');
 });
 
+test('connection: a look every few seconds that takes a second and a bit would be said and taken back every time, which is why such looks are quiet', () => {
+  // The same lobby on a connection that answers in 1.3 seconds: nothing is on its way for 1.2 seconds of every 2.5.
+  const round = (quiet: boolean): string[] => {
+    const { connection, pass, said } = setUp();
+    for (let look = 0; look < 4; look++) {
+      const onItsWay = connection.begin(false, quiet);
+      pass(1300);
+      connection.answered(onItsWay);
+      pass(1200);
+    }
+    return said;
+  };
+  assert.deepEqual(round(false), ['slow', 'good', 'slow', 'good', 'slow', 'good', 'slow', 'good'], 'looks that count as waited for blink');
+  assert.deepEqual(round(true), [], 'looks nobody waits for say nothing');
+});
+
 test('connection: a request nobody waits for never makes it slow, and sending is named before loading', () => {
   const { connection, pass, reach } = setUp();
   const quiet = connection.begin(false, true);
