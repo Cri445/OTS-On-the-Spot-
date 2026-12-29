@@ -3398,6 +3398,11 @@ async function demoVisit(browser, size) {
   await step('demo guide: the 18+ door stays shut for the teenager, and the 16+ shortcut finds a door he has not been through', page, async () => {
     await shortcut(/Try an 18\+ activity/);
     await page.locator('.joinbox').getByText(/This one is for ages \d+ and up/).waitFor();
+    // Turned away, he is not told how to bring friends or how to get a refund: the one thing the box offers is the way on.
+    const box = page.locator('.joinbox');
+    check((await box.getByRole('button', { name: /Party up with friends/ }).count()) === 0, 'the box that turns the teenager away still shows "Party up with friends"');
+    check((await box.locator('.fineprint').count()) === 0, `the box that turns the teenager away still explains what does not concern him: "${(await box.locator('.fineprint').allInnerTexts()).join(' ')}"`);
+    check((await box.getByRole('link', { name: 'Find something else' }).count()) === 1, 'the box that turns the teenager away should offer "Find something else"');
     await shortcut(/Try a 16\+ one/);
     await stillToJoin();
     await buyTicket();
