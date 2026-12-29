@@ -103,8 +103,9 @@ test('the keyboard ring is a dark line with white to stand on, whatever is behin
   assert.equal(value(ring, 'box-shadow'), '0 0 0 6px var(--focus-halo) !important');
   // Nothing takes the outline away any more except to draw the ring somewhere else (a pill around its field, a frame over its map).
   const bare = [...styles.matchAll(/\n([^\n{}]+) \{\n(?:[^}]*\n)?\s*outline: none;/g)].map((found) => found[1].trim());
-  // (A dialog holds the keyboard as a whole when it opens, and shows no ring for that.)
-  for (const selector of bare) assert.match(selector, /focus|^\.modal$/, `"${selector}" takes the keyboard's ring away for good`);
+  // (A dialog holds the keyboard as a whole when it opens, and shows no ring for that: a sheet, and the list of a
+  // group of places on the map, which is a dialog of its own beside its mark.)
+  for (const selector of bare) assert.match(selector, /focus|^\.modal$|^\.pin-list$/, `"${selector}" takes the keyboard's ring away for good`);
 });
 
 test('words on what cannot be pressed keep 4.5 to 1', () => {
