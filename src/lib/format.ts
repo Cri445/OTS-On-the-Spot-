@@ -41,6 +41,25 @@ function formatOf(shape: Shape, timeZone: string | undefined, locale: string | u
   return made;
 }
 
+/**
+ * A moment as the reader's language writes it, with "2:00 PM" and "Dec 29" each in one piece: the space inside
+ * them is one a line cannot end at. Left to the browser it is a plain space before "PM" in some and a narrow one
+ * in others, and where it was plain a narrow column showed "9:00 PM – 2:00" with "AM" under it. Here it is the
+ * same in all of them, and as wide as a plain one. Nothing else of the text is touched.
+ */
+function written(format: Intl.DateTimeFormat, at: number): string {
+  const parts = format.formatToParts(at);
+  const between = (i: number, a: string, b: string): boolean => (parts[i - 1]?.type === a && parts[i + 1]?.type === b) || (parts[i - 1]?.type === b && parts[i + 1]?.type === a);
+  return parts
+    .map((part, i) => {
+      // Only a gap that is nothing but a space: "29. Dez." has a full stop in its gap, and that one stays as it is.
+      if (part.type !== 'literal' || part.value.trim()) return part.value;
+      const inTheHour = parts[i - 1]?.type === 'dayPeriod' || parts[i + 1]?.type === 'dayPeriod';
+      return inTheHour || between(i, 'month', 'day') ? '\u00a0' : part.value;
+    })
+    .join('');
+}
+
 const DAY_MS = 86_400_000;
 const MINUTE_MS = 60_000;
 
@@ -68,7 +87,7 @@ function clockFor(at: number, offset: number | null | undefined, reader?: Reader
   if (offset === null || offset === undefined || !Number.isFinite(at) || offset === readerOffset(at, reader)) {
     return {
       there: false,
-      write: (shape, t) => formatOf(shape, reader?.timeZone, reader?.locale).format(t),
+      write: (shape, t) => written(formatOf(shape, reader?.timeZone, reader?.locale), t),
       day: (t) => Math.floor((t + readerOffset(t, reader) * MINUTE_MS) / DAY_MS),
     };
   }
@@ -76,7 +95,7 @@ function clockFor(at: number, offset: number | null | undefined, reader?: Reader
   const ahead = offset * MINUTE_MS;
   return {
     there: true,
-    write: (shape, t) => formatOf(shape, 'UTC', reader?.locale).format(t + ahead),
+    write: (shape, t) => written(formatOf(shape, 'UTC', reader?.locale), t + ahead),
     day: (t) => Math.floor((t + ahead) / DAY_MS),
   };
 }
@@ -158,7 +177,8 @@ export function formatWhen(a: Pick<ActivitySummary, 'startsAt' | 'endsAt'> & Pla
   const at = Date.parse(a.startsAt);
   // The end is written on the clock the start is on.
   const clock = clockFor(at, a.utcOffsetMinutes, reader);
-  return marked(`${dayOn(clock, at, now.getTime())} · ${clock.write('time', at)} – ${clock.write('time', Date.parse(a.endsAt))}`, clock);
+  // The dash stays with the hour before it: a line may end after it, and none begins with it.
+  return marked(`${dayOn(clock, at, now.getTime())} · ${clock.write('time', at)}\u00a0– ${clock.write('time', Date.parse(a.endsAt))}`, clock);
 }
 
 export function formatDuration(ms: number): string {
