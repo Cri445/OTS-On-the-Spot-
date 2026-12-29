@@ -3393,16 +3393,23 @@ textarea.input {
   text-decoration: underline;
 }
 
+/* The icon, then the words beside it on as many lines as they need. (The words were loose text in a row that could
+   wrap: an address too long for one line went under its pin as a whole, and the pin stood alone.) */
 .ticket__fact {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   color: var(--text-soft);
 }
 
-.ticket__fact svg {
+.ticket__fact > svg {
   flex: none;
+  /* Level with the first line of the words. */
+  margin-top: 3px;
+}
+
+.ticket__fact > span {
+  min-width: 0;
 }
 
 .ticket__foot {
