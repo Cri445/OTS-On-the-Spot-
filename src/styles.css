@@ -4863,3 +4863,142 @@ a.hostline:hover strong {
     border-radius: 5px;
   }
 }
+
+/* ---------- Forced colours ---------- */
+
+/* Windows' contrast themes, and whoever else sets the colours for the reader: the browser then paints every text and
+   every ground in the reader's own colours and leaves away shadows and fades. What is left to do here is what it
+   cannot know: take the pictures away that would lie behind text (the triangles are pictures), give every surface the
+   rim that its shadow or its fill used to be, show what is chosen and what has the keyboard without a shadow, and
+   let the few pictures that are content keep their colours. */
+@media (forced-colors: active) {
+  body::before,
+  .shell::before,
+  .shell::after {
+    display: none;
+  }
+
+  /* Not on a map: its pins are drawn on its own ground, in their own colours (see the end of this block). */
+  :not(.map-canvas, .map-canvas *),
+  :not(.map-canvas, .map-canvas *)::before,
+  :not(.map-canvas, .map-canvas *)::after {
+    background-image: none !important;
+  }
+
+  /* The two bars, cards, pills and fields are told apart from the page by a rim. */
+  .topbar,
+  .tabbar,
+  .card,
+  .acard,
+  .stat,
+  .tag,
+  .chip,
+  .btn,
+  .iconbtn,
+  .mapbtn,
+  .search,
+  .citypick,
+  .toast,
+  .modal,
+  .joinbox,
+  .hostrow,
+  .payout,
+  .entries,
+  .authcard,
+  .callout,
+  .intro,
+  .holdclock,
+  .tile,
+  .persona,
+  .try,
+  .facts > div,
+  .going li,
+  .members li,
+  .pasttickets li,
+  .lobby__activity,
+  .lobby__action,
+  .lobby__done,
+  .invite,
+  .breakdown,
+  .explore__filters {
+    border: 1px solid CanvasText;
+  }
+
+  .topbar,
+  .tabbar,
+  .explore__filters {
+    border-width: 0 0 1px;
+  }
+
+  .tabbar {
+    border-width: 1px 0 0;
+  }
+
+  /* What is chosen wears the colours the reader has set for a selection, and keeps them as they are. */
+  .chip.is-on,
+  .tile.is-on,
+  .segmented button.is-on,
+  .vibe.is-on,
+  .choice.is-on,
+  .method.is-on,
+  .persona.is-on,
+  .checkbtn.is-on,
+  .topnav a.active,
+  .tabbar a.active {
+    forced-color-adjust: none;
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .btn:disabled,
+  .chip:disabled,
+  .payoption:disabled,
+  .choice:disabled,
+  .stepper button:disabled {
+    opacity: 1;
+    border-color: GrayText;
+    color: GrayText;
+  }
+
+  /* The keyboard's ring has no shadow to stand on here, and needs none: one thick line in the reader's own colour
+     for it, on a ground that is the reader's own as well. */
+  :focus-visible:not([role='dialog'], .leaflet-marker-icon, .globe, .globe *) {
+    outline: 3px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .topnav a:focus-visible,
+  .tabbar a:focus-visible,
+  .map-canvas:focus-visible,
+  .hero__photo:focus-visible {
+    outline: 3px solid Highlight;
+    outline-offset: -4px;
+  }
+
+  .search:focus-within,
+  .citypick:has(select:focus-visible) {
+    outline: 3px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  /* Pictures that are content keep their own colours: a face, a photo, a map and its pins, the code on a ticket. */
+  img,
+  .avatar,
+  .map-canvas,
+  .ticket__qr {
+    forced-color-adjust: none;
+  }
+
+  /* The bar that shows how full an activity is was a fade on a pale track: here it is the reader's text colour in
+     a frame of the same. */
+  .spots__bar {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+
+  .spots__bar span {
+    background: CanvasText;
+  }
+}
