@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 /*
@@ -159,4 +159,17 @@ test('in forced colours no picture lies behind text, and the ring is a line of t
   // No colour of the app's own is set there: only the names of the reader's colours.
   const own = [...forced.matchAll(/#[0-9a-f]{3,8}\b|rgba?\(/gi)].map((found) => found[0]);
   assert.deepEqual(own, [], 'colours of the app in the forced-colours rules');
+});
+
+test('every colour, fade and measure the stylesheets name is worn by something', () => {
+  // Two were once defined and worn by nothing (--azure and --grad-brand): a name like that is a promise nobody keeps.
+  const folder = new URL('../../src/', import.meta.url);
+  const files = (readdirSync(folder, { recursive: true }) as string[]).filter((name) => /\.(css|tsx?)$/.test(name));
+  const sources = files.map((name) => readFileSync(new URL(name, folder), 'utf8'));
+  const sheets = sources.filter((_, i) => files[i].endsWith('.css')).join('\n');
+  const named = new Set([...sheets.matchAll(/(?:^|[;{\s])(--[a-z][a-z0-9-]*)\s*:/g)].map((found) => found[1]));
+  assert.ok(named.size >= 60, `the stylesheets name ${named.size} variables`);
+  const worn = sources.join('\n');
+  const idle = [...named].filter((name) => !worn.includes(`var(${name})`) && !worn.includes(`var(${name},`));
+  assert.deepEqual(idle, [], 'variables that are defined and used nowhere');
 });
