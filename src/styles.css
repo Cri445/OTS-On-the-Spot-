@@ -69,7 +69,10 @@
   --danger: #c0291c;
   --danger-wash: #fde8e5;
   --info: #2f6fed;
-  /* The keyboard's focus ring: one blue that stands out from white cards and from the galaxy alike. */
+  /* The keyboard's focus ring (see ":focus-visible"): a dark line, and the white it brings along to stand on. */
+  --focus-line: #0a1650;
+  --focus-halo: #fff;
+  /* The ring of the few things that draw their own on a ground they know: the globe and what is pinned to a map. */
   --focus: #428ef6;
 
   /* The same signals as text. These are the light versions, for the galaxy; light surfaces set the dark ones back. */
@@ -197,6 +200,82 @@ small {
 :focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 2px;
+}
+
+/* The ring falls on whatever lies around the thing the keyboard is on: the galaxy from its bright left to its dark
+   right, a white card, a baby blue button, a dark bar, a photo. No single colour stands out from all of those; the
+   one blue this ring used to be had 2.6:1 on the bright left of the page and 2.5:1 beside a baby blue button, where
+   3:1 is the least. So the ring brings its own ground: a dark line with white on both sides of it. Whatever is
+   underneath, the line stands on that white (17:1), and the white shows wherever the ground is dark.
+   The white is a shadow, and takes the place of the shadow a thing casts while the keyboard is on it; many rules
+   further down give their thing a shadow, which is why it insists. A dialog takes the keyboard as a whole when it
+   opens and shows no ring. What is pinned to a map and the globe draw rings of their own (above, and where they
+   are styled). */
+:focus-visible:not([role='dialog'], .leaflet-marker-icon, .globe, .globe *) {
+  outline: 2px solid var(--focus-line);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px var(--focus-halo) !important;
+}
+
+/* What has no round corners of its own (a link in a line of text, the logo) gets some while the keyboard is on it,
+   and its ring with it. At no weight: whatever a thing says about its own corners counts. */
+:where(a, button, summary, [tabindex]):focus-visible {
+  border-radius: 8px;
+}
+
+/* The links in the two bars are as tall as their bar, so a ring around one would be cut off by the edge of the
+   screen. Theirs is drawn just inside them: the same three bands, from the edge inwards. */
+.topnav a:focus-visible,
+.tabbar a:focus-visible {
+  border-radius: 14px;
+  outline-offset: -4px;
+  box-shadow: inset 0 0 0 6px var(--focus-halo) !important;
+}
+
+/* The mark under the link of the screen that is open would lie on the lower edge of its ring. It steps aside
+   while the keyboard is there; the link keeps its white among the paler ones. */
+.topnav a.active:focus-visible::after {
+  display: none;
+}
+
+/* A map and the photo at the top of an activity fill a frame that cuts off whatever reaches beyond it, and what
+   they show covers them from edge to edge. Their ring is laid over them, just inside the frame. */
+.map-canvas,
+.hero__photo {
+  border-radius: inherit;
+}
+
+.map-canvas:focus-visible,
+.hero__photo:focus-visible {
+  outline: none;
+  box-shadow: none !important;
+}
+
+.map-canvas:focus-visible::before,
+.hero__photo:focus-visible::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  /* Over the tiles and the pins of a map, under its buttons. */
+  z-index: 900;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 0 2px var(--focus-halo),
+    inset 0 0 0 4px var(--focus-line),
+    inset 0 0 0 6px var(--focus-halo);
+  pointer-events: none;
+}
+
+/* What the keyboard reaches is scrolled into view by the browser. It stops short of the two bars, which lie over
+   the page, and leaves room for the ring. */
+html {
+  scroll-padding: calc(var(--top-h) + 12px) 0 calc(var(--tab-h) + 12px);
+}
+
+.explore__list,
+.modal__body,
+.chiprow {
+  scroll-padding: 10px;
 }
 
 .muted {
@@ -1142,10 +1221,9 @@ textarea.input {
   line-height: 1.45;
 }
 
+/* A field that is being typed in wears the ring like anything else; its own rim turns dark as well. */
 .input:focus {
   border-color: var(--ink);
-  outline: none;
-  box-shadow: 0 0 0 3px rgba(47, 111, 237, 0.25);
 }
 
 .input:disabled {
@@ -1167,19 +1245,26 @@ textarea.input {
   color: var(--text-muted);
 }
 
+/* The field inside has no outline of its own to show: the ring goes around the whole pill. */
 .search:focus-within {
   border-color: var(--ink);
-  box-shadow: 0 0 0 3px rgba(47, 111, 237, 0.25);
+  outline: 2px solid var(--focus-line);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px var(--focus-halo);
 }
 
 .search input {
   flex: 1;
   min-width: 0;
   border: 0;
-  outline: none;
   background: none;
   font-size: 16px;
   color: var(--text);
+}
+
+.search input:focus-visible {
+  outline: none;
+  box-shadow: none !important;
 }
 
 /* The hint in an empty field. Left alone, every browser picks a grey of its own for it, and the one measured here
@@ -1345,8 +1430,10 @@ textarea.input {
 
 .stepper__input {
   width: 80px;
+  /* Tall and round enough for the keyboard's ring to sit well around the number. */
+  height: 36px;
   border: 0;
-  outline: none;
+  border-radius: 12px;
   background: none;
   text-align: center;
   font: 700 18px/1 var(--font-display);
@@ -4150,14 +4237,21 @@ a.hostline:hover strong {
 .citypick select {
   height: 100%;
   border: 0;
-  outline: none;
   background: none;
   font: inherit;
   cursor: pointer;
 }
 
-.citypick:focus-within {
-  box-shadow: var(--shadow), 0 0 0 3px rgba(47, 111, 237, 0.35);
+/* As with the search field: the ring goes around the pill, not around the list inside it. */
+.citypick select:focus-visible {
+  outline: none;
+  box-shadow: none !important;
+}
+
+.citypick:has(select:focus-visible) {
+  outline: 2px solid var(--focus-line);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px var(--focus-halo);
 }
 
 /* ---------- Small screens ---------- */
@@ -4224,6 +4318,15 @@ a.hostline:hover strong {
     color: var(--text);
   }
 
+  /* The first and the last sit in the bar's round corners, and so does the ring of each. */
+  .tabbar a:first-child:focus-visible {
+    border-top-left-radius: 26px;
+  }
+
+  .tabbar a:last-child:focus-visible {
+    border-top-right-radius: 26px;
+  }
+
   .tabbar__plus {
     display: grid;
     place-items: center;
@@ -4273,10 +4376,12 @@ a.hostline:hover strong {
     pointer-events: auto;
   }
 
+  /* A row that scrolls sideways cuts off what reaches above and below it. So it is taller than its chips by the
+     width of the keyboard's ring, and takes up no more room for it. */
   .chiprow {
     flex-wrap: nowrap;
-    margin: 0 -12px;
-    padding: 0 12px;
+    margin: -7px -12px;
+    padding: 7px 12px;
     overflow-x: auto;
     scrollbar-width: none;
   }
