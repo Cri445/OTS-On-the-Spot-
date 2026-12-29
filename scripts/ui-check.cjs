@@ -3758,6 +3758,14 @@ const marksOnPage = (page) =>
         defined,
         asksForItsOwn: asked.length > 0 && asked.every((name) => defined.includes(name)),
         sharedNames: defined.filter((name) => document.querySelectorAll(`[id="${name}"]`).length !== 1),
+        // A button has a height of its own and does not grow for its dial: a dial too large for it would hang out of it.
+        outOfItsButton: (() => {
+          const button = dial.closest('button');
+          if (!button) return null;
+          const mine = dial.getBoundingClientRect();
+          const its = button.getBoundingClientRect();
+          return mine.left < its.left - 0.5 || mine.right > its.right + 0.5 || mine.top < its.top - 0.5 || mine.bottom > its.bottom + 0.5 ? `${Math.round(mine.width)} x ${Math.round(mine.height)} px in a button of ${Math.round(its.width)} x ${Math.round(its.height)} px` : null;
+        })(),
         hidden: dial.getAttribute('aria-hidden') === 'true',
         // What a screen reader is given in its place: the words of the status it stands in.
         said: status ? (status.getAttribute('aria-label') ?? status.textContent.trim()) : null,
@@ -3779,6 +3787,7 @@ async function theseAreDials(page, places) {
     check(dial.added.length === 0 && dial.shades === 1, `${places}: the dial in "${dial.where}" should be the mark under one shade and nothing else; it has ${dial.shades} shade(s) and also: ${dial.added.join(', ') || 'nothing'}`);
     check(dial.asksForItsOwn, `${places}: the dial in "${dial.where}" asks for paints it does not define itself`);
     check(dial.sharedNames.length === 0, `${places}: the dial in "${dial.where}" shares the names ${dial.sharedNames.join(', ')} with something else on the page`);
+    check(!dial.outOfItsButton, `${places}: the dial in "${dial.where}" hangs out of its button: ${dial.outOfItsButton}`);
     check(dial.hidden && dial.said, `${places}: the dial in "${dial.where}" should be hidden from screen readers and stand in a status that says what is happening; hidden: ${dial.hidden}, said: "${dial.said}"`);
   }
   return dials;
@@ -4109,6 +4118,38 @@ async function waitingVisit(browser, size) {
       check((await notice.locator('span').last().textContent()) === 'Still sending. The connection is slow.', `while the group was being dissolved the notice said "${await notice.textContent()}"`);
       await page.locator('.joinbox').waitFor();
       await notice.waitFor({ state: 'detached' });
+    } finally {
+      await pretend(page, 'good');
+    }
+  });
+
+  await step('waiting: a check-in at the door that did not get through says so, offers "Try again", and is sent by itself when the connection is back', page, async () => {
+    const card = page.locator('.checkinresult');
+    const again = card.getByRole('button', { name: /Try again$/ });
+    try {
+      await quietProfile();
+      await pretend(page, 'none');
+      // No such ticket: what matters here is whether the question reaches the server at all.
+      await v.go('/checkin/NOSUCHTICKET');
+      await card.getByRole('heading', { level: 1, name: 'Not checked in yet' }).waitFor();
+      const said = await card.locator('p.muted').textContent();
+      check(said === 'No connection, so that did not go through. Try again when the connection is back.', `a check-in without a connection said "${said}"`);
+      await again.waitFor();
+      check((await card.getByText('Only the host can check a ticket in').count()) === 0, 'a check-in that never reached the server blames the ticket');
+      await insideScreen(page, again, '"Try again" of the check-in');
+      await fitsScreen(page, 'the check-in that did not get through');
+      // Pressed with still no connection: it is tried, the screen stays as it is, and the button can be pressed again.
+      const placed = JSON.stringify(await again.boundingBox());
+      await again.click();
+      await page.waitForTimeout(400);
+      check((await card.getByRole('heading', { level: 1, name: 'Not checked in yet' }).count()) === 1 && (await again.isEnabled()), '"Try again" without a connection took the screen away, or left its button dead');
+      check(JSON.stringify(await again.boundingBox()) === placed, '"Try again" moved when it was pressed');
+      // The connection is back and nobody presses anything. The server is asked, and answers what it knows: there is no such ticket.
+      await pretend(page, 'good');
+      await card.getByRole('heading', { level: 1, name: 'Not checked in', exact: true }).waitFor();
+      const answer = await card.locator('p.muted').textContent();
+      check(!/connection/i.test(answer) && answer.length > 0, `with the connection back the check-in still says "${answer}"`);
+      check((await again.count()) === 0, 'the server answered that there is no such ticket, and the page still offers to try again');
     } finally {
       await pretend(page, 'good');
     }
