@@ -1689,6 +1689,55 @@ textarea.input {
   background: var(--danger);
 }
 
+/* What the connection is like, when it is slow or gone (ConnectionNotice): a pill with the dial, above the
+   messages. A press goes through it to the page, as through the messages; only "Try again" takes one. */
+.connection {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-self: center;
+  max-width: 100%;
+  padding: 6px 16px 6px 6px;
+  border: 1px solid rgba(184, 227, 255, 0.4);
+  border-radius: 999px;
+  background: var(--grad-deep) border-box;
+  color: #fff;
+  font-weight: 600;
+  font-size: 14px;
+  line-height: 1.3;
+  box-shadow: var(--shadow-lg);
+  animation: rise 0.2s ease-out;
+}
+
+.connection:has(.connection__again) {
+  padding-right: 6px;
+}
+
+.connection__again {
+  flex: none;
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1.5px solid rgba(255, 255, 255, 0.45);
+  border-radius: 999px;
+  background: none;
+  color: #fff;
+  font: 600 13.5px/1 var(--font-display);
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+.connection__again:hover {
+  border-color: #fff;
+}
+
+/* On a phone the map keeps its buttons where the messages come up. A message is gone in a moment; this notice
+   stays for as long as the connection is gone, so while it is the only thing here it stands above them. */
+@media (max-width: 860px) {
+  .connection:only-child {
+    margin-bottom: 64px;
+  }
+}
+
 .toast--ok {
   border-left: 5px solid var(--spot);
 }
