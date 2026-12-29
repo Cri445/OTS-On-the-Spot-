@@ -32,9 +32,9 @@ export function EntryList({ entries }: { entries: LedgerEntry[] }) {
           </span>
           <div>
             <strong>{KIND_LABEL[e.kind] ?? e.kind}</strong>
-            {/* Two pieces, so that a long memo is cut short and the date is not (the dot between them is drawn by the stylesheet). */}
+            {/* Two pieces, so that a long memo is cut short and the date is not. The dot between them is drawn by the stylesheet; the space is for whoever has the row read out. */}
             <span className="muted entries__about">
-              <span className="entries__memo">{e.memo.replace(/^[^·]*· /, '') || '—'}</span>
+              <span className="entries__memo">{e.memo.replace(/^[^·]*· /, '') || '—'}</span>{' '}
               <span className="entries__when">{formatDateTime(e.createdAt)}</span>
             </span>
           </div>
