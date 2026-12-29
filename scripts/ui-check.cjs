@@ -2308,6 +2308,58 @@ async function groupSteps(browser, page, v, size, stamp) {
     check(problems.length === errors, `pressing a number twice left errors behind: ${problems.slice(errors).join(' | ')}`);
   });
 
+  await step('groups: with the keyboard on one of its marks the map still arrives where it is sent, in a city far away as in the one it left', page, async () => {
+    await v.openMap();
+    await showMap(page);
+    const errors = problems.length;
+    const picker = page.locator('.citypick select');
+    const cities = (await picker.locator('option').evaluateAll((all) => all.map((option) => ({ value: option.value, text: option.textContent })))).filter((city) => city.value && !/world/i.test(city.text));
+    check(cities.length >= 2, `this check needs two cities to jump between, the picker offers ${cities.length}`);
+    const home = await flatNow(page);
+    /** Which mark of the map the keyboard is on: the activities it stands for, or null where it is on none. */
+    const keyboardOn = () =>
+      page.evaluate(() => {
+        const mark = document.activeElement;
+        return mark?.closest('.explore__map .map-canvas') && (mark.dataset.ids ?? mark.dataset.id) ? (mark.dataset.ids ?? mark.dataset.id).split(' ').map(Number) : null;
+      });
+    /** The map is over a city, from close up, with what is on there under its marks and in its list. */
+    const arrived = async (what, from) => {
+      const [flat, seen] = [await flatNow(page), await marksAgree(page, what)];
+      check(flat.zoom >= 12 && seen.inView >= SAMPLES_PER_CITY, `${what} the map should be over that city from close up with its activities in view; it is at zoom ${flat.zoom}, ${Math.round(kmBetween(flat, from))} km from where it left, with ${seen.inView} activities in view`);
+      return flat;
+    };
+
+    // A number is pressed with the keyboard: the keyboard stays with what was pressed, on a mark of the map.
+    await zoomTo(page, v, (await furthest(page)) + 1);
+    const number = numbersIn(await pinsOnMap(page))[0];
+    check(number, 'expected a number in view from this far out');
+    await page.keyboard.press('Shift');
+    await page.locator(`.explore__map .pin-group[data-ids="${number.ids.join(' ')}"]`).focus();
+    await page.keyboard.press('Enter');
+    await settled(page, v);
+    check(await keyboardOn(), 'after Enter on a number the keyboard should be on a mark of the map');
+    // The map is sent to another city by something that leaves the keyboard where it is, as a press on a list of
+    // choices or on a button does in some browsers. On the way the mark the keyboard is on goes under a number
+    // and is handed on, far out of view; the map must not turn round for it.
+    await picker.selectOption(cities[1].value);
+    await v.landed();
+    const away = await arrived(`sent to ${cities[1].text} with the keyboard on a mark,`, home);
+    check(kmBetween(away, home) > 100, `sent to ${cities[1].text} with the keyboard on a mark, the map is ${Math.round(kmBetween(away, home))} km from ${cities[0].text}, where it was`);
+
+    // And back, with the keyboard on a pin of this city.
+    const seen = await pinsOnMap(page);
+    const pin = seen.pins.find((one) => !seen.hiddenIds.includes(one.id) && (one.dot ? one.own : true));
+    check(pin, `expected a pin in view in ${cities[1].text}`);
+    await page.keyboard.press('Shift');
+    await page.locator(`.explore__map .pin-anchor[data-id="${pin.id}"]`).focus();
+    check((await keyboardOn())?.[0] === pin.id, 'the keyboard should be on the pin it was put on');
+    await picker.selectOption(cities[0].value);
+    await v.landed();
+    const back = await arrived(`sent back to ${cities[0].text} with the keyboard on a pin,`, away);
+    check(kmBetween(back, home) < 30, `sent back to ${cities[0].text} with the keyboard on a pin, the map is ${Math.round(kmBetween(back, home))} km from where it began there`);
+    check(problems.length === errors, `sending the map away with the keyboard on a mark left errors behind: ${problems.slice(errors).join(' | ')}`);
+  });
+
   await step('groups: places at one address share a number at every zoom, and a press offers them as a list; choosing from it is pressing that pin', page, async () => {
     const marked = `door ${stamp}`;
     // The third has a name too long for one line of the list.

@@ -426,6 +426,21 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
     return on.dataset.id ? Number(on.dataset.id) : on.dataset.ids ? Number(on.dataset.ids.split(' ')[0]) : null;
   };
 
+  /** The map itself is giving the keyboard to a mark at this moment (see `handOver`). */
+  const handing = useRef(false);
+  /**
+   * Give the keyboard to a mark without sliding the map to it. Leaflet slides the map until a mark that gets the
+   * keyboard is in view, which is right for one the visitor comes to with Tab. Where the map itself hands the
+   * keyboard on, from a mark that is gone to the one that stands for the same activity now, that slide would
+   * stop the flight the map is on and leave it half-way: on its way to another city, say, with the keyboard
+   * still on a pin of the city it left.
+   */
+  const handOver = (to: HTMLElement): void => {
+    handing.current = true;
+    to.focus({ preventScroll: true });
+    handing.current = false;
+  };
+
   /** The mark an activity is shown by: its own pin, or the mark of the group it stands in. */
   const markOf = (id: number): HTMLElement | null => {
     const pin = pins.current.get(id);
@@ -566,7 +581,7 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
     if (wanted !== null && (pinToFocus.current !== null || !el.current?.contains(document.activeElement))) {
       const to = markOf(wanted);
       if (to) {
-        to.focus({ preventScroll: true });
+        handOver(to);
         pinToFocus.current = null;
       }
     }
@@ -638,6 +653,9 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
   useEffect(() => {
     const m = baseMap(el.current!, initialView, config.tileUrl, config.tileAttribution);
     map.current = m;
+    // Leaflet's slide to a mark that gets the keyboard, left out where the map hands the keyboard on by itself (see `handOver`).
+    const slideInside = m.panInside;
+    m.panInside = (...where) => (handing.current ? m : slideInside.apply(m, where));
     if (initialArea) {
       const first = viewOfArea(m, initialArea, handlers.current.covered?.());
       m.setView(first.center, first.zoom, { animate: false });
@@ -804,7 +822,8 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
           const held = pin.shown && pin.marker.getElement() === document.activeElement;
           pin.marker.setIcon(pinIcon(html));
           pin.html = html;
-          if (held) pin.marker.getElement()?.focus({ preventScroll: true });
+          const node = pin.marker.getElement();
+          if (held && node) handOver(node);
         }
         if (pin.shown) name(a.id, pin);
       } else {
