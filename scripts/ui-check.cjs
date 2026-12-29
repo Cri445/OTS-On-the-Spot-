@@ -3674,6 +3674,539 @@ async function demoVisit(browser, size) {
   await context.close();
 }
 
+// ---- Waiting: the sign that something loads, and a connection that is slow or gone --------------------------
+
+/** What the demo is made to pretend about its connection: 'good', 'slow' (every answer takes two and a half seconds) or 'none'. */
+const pretend = (page, connection) => page.evaluate((to) => window.otsDemo.setConnection(to), connection);
+/** The notice about the connection that floats over the page, where the app's messages come up. */
+const connectionNotice = (page) => page.locator('.toasts .connection');
+/** The wait that stands in for a page that is still loading. */
+const pageWait = (page) => page.locator('.page-loading.waiting');
+
+/**
+ * Count from now on how far things on the page are moved about by something else arriving: the browser's own
+ * measure of it, where 0 means nothing moved. Answers with how to read the sum so far; its `what` names what moved.
+ */
+async function watchShifts(page) {
+  await page.evaluate(() => {
+    const box = (rect) => `${Math.round(rect.x)},${Math.round(rect.y)} ${Math.round(rect.width)}x${Math.round(rect.height)}`;
+    const count = (entries) => {
+      for (const entry of entries) {
+        // The pile of the app's messages is a box with nothing of its own to see, held by its foot: it grows
+        // upwards when a message comes, and the browser counts that as the box having moved. What is in it
+        // (a message, the notice) counts like everything else on the page.
+        if (entry.sources.length > 0 && entry.sources.every(({ node }) => node?.nodeType === 1 && node.classList.contains('toasts'))) continue;
+        window.__shifted += entry.value;
+        for (const { node, previousRect, currentRect } of entry.sources) {
+          const el = node?.nodeType === 1 ? node : node?.parentElement;
+          window.__shiftedWhat.push(`${el ? `${el.tagName.toLowerCase()}.${String(el.className).split(' ')[0]}` : 'something gone since'} from ${box(previousRect)} to ${box(currentRect)}`);
+        }
+      }
+    };
+    window.__shifted = 0;
+    window.__shiftedWhat = [];
+    window.__shiftWatch?.disconnect();
+    window.__shiftWatch = new PerformanceObserver((list) => count(list.getEntries()));
+    window.__shiftWatch.observe({ type: 'layout-shift' });
+    window.__shiftCount = () => count(window.__shiftWatch.takeRecords());
+  });
+  // Two frames on, so that what the last change moved has been measured.
+  const settled = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(window.__shiftCount())))));
+  const read = async () => {
+    await settled();
+    return page.evaluate(() => window.__shifted);
+  };
+  read.what = () => page.evaluate(() => window.__shiftedWhat.join('; ') || 'nothing');
+  return read;
+}
+
+/**
+ * Every loading dial on the page. Of each: whether it is drawn from the ring of the logo, the names of what it
+ * defines, the names it asks for, and whether each name it defines is the only one of that name on the page.
+ */
+const dialsOnPage = (page) =>
+  page.evaluate((ringOfTheLogo) => {
+    // The first screen of all has no logo on it to compare with: there the ring is the one the top bar drew earlier.
+    const ring = document.querySelector('svg.logo > path')?.getAttribute('d') ?? ringOfTheLogo;
+    return [...document.querySelectorAll('.dial')].map((dial) => {
+      const svg = dial.querySelector('svg');
+      const defined = [...svg.querySelectorAll('[id]')].map((el) => el.id);
+      const asked = [...svg.querySelectorAll('*')].flatMap((el) => [el.getAttribute('mask'), el.style.fill].map((value) => /url\(["']?#([^"')]+)/.exec(value ?? '')?.[1]).filter(Boolean));
+      const status = dial.closest('[role=status]');
+      return {
+        where: dial.closest('button, .waiting, .connection')?.className ?? dial.parentElement.className,
+        isTheRing: Boolean(ring) && [...svg.querySelectorAll('g > path')].some((part) => part.getAttribute('d') === ring),
+        defined,
+        asksForItsOwn: asked.length > 0 && asked.every((name) => defined.includes(name)),
+        sharedNames: defined.filter((name) => document.querySelectorAll(`[id="${name}"]`).length !== 1),
+        hidden: dial.getAttribute('aria-hidden') === 'true',
+        // What a screen reader is given in its place: the words of the status it stands in.
+        said: status ? (status.getAttribute('aria-label') ?? status.textContent.trim()) : null,
+      };
+    });
+  }, ringOfTheLogo);
+// The outline of the O in the logo of the top bar, as the first window of these checks found it.
+let ringOfTheLogo = null;
+
+/** Hold every dial on the page against what a loading sign has to be. `places` names what should be showing one. */
+async function theseAreDials(page, places) {
+  const dials = await dialsOnPage(page);
+  const otherSigns = await page.locator('svg[class*="lucide-loader"]').count();
+  check(otherSigns === 0, `${places}: ${otherSigns} loading sign(s) on the page are the old turning circle, not the dial`);
+  check(dials.length > 0, `${places}: no loading dial is on the page`);
+  for (const dial of dials) {
+    check(dial.isTheRing, `${places}: the loading sign in "${dial.where}" is not drawn from the ring of the logo`);
+    check(dial.asksForItsOwn, `${places}: the dial in "${dial.where}" asks for paints it does not define itself`);
+    check(dial.sharedNames.length === 0, `${places}: the dial in "${dial.where}" shares the names ${dial.sharedNames.join(', ')} with something else on the page`);
+    check(dial.hidden && dial.said, `${places}: the dial in "${dial.where}" should be hidden from screen readers and stand in a status that says what is happening; hidden: ${dial.hidden}, said: "${dial.said}"`);
+  }
+  return dials;
+}
+
+/** Where the line that lights the dial stands just now, and what is animated in the dial. */
+const dialMotion = (dial) =>
+  dial.evaluate((el) => ({
+    lit: getComputedStyle(el.querySelector('.dial__sweep')).strokeDashoffset,
+    animated: [...new Set(el.getAnimations({ subtree: true }).flatMap((animation) => animation.effect.getKeyframes().flatMap((frame) => Object.keys(frame).filter((key) => !['offset', 'computedOffset', 'easing', 'composite'].includes(key)))))],
+  }));
+
+async function waitingVisit(browser, size) {
+  console.log(`Waiting, static demo at ${baseUrl}, ${size.name} ${size.viewport.width}x${size.viewport.height}`);
+  const { context, page } = await openWindow(browser, size, `${size.name}, waiting`);
+  const v = visitor(page, size, baseUrl, true);
+  const bio = page.getByLabel(/^Bio/);
+  // Not by its name: while it is at work the button is called "Loading Save".
+  const save = page.locator('button.btn--primary').filter({ hasText: /^\s*Save\s*$/ });
+  /** Put the bio back as it was found, if it is not. */
+  async function bioAsBefore(before) {
+    await pretend(page, 'good');
+    await noToasts(page);
+    await bio.fill(before);
+    if (await save.isDisabled()) return;
+    await save.click();
+    await toastSaying(page, 'Profile saved.').waitFor();
+    await noToasts(page);
+  }
+
+  /** A screen that asks the server nothing by itself, loaded and at rest: what is slow after this is what the check does. */
+  async function quietProfile() {
+    await pretend(page, 'good');
+    await v.go('/tickets');
+    await page.getByRole('heading', { level: 1, name: 'My tickets' }).waitFor();
+    await v.go('/profile');
+    await bio.waitFor();
+    await noToasts(page);
+    await connectionNotice(page).waitFor({ state: 'detached' });
+  }
+
+  await step('the demo opens for the checks of waiting', page, async () => {
+    await page.goto(`${baseUrl}?nointro`);
+    await pins(page).first().waitFor({ state: 'attached', timeout: 30_000 });
+    await page.locator('.topbar__me').waitFor();
+    check(await page.evaluate(() => typeof window.otsDemo?.setConnection === 'function' && window.otsDemo.connection() === 'good'), 'the demo cannot pretend that its connection is slow or gone');
+    ringOfTheLogo = await page.locator('.topbar svg.logo > path').first().getAttribute('d');
+    check(ringOfTheLogo, 'the logo of the top bar has no ring to hold the loading sign against');
+  });
+
+  await step('waiting: every sign that something loads is the dial of the logo, with paints of its own, said in words to a screen reader', page, async () => {
+    try {
+      // A page that loads.
+      await quietProfile();
+      await pretend(page, 'slow');
+      await v.go('/wallet');
+      await pageWait(page).locator('.dial').waitFor();
+      await theseAreDials(page, 'a page that loads');
+      // It moves: the line that lights it does not stand where it stood.
+      const seen = new Set();
+      for (let i = 0; i < 6; i++) {
+        seen.add((await dialMotion(pageWait(page).locator('.dial'))).lit);
+        await page.waitForTimeout(120);
+      }
+      check(seen.size > 1, `the dial of a page that loads should be at work, the line that lights it stood at ${[...seen].join(', ')} all the time`);
+      await page.getByRole('heading', { level: 1, name: 'Wallet' }).waitFor();
+
+      // A button at work, and the notice that comes up beside it: two dials at once.
+      await quietProfile();
+      const before = await bio.inputValue();
+      await bio.fill(`${before} `.trimStart() + 'x');
+      await pretend(page, 'slow');
+      await save.click();
+      await save.locator('.spinner[role=status] .dial').waitFor();
+      await connectionNotice(page).locator('.dial').waitFor();
+      const two = await theseAreDials(page, 'a button at work');
+      check(two.length === 2, `a button at work under the notice should make two dials, there are ${two.length}`);
+      await toastSaying(page, 'Profile saved.').waitFor();
+      await bioAsBefore(before);
+
+      // A picture on its way up, and a payment under way.
+      await v.go('/host');
+      const picture = await page.screenshot();
+      await pretend(page, 'slow');
+      await page.locator('.photogrid input[type=file]').setInputFiles({ name: 'venue.png', mimeType: 'image/png', buffer: picture });
+      await page.locator('.photogrid .spinner[aria-label="Uploading"] .dial').waitFor();
+      await theseAreDials(page, 'a picture on its way up');
+      await page.locator('.photogrid__item img, .photogrid img').first().waitFor();
+      await pretend(page, 'good');
+      await v.openSample();
+      await page.getByRole('button', { name: /^Join · / }).click();
+      const sheet = page.getByRole('dialog', { name: 'Get your spot' });
+      await sheet.waitFor();
+      await pretend(page, 'slow');
+      await sheet.getByRole('button', { name: /^Pay / }).click();
+      await sheet.locator('.spinner[aria-label="Processing"] .dial').waitFor();
+      await theseAreDials(page, 'a payment under way');
+      await page.locator('.ticketcode').waitFor();
+    } finally {
+      await pretend(page, 'good');
+    }
+  });
+
+  await step('waiting: on a slow connection a page that loads says so after a second, under its dial, and nothing is moved by it', page, async () => {
+    try {
+      await quietProfile();
+      await pretend(page, 'slow');
+      const shifted = await watchShifts(page);
+      // Watched from inside the page, frame by frame: when the dial is there, when the words are, and whether the dial was moved by them.
+      const seen = await page.evaluate(
+        () =>
+          new Promise((done) => {
+            const started = performance.now();
+            const top = (el) => Math.round(el.getBoundingClientRect().top * 10) / 10;
+            const found = { dialAfter: null, dialAt: null, wordsAfter: null, dialAtWords: null, calmBefore: null, floated: false };
+            window.location.hash = '/tickets';
+            const look = () => {
+              const now = performance.now() - started;
+              const wait = document.querySelector('.page-loading.waiting');
+              const dial = wait?.querySelector('.dial');
+              const words = wait?.querySelector('.waiting__words');
+              if (document.querySelector('.toasts .connection')) found.floated = true;
+              if (dial && found.dialAfter === null) Object.assign(found, { dialAfter: now, dialAt: top(dial), calmBefore: words?.textContent ?? null });
+              if (words && /connection is slow/.test(words.textContent)) return done({ ...found, wordsAfter: now, dialAtWords: top(dial), words: words.textContent, wordsLineHeight: words.getBoundingClientRect().height });
+              if (now > 6000) return done(found);
+              requestAnimationFrame(look);
+            };
+            look();
+          }),
+      );
+      check(seen.dialAfter !== null && seen.dialAfter < 400, `the dial should be there as soon as the page is asked for, it came after ${seen.dialAfter === null ? 'never' : `${Math.round(seen.dialAfter)} ms`}`);
+      check(seen.calmBefore === 'Loading…', `before the second is over the wait should say no more than "Loading…" to a screen reader, it said "${seen.calmBefore}"`);
+      check(seen.wordsAfter !== null, 'a page that took two and a half seconds never said that the connection is slow');
+      check(seen.wordsAfter >= 950 && seen.wordsAfter <= 1500, `"slow" should be said about a second into the wait, it was said after ${Math.round(seen.wordsAfter)} ms`);
+      check(seen.words === 'Still loading. The connection is slow.', `the wait said "${seen.words}"`);
+      check(seen.dialAt === seen.dialAtWords, `the words moved the dial: it stood ${seen.dialAt} px from the top and then ${seen.dialAtWords} px`);
+      check(!seen.floated, 'the page said that the connection is slow under its own dial, and the notice over the page said it a second time');
+      const whileWaiting = await shifted();
+      check(whileWaiting === 0, `the notice of a slow connection moved what was on the page: the browser measured a shift of ${whileWaiting} (${await shifted.what()})`);
+      // The answer comes, and the wait and its words go with it.
+      await page.getByRole('heading', { level: 1, name: 'My tickets' }).waitFor();
+      check((await pageWait(page).count()) === 0 && (await connectionNotice(page).count()) === 0, 'the answer came and the page still says it is waiting');
+      const inAll = await shifted();
+      check(inAll < 0.01, `the page arriving moved what was on screen: the browser measured a shift of ${inAll} (${await shifted.what()})`);
+      console.log(`        measured: dial after ${Math.round(seen.dialAfter)} ms, "slow" after ${Math.round(seen.wordsAfter)} ms, layout shift ${whileWaiting} while waiting and ${inAll} in all`);
+      // The measure can tell: something put in above the page is a shift, and it is counted.
+      await page.evaluate(() => {
+        const block = document.createElement('div');
+        block.style.height = '120px';
+        block.id = 'shift-probe';
+        document.querySelector('.main, main').prepend(block);
+      });
+      const probed = await shifted();
+      await page.evaluate(() => document.getElementById('shift-probe').remove());
+      check(probed > 0.01, `the measure of what moves is blind: 120 px put in above the page counted as a shift of ${probed}`);
+    } finally {
+      await pretend(page, 'good');
+    }
+  });
+
+  await step('waiting: a button that is slow to answer shows the dial at once and the notice after a second, and nothing is moved by either', page, async () => {
+    await quietProfile();
+    const before = await bio.inputValue();
+    try {
+      await bio.fill('Typed on a slow connection');
+      const place = async () => JSON.stringify(await Promise.all([bio, save, page.getByLabel('Name shown to others')].map((part) => part.boundingBox())));
+      const placeBefore = await place();
+      await pretend(page, 'slow');
+      const shifted = await watchShifts(page);
+      await page.evaluate(() => {
+        window.__pressed = null;
+        document.addEventListener('click', () => (window.__pressed = performance.now()), { capture: true, once: true });
+      });
+      await save.click();
+      const seen = await page.evaluate(
+        () =>
+          new Promise((done) => {
+            const found = { dialAfter: null, noticeAfter: null, words: null, live: false, withDial: false };
+            const look = () => {
+              const now = performance.now() - window.__pressed;
+              const button = [...document.querySelectorAll('button.btn--primary')].find((b) => b.textContent.trim() === 'Save');
+              if (found.dialAfter === null && button?.querySelector('.spinner[role=status] .dial')) found.dialAfter = now;
+              const notice = document.querySelector('.toasts .connection');
+              if (notice) return done({ ...found, noticeAfter: now, words: notice.textContent, live: Boolean(notice.closest('[aria-live]')), withDial: Boolean(notice.querySelector('.dial')), busy: button?.disabled });
+              if (now > 6000) return done(found);
+              requestAnimationFrame(look);
+            };
+            look();
+          }),
+      );
+      check(seen.dialAfter !== null && seen.dialAfter < 300, `the button should show the dial as soon as it is pressed, it came after ${seen.dialAfter === null ? 'never' : `${Math.round(seen.dialAfter)} ms`}`);
+      check(seen.noticeAfter !== null, 'an answer that took two and a half seconds was never said to be slow');
+      check(seen.noticeAfter >= 950 && seen.noticeAfter <= 1500, `"slow" should be said about a second after the press, it was said after ${Math.round(seen.noticeAfter)} ms`);
+      check(seen.words === 'Still sending. The connection is slow.', `the notice said "${seen.words}"`);
+      check(seen.live && seen.withDial, `the notice should carry the dial and be read out when it comes; with the dial: ${seen.withDial}, read out: ${seen.live}`);
+      check(seen.busy, 'the button can be pressed a second time while the first press is still on its way');
+      check((await place()) === placeBefore, 'the fields or the button moved when the notice came');
+      await insideScreen(page, connectionNotice(page), 'the notice of a slow connection');
+      await fitsScreen(page, 'the profile with the notice of a slow connection');
+      check((await bio.inputValue()) === 'Typed on a slow connection', `what was typed changed while it was sent: "${await bio.inputValue()}"`);
+      await toastSaying(page, 'Profile saved.').waitFor();
+      await connectionNotice(page).waitFor({ state: 'detached' });
+      const inAll = await shifted();
+      check(inAll === 0, `the notice coming and going moved what was on the page: the browser measured a shift of ${inAll} (${await shifted.what()})`);
+      check((await place()) === placeBefore, 'the fields or the button moved when the notice went');
+      console.log(`        measured: dial after ${Math.round(seen.dialAfter)} ms, notice after ${Math.round(seen.noticeAfter)} ms, layout shift ${inAll}`);
+    } finally {
+      await bioAsBefore(before);
+    }
+  });
+
+  await step('waiting: with no connection the app says so, what was typed stays, what was sent is said not to have gone through, and it does once the connection is back', page, async () => {
+    await quietProfile();
+    const before = await bio.inputValue();
+    const notice = connectionNotice(page);
+    try {
+      await bio.fill('Typed with no connection');
+      const shifted = await watchShifts(page);
+      await pretend(page, 'none');
+      await notice.waitFor();
+      check((await notice.locator('span').last().textContent()) === 'No connection. OTS will try again by itself.', `the notice said "${await notice.textContent()}"`);
+      check(await notice.evaluate((el) => Boolean(el.closest('[aria-live]')) && Boolean(el.querySelector('.dial'))), 'the notice of no connection should carry the dial and be read out when it comes');
+      await insideScreen(page, notice, 'the notice of no connection');
+      await fitsScreen(page, 'the profile with the notice of no connection');
+      // Something is sent all the same. It fails, says in plain words that it did not go through, and loses nothing.
+      await save.click();
+      await toastSaying(page, 'No connection, so that did not go through. Try again when the connection is back.').waitFor();
+      check((await bio.inputValue()) === 'Typed with no connection', `what was typed is gone after the save failed: the field holds "${await bio.inputValue()}"`);
+      check(await save.isEnabled(), 'after a save that did not go through the button cannot be pressed again');
+      // "Try again" with still no connection: asked at once, and the notice stays.
+      await notice.getByRole('button', { name: 'Try again' }).click();
+      await page.waitForTimeout(400);
+      check((await notice.count()) === 1 && (await bio.inputValue()) === 'Typed with no connection', '"Try again" without a connection took the notice or the typed text away');
+      check((await shifted()) === 0, `the notice of no connection moved what was on the page: the browser measured a shift of ${await shifted()} (${await shifted.what()})`);
+      // The connection comes back. Nobody presses anything: the app finds out, says so, and what was typed can be sent.
+      await pretend(page, 'good');
+      await toastSaying(page, 'Connected again.').waitFor();
+      await notice.waitFor({ state: 'detached' });
+      check((await bio.inputValue()) === 'Typed with no connection', `what was typed is gone after the connection came back: the field holds "${await bio.inputValue()}"`);
+      await save.click();
+      await toastSaying(page, 'Profile saved.').waitFor();
+      check((await page.evaluate(() => window.otsDemo.ask('/me'))).user.bio === 'Typed with no connection', 'what was typed did not arrive once the connection was back');
+    } finally {
+      await bioAsBefore(before);
+    }
+  });
+
+  await step('waiting: a page asked for with no connection waits under the dial, offers "Try again", and loads by itself when the connection is back', page, async () => {
+    try {
+      await quietProfile();
+      await pretend(page, 'none');
+      await v.go('/wallet');
+      const wait = pageWait(page);
+      await wait.locator('.dial').waitFor();
+      await wait.getByText('No connection. OTS will try again by itself.').waitFor();
+      const again = wait.getByRole('button', { name: 'Try again' });
+      await again.waitFor();
+      // Said once, where the wait is; and a page that cannot load is not a page that failed.
+      check((await connectionNotice(page).count()) === 0, 'the page said that there is no connection under its own dial, and the notice over the page said it a second time');
+      const gaveUp = await page.locator('.empty').allTextContents();
+      check(gaveUp.length === 0, `a page asked for with no connection gave up: "${gaveUp.join(' ')}"`);
+      await theseAreDials(page, 'a page that waits for the connection');
+      await insideScreen(page, wait.locator('.waiting__words'), 'the words of the wait');
+      await fitsScreen(page, 'the page that waits for the connection');
+      const dialAt = JSON.stringify(await wait.locator('.dial').boundingBox());
+      await again.click();
+      await page.waitForTimeout(400);
+      check((await wait.count()) === 1, '"Try again" without a connection took the wait away');
+      check(JSON.stringify(await wait.locator('.dial').boundingBox()) === dialAt, '"Try again" moved the dial');
+      // Nobody presses anything now.
+      await pretend(page, 'good');
+      await page.getByRole('heading', { level: 1, name: 'Wallet' }).waitFor();
+      check((await wait.count()) === 0, 'the page loaded and still says it is waiting');
+      await toastSaying(page, 'Connected again.').waitFor();
+    } finally {
+      await pretend(page, 'good');
+    }
+  });
+
+  await step('waiting: the demo guide has a switch for a slow connection and one for none, marked as a simulation, one of them at a time', page, async () => {
+    const guide = page.getByRole('dialog', { name: 'Demo guide' });
+    const pretended = () => page.evaluate(() => window.otsDemo.connection());
+    try {
+      await quietProfile();
+      await page.getByRole('button', { name: 'Demo guide' }).click();
+      await guide.getByRole('heading', { name: 'A bad connection, simulated' }).waitFor();
+      const part = guide.locator('.guide__section', { hasText: 'A bad connection, simulated' });
+      check(/pretend/.test(await part.locator('.fineprint').textContent()), 'the two switches are not said to be a pretence');
+      const slow = guide.getByRole('switch', { name: /^Slow connection/ });
+      const none = guide.getByRole('switch', { name: /^No connection/ });
+      check(!(await slow.isChecked()) && !(await none.isChecked()), 'a switch is on before anybody touched it');
+      await slow.check();
+      check((await pretended()) === 'slow', `"Slow connection" switched on gives the demo a connection that is "${await pretended()}"`);
+      await none.check();
+      check((await pretended()) === 'none' && !(await slow.isChecked()), `"No connection" switched on gives a connection that is "${await pretended()}", and "Slow connection" is ${(await slow.isChecked()) ? 'still on' : 'off'}`);
+      // By the keyboard: the switch is reached and turned with the space bar.
+      await none.focus();
+      await page.keyboard.press('Space');
+      check((await pretended()) === 'good' && !(await none.isChecked()), `the space bar on "No connection" leaves a connection that is "${await pretended()}"`);
+      for (const one of await part.locator('.simulate').all()) await insideScreen(page, one, 'a switch of the simulated connection');
+      const wider = await guide.locator('.modal__body').evaluate((el) => el.scrollWidth - el.clientWidth);
+      check(wider <= 1, `the switches make the guide ${wider} px wider than its dialog`);
+      // The switch is the demo's, not the dialog's: closed and opened again, the guide shows it as it was left.
+      await slow.check();
+      await page.keyboard.press('Escape');
+      await guide.waitFor({ state: 'detached' });
+      await page.getByRole('button', { name: 'Demo guide' }).click();
+      check(await slow.isChecked(), 'the guide forgot that "Slow connection" is on when it was closed');
+      await slow.uncheck();
+      check((await pretended()) === 'good', `"Slow connection" switched off leaves a connection that is "${await pretended()}"`);
+    } finally {
+      await pretend(page, 'good');
+      await page.keyboard.press('Escape');
+      await guide.waitFor({ state: 'detached' });
+    }
+  });
+
+  await step('waiting: the demo started without a connection, or on a slow one, waits on its first screen and opens by itself', page, async () => {
+    const other = await context.newPage();
+    other.on('pageerror', (err) => problems.push(`${size.name}, waiting at the start: page error: ${err.message}`));
+    other.on('console', (message) => message.type() === 'error' && problems.push(`${size.name}, waiting at the start: console error: ${message.text()}`));
+    try {
+      await other.goto(`${baseUrl}?nointro&connection=none`);
+      const splash = other.locator('.splash.waiting');
+      await splash.locator('.dial').waitFor({ timeout: 30_000 });
+      await splash.getByText('No connection. OTS will try again by itself.').waitFor();
+      await splash.getByRole('button', { name: 'Try again' }).waitFor();
+      check(!/couldn.t start/.test(await other.locator('body').innerText()), 'started without a connection, the app says it could not start instead of waiting');
+      await insideScreen(other, splash.locator('.waiting__words'), 'the words of the first screen');
+      await theseAreDials(other, 'the first screen');
+      await other.evaluate(() => window.otsDemo.setConnection('good'));
+      await pins(other).first().waitFor({ state: 'attached', timeout: 30_000 });
+      check((await other.locator('.splash').count()) === 0, 'the app opened and its first screen is still there');
+
+      await other.goto(`${baseUrl}?nointro&connection=slow`);
+      await splash.getByText('Still loading. The connection is slow.').waitFor({ timeout: 30_000 });
+      await pins(other).first().waitFor({ state: 'attached', timeout: 60_000 });
+    } finally {
+      await other.close();
+    }
+  });
+
+  await context.close();
+
+  // With "reduce motion" asked for, in a window of its own.
+  const calm = await openWindow(browser, size, `${size.name}, waiting with reduced motion`, { reducedMotion: 'reduce' });
+  await step('waiting: with reduced motion the dial does not move, and the wait is said in words', calm.page, async () => {
+    const still = calm.page;
+    const w = visitor(still, size, baseUrl, true);
+    await still.goto(`${baseUrl}?nointro`);
+    await pins(still).first().waitFor({ state: 'attached', timeout: 30_000 });
+    await w.go('/profile');
+    await still.getByLabel(/^Bio/).waitFor();
+    try {
+      await pretend(still, 'slow');
+      await w.go('/tickets');
+      const wait = pageWait(still);
+      const dial = wait.locator('.dial');
+      await dial.waitFor();
+      // The words that are for screen readers alone while the dial moves are on the screen now.
+      const said = wait.locator('.waiting__words');
+      const calmWords = await said.evaluate((el) => ({ text: el.textContent, width: el.firstElementChild?.getBoundingClientRect().width ?? el.getBoundingClientRect().width, height: el.getBoundingClientRect().height }));
+      check(calmWords.text === 'Loading…' && calmWords.width > 30 && calmWords.height > 10, `with reduced motion the wait should say "Loading…" for everybody to read, it shows "${calmWords.text}" in ${Math.round(calmWords.width)} x ${Math.round(calmWords.height)} px`);
+      const seen = [];
+      for (let i = 0; i < 10; i++) {
+        seen.push(await dialMotion(dial));
+        await still.waitForTimeout(140);
+      }
+      const places = [...new Set(seen.map((one) => one.lit))];
+      check(places.length === 1 && places[0] === '0px', `with reduced motion the dial should stand whole and still, the line that lights it stood at ${places.join(', ')}`);
+      const animated = [...new Set(seen.flatMap((one) => one.animated))];
+      check(animated.every((property) => property === 'opacity'), `with reduced motion nothing of the dial may move, and this is animated: ${animated.join(', ')}`);
+      await still.getByText('Still loading. The connection is slow.').waitFor();
+      await still.getByRole('heading', { level: 1, name: 'My tickets' }).waitFor();
+    } finally {
+      await pretend(still, 'good');
+    }
+  });
+  await calm.context.close();
+
+  // The map's own tiles, in a window whose tile server does as it is told. A tile that fails is an error in the
+  // browser's own log, and here it is meant to; anything else in that log still counts.
+  const tiled = await openWindow(browser, size, `${size.name}, waiting for the map`, { realServer: true });
+  let tiles = 'slow';
+  await tiled.context.route(/\/\/tile\.openstreetmap\.org\//, async (route) => {
+    if (tiles === 'gone') return route.abort().catch(() => {});
+    if (tiles === 'slow') await new Promise((done) => setTimeout(done, 2500));
+    await route.fulfill({ status: 200, contentType: 'image/svg+xml', body: BLANK_TILE }).catch(() => {});
+  });
+  tiled.page.on('console', (message) => message.type() === 'error' && !/Failed to load resource/.test(message.text()) && problems.push(`${size.name}, waiting for the map: console error: ${message.text()}`));
+  await step('waiting: map tiles that are slow or cannot be had are said on the map, with the dial, and "Try again" brings the street map back', tiled.page, async () => {
+    const map = tiled.page;
+    const note = map.locator('.explore__map .mapnote .connection');
+    const credit = map.locator('.explore__map .leaflet-control-attribution');
+    /** The note lies on the map, clear of everything else that lies on it. */
+    const clearOfTheRest = async (when) => {
+      await insideScreen(map, note, `the map's notice ${when}`);
+      const overlaps = await map.evaluate(() => {
+        const box = (el) => el.getBoundingClientRect();
+        const mine = box(document.querySelector('.explore__map .mapnote .connection'));
+        const inMap = box(document.querySelector('.explore__map'));
+        const hit = [...document.querySelectorAll('.explore__map .citypick, .explore__map .mapbtn, .viewtoggle, .explore__map .leaflet-control-attribution, .explore__map .leaflet-control-zoom, .explore__panel > *, .tabbar')]
+          .filter((el) => box(el).width > 0 && !(box(el).right <= mine.left || box(el).left >= mine.right || box(el).bottom <= mine.top || box(el).top >= mine.bottom))
+          // On a phone the panel with the list lies over the whole map and lets it show through: only what it shows counts.
+          .filter((el) => getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).pointerEvents !== 'none' && Number(getComputedStyle(el).opacity) > 0)
+          .map((el) => el.className || el.tagName);
+        const outside = mine.left < inMap.left || mine.right > inMap.right || mine.top < inMap.top || mine.bottom > inMap.bottom;
+        return { hit, outside };
+      });
+      check(!overlaps.outside, `the map's notice ${when} reaches outside the map`);
+      check(overlaps.hit.length === 0, `the map's notice ${when} lies over: ${overlaps.hit.join(', ')}`);
+    };
+
+    await map.goto(`${baseUrl}?nointro`);
+    await pins(map).first().waitFor({ state: 'attached', timeout: 30_000 });
+    await note.waitFor();
+    check((await note.textContent()) === 'Still loading the map. The connection is slow.', `with slow tiles the map said "${await note.textContent()}"`);
+    check(await note.evaluate((el) => Boolean(el.closest('[role=status]')) && Boolean(el.querySelector('.dial:not(.dial--resting)'))), 'the notice of slow tiles should carry the dial at work and be read out when it comes');
+    await theseAreDials(map, 'a map that loads slowly');
+    await clearOfTheRest('for slow tiles');
+    // The tiles arrive, and the notice goes with them.
+    await note.waitFor({ state: 'detached' });
+    check(!/Offline map/.test(await credit.textContent()), `slow tiles were given up for the offline map: "${await credit.textContent()}"`);
+
+    // The tile server cannot be reached: the offline map takes over, and says so.
+    tiles = 'gone';
+    await map.locator('.explore__map .leaflet-container').evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY: -300, bubbles: true, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 }));
+    });
+    await map.locator('.explore__map .mapnote', { hasText: 'Offline map.' }).waitFor();
+    check((await note.locator('span').last().textContent()) === "Offline map. The street map can't be reached.", `with no tiles to be had the map said "${await note.textContent()}"`);
+    check(/Offline map/.test(await credit.textContent()), `the offline map stands in and its credit line reads "${await credit.textContent()}"`);
+    const again = note.getByRole('button', { name: 'Try again' });
+    await again.waitFor();
+    await clearOfTheRest('for the offline map');
+    // Asked for with the tile server still out of reach, the street map is tried and the offline map stays.
+    await again.click();
+    await again.waitFor();
+    check(/Offline map/.test(await credit.textContent()), 'a try that failed took the offline map away');
+    // And with the tile server back, the same press brings the street map and takes the notice away.
+    tiles = 'good';
+    await again.click();
+    await note.waitFor({ state: 'detached' });
+    check(!/Offline map/.test(await credit.textContent()), `the street map is back and its credit line still reads "${await credit.textContent()}"`);
+  });
+  await tiled.context.close();
+}
+
 // ---- Times: the hour of the place, read on another clock ---------------------
 
 // The clocks the visitor's browser is put on: one that never changes and is London's in winter, one in the middle of
@@ -4490,6 +5023,7 @@ async function serverVisit(browser) {
   const browser = await chromium.launch();
   try {
     for (const size of SIZES) await demoVisit(browser, size);
+    for (const size of SIZES) await waitingVisit(browser, size);
     for (const size of SIZES) for (const zone of READERS) await timesVisit(browser, size, zone);
     if (serverUrl) await serverVisit(browser);
     else console.log('  skip  what the app sends over the network (give the address of a real server as the second argument)');
