@@ -452,15 +452,16 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
       setListed((open) => (open?.key === key ? null : { key, ids: mark.group.ids, x: at.x, y: at.y, radius: groupRadius(mark.group.ids.length) }));
       return;
     }
-    const places = activities.filter((a) => mark.group.ids.includes(a.id));
-    const box = boxAround(places);
+    const ids = mark.group.ids;
+    const box = boxAround(activities.filter((a) => ids.includes(a.id)));
     if (!box) return;
-    const rule = { apart: pinsApart() };
     const closest = Math.min(CLOSEST, m.getMaxZoom());
     const from = Math.round(m.getZoom());
+    /** Whether the map would still show all of them under one mark at a zoom. */
+    const together = (zoom: number): boolean => marksOnMap(activities, zoom, selectedId).groups.some((group) => ids.every((id) => group.ids.includes(id)));
     // One step closer at the least, also where the bars leave no room to fit anything into. And closer still while that view would leave them all under one mark.
     let to = viewOfArea(m, box, handlers.current.covered?.(), Math.min(closest, from + 1), closest);
-    while (to.zoom < closest && underOneMark(places, to.zoom, rule)) to = viewOfArea(m, box, handlers.current.covered?.(), to.zoom + 1, closest);
+    while (to.zoom < closest && together(to.zoom)) to = viewOfArea(m, box, handlers.current.covered?.(), to.zoom + 1, closest);
     if (calm()) m.setView(to.center, to.zoom, { animate: false });
     else m.flyTo(to.center, to.zoom, { duration: Math.min(FLY_IN_S.most, Math.max(FLY_IN_S.least, (to.zoom - from) * FLY_IN_S.step + 0.3)) });
   };
@@ -498,8 +499,8 @@ export function ExploreMap({ activities, selectedId, hoverId, initialView, initi
       kept.add(key);
       const members = group.ids.map((id) => byId.get(id)!);
       const { icon, html } = groupIcon(members);
-      // Places that even the closest zoom leaves under one mark are chosen from a list.
-      const asList = underOneMark(members, closest, rule);
+      // Places that even the closest zoom leaves under one mark are chosen from a list. So is whatever shares a mark at that zoom: there is no flying in from there.
+      const asList = zoom >= closest || underOneMark(members, closest, rule);
       let mark = groups.current.get(key);
       if (mark) {
         mark.marker.setLatLng([group.lat, group.lng]);

@@ -2361,11 +2361,11 @@ textarea.input {
   cursor: pointer;
 }
 
-/* It takes a press a little beyond its rim: as far as the map says the next mark leaves room (--more). */
+/* It takes a press a little beyond its rim, or as far as the map says the next mark leaves room (--more). */
 .pin-group::before {
   content: '';
   position: absolute;
-  inset: calc(-1 * min(var(--more, 0px), 3px));
+  inset: calc(-1 * min(var(--more, 3px), 3px));
   border-radius: 50%;
 }
 
@@ -2425,7 +2425,7 @@ textarea.input {
 
 @media (pointer: coarse) {
   .pin-group::before {
-    inset: calc(-1 * min(var(--more, 0px), 8px));
+    inset: calc(-1 * min(var(--more, 8px), 8px));
   }
 }
 
