@@ -573,8 +573,10 @@ html {
   transform: scale(0.98);
 }
 
+/* What cannot be pressed steps back, and its words still read: at this strength dark words on a white button keep
+   5 to 1 (at 0.45, as it was, they had 3). */
 .btn:disabled {
-  opacity: 0.45;
+  opacity: 0.6;
   cursor: not-allowed;
 }
 
@@ -636,6 +638,19 @@ html {
 .btn--dangerfill {
   background: var(--danger);
   color: #fff;
+}
+
+/* A filled button that cannot be pressed is not dimmed like the others: its label is white, and on what was left of
+   the fade it had between 2 and 3 to 1. It lays the fade, the triangles and the shadow down instead and is a flat,
+   pale pill with slate words on it (5 to 1), which nothing on the screen that can be pressed looks like. Named
+   twice over so that the wider buttons, which choose their own strip of triangles further down, lay it down too. */
+.btn.btn--primary:disabled,
+.btn.btn--dangerfill:disabled {
+  opacity: 1;
+  border-color: var(--line-strong);
+  background: #e2e9f4;
+  color: #556080;
+  box-shadow: none;
 }
 
 .btn--block {
@@ -1300,8 +1315,11 @@ textarea.input {
   border-color: var(--ink);
 }
 
+/* Readable, like a button that cannot be pressed; the broken rim tells it from the chips that can be chosen. */
 .chip:disabled {
-  opacity: 0.4;
+  opacity: 0.6;
+  border-style: dashed;
+  border-color: var(--muted);
   cursor: not-allowed;
 }
 
@@ -1413,7 +1431,7 @@ textarea.input {
 }
 
 .stepper button:disabled {
-  opacity: 0.4;
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
@@ -2950,7 +2968,7 @@ textarea.input {
 }
 
 .payoption:disabled {
-  opacity: 0.5;
+  opacity: 0.6;
   cursor: not-allowed;
 }
 
@@ -3229,7 +3247,7 @@ textarea.input {
 }
 
 .choice:disabled {
-  opacity: 0.55;
+  opacity: 0.6;
   cursor: not-allowed;
 }
 
