@@ -1319,12 +1319,21 @@ async function globeSteps(browser, page, v, size) {
     await globeAtRest(page);
     await list.evaluate((el) => el.scrollBy(0, -300));
     await page.waitForTimeout(150);
-    // A card that is in full view, so that pressing it does not scroll the list any further.
+    // The card nearest the middle of the list is brought to its middle, so that pressing it does not scroll the list
+    // any further. Which cards stand there, and how high they are, is different in every world: a card that
+    // happened to be in full view after those 300 px was there in most worlds and not in all.
     const inView = await list.evaluate((el) => {
       const frame = el.getBoundingClientRect();
-      return [...el.querySelectorAll('.cards > li')].find((one) => one.getBoundingClientRect().top > frame.top + 80 && one.getBoundingClientRect().bottom < frame.bottom - 120)?.id;
+      const fromMiddle = (one) => (one.getBoundingClientRect().top + one.getBoundingClientRect().bottom) / 2 - (frame.top + frame.height / 2);
+      const nearest = [...el.querySelectorAll('.cards > li')].reduce((best, one) => (Math.abs(fromMiddle(one)) < Math.abs(fromMiddle(best)) ? one : best));
+      el.scrollBy(0, fromMiddle(nearest));
+      return nearest.id;
     });
-    check(inView, 'no card of the list of the world is in full view');
+    await page.waitForTimeout(150);
+    const further = await list.evaluate((el) => el.scrollTop);
+    check(Math.abs(further - left) > 100, `scrolled on, the list of the world is ${Math.round(further)} px down: hardly anywhere else than the ${Math.round(left)} px it was left at before`);
+    const [around, chosen] = [await list.boundingBox(), await page.locator(`#${inView}`).boundingBox()];
+    check(chosen && Math.abs(chosen.y + chosen.height / 2 - (around.y + around.height / 2)) <= 4, 'the card that was brought to the middle of the list of the world is not there');
     await page.locator(`#${inView} .acard`).click();
     await page.locator('.detail__head h1').waitFor();
     await page.goBack();
@@ -1332,7 +1341,7 @@ async function globeSteps(browser, page, v, size) {
     await cards.first().waitFor();
     await page.waitForTimeout(400);
     const again = await list.evaluate((el) => el.scrollTop);
-    check(Math.abs(again - (left - 300)) <= 2, `back a second time the list of the world is ${Math.round(again)} px down, it was left ${Math.round(left - 300)} px down`);
+    check(Math.abs(again - further) <= 2, `back a second time the list of the world is ${Math.round(again)} px down, it was left ${Math.round(further)} px down`);
     // A city and the world again is a new look at the world: the list begins at its beginning.
     await showMap();
     await v.jumpTo((await picker.locator('option').evaluateAll((all) => all.map((option) => option.value).filter(Boolean)))[0]);
