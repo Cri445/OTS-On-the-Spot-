@@ -107,7 +107,7 @@ export function VerifyIdModal({ onClose, onVerified }: { onClose: () => void; on
 
       {step === 'checking' && (
         <div className="verify-state">
-          <Spinner label="Checking your document" />
+          <Spinner label="Checking your document" size={40} />
           <p>Checking your document…</p>
         </div>
       )}

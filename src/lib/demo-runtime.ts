@@ -2,6 +2,9 @@
 // how screens reach its controls — and how they can tell it is that demo at
 // all: against a real server there is no runtime.
 
+/** The connection the demo pretends to have: its server is in the page, so a slow or a lost one has to be simulated. */
+export type SimulatedConnection = 'good' | 'slow' | 'none';
+
 export interface DemoRuntime {
   /**
    * Move the demo's clock forward, so activities end and earnings become payable.
@@ -18,6 +21,10 @@ export interface DemoRuntime {
   skippedHours(): number;
   /** Throw away everything done in this browser and start the demo afresh. */
   reset(): Promise<void>;
+  /** The simulated connection: "slow" holds every answer up for about two and a half seconds, "none" lets none through. */
+  connection(): SimulatedConnection;
+  /** Switch the simulated connection. It lasts until it is switched back or the page is loaded anew. */
+  setConnection(next: SimulatedConnection): void;
 }
 
 let current: DemoRuntime | null = null;

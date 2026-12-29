@@ -1,10 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ArrowRight, Banknote, DoorOpen, FastForward, IdCard, MapPin, Play, RotateCcw, Smartphone, Ticket, Users, type LucideIcon } from 'lucide-react';
+import { ArrowRight, Banknote, DoorOpen, FastForward, Hourglass, IdCard, MapPin, Play, RotateCcw, Smartphone, Ticket, Users, WifiOff, type LucideIcon } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import type { ActivitySummary, DemoPersonaId, GroupListItem, HostingItem, Me, TicketDTO } from '../../shared/types';
 import { api, errorMessage, post } from '../api';
 import { useApp } from '../app-context';
-import { getDemoRuntime } from '../lib/demo-runtime';
+import { getDemoRuntime, type SimulatedConnection } from '../lib/demo-runtime';
 import { install, useInstallState, type InstallState } from '../lib/install';
 import { requestFlyTo } from '../lib/map-jump';
 import { Avatar, Modal, Spinner, cx } from './ui';
@@ -194,6 +194,15 @@ export function DemoGuide({ onClose }: { onClose: () => void }) {
     onClose();
   }
 
+  // The simulated connection is the demo's own, not this dialog's: it is as it was left when the guide opens again.
+  const [simulated, setSimulated] = useState<SimulatedConnection>(() => runtime?.connection() ?? 'good');
+  /** Switch a simulated connection on, or back to the good one. One of them at a time. */
+  function simulate(which: Exclude<SimulatedConnection, 'good'>, on: boolean): void {
+    const next = on ? which : 'good';
+    runtime!.setConnection(next);
+    setSimulated(next);
+  }
+
   const installState = useInstallState();
 
   async function putOnHomeScreen(): Promise<void> {
@@ -325,6 +334,40 @@ export function DemoGuide({ onClose }: { onClose: () => void }) {
             })}
         </ul>
       </section>
+
+      {/* Only where the server is in the page: against a real server the connection is whatever it really is. */}
+      {runtime && (
+        <section className="guide__section">
+          <h3>A bad connection, simulated</h3>
+          <p className="fineprint">This demo answers from inside your browser, so it is never slow and never out of reach. These two switches pretend that it is, until you switch them off or load the page again.</p>
+          <ul className="tries">
+            <li>
+              <label className="try simulate">
+                <span className="try__icon" aria-hidden>
+                  <Hourglass size={20} />
+                </span>
+                <span className="simulate__text">
+                  <strong>Slow connection</strong>
+                  <span>Every answer takes about two and a half seconds.</span>
+                </span>
+                <input type="checkbox" role="switch" className="switch" checked={simulated === 'slow'} onChange={(e) => simulate('slow', e.target.checked)} />
+              </label>
+            </li>
+            <li>
+              <label className="try simulate">
+                <span className="try__icon" aria-hidden>
+                  <WifiOff size={20} />
+                </span>
+                <span className="simulate__text">
+                  <strong>No connection</strong>
+                  <span>Nothing gets through until you switch this off again.</span>
+                </span>
+                <input type="checkbox" role="switch" className="switch" checked={simulated === 'none'} onChange={(e) => simulate('none', e.target.checked)} />
+              </label>
+            </li>
+          </ul>
+        </section>
+      )}
 
       {config.demoCities.length > 0 && (
         <section className="guide__section">
