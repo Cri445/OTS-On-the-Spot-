@@ -71,9 +71,7 @@ function usePaints() {
   const name = `ots-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
   const dial: CSSProperties = { fill: `url(#${name}-dial) ${DIAL.plain}` };
   const field: CSSProperties = { fill: `url(#${name}-field) none` };
-  const rim = <path d={DIAL.rim.d} fill="none" stroke={DIAL.rim.stroke} strokeOpacity={DIAL.rim.opacity} strokeWidth={DIAL.rim.width} strokeLinejoin="round" />;
   return {
-    name,
     paints: (
       <defs>
         <Fan id={`${name}-dial`} />
@@ -95,10 +93,9 @@ function usePaints() {
       <>
         <path d={DIAL.ring} style={dial} />
         <path d={DIAL.ring} style={field} />
-        {rim}
+        <path d={DIAL.rim.d} fill="none" stroke={DIAL.rim.stroke} strokeOpacity={DIAL.rim.opacity} strokeWidth={DIAL.rim.width} strokeLinejoin="round" />
       </>
     ),
-    rim,
   };
 }
 
@@ -131,23 +128,29 @@ export function Logo({ height = 26 }: { height?: number }) {
 /** The width and height of the plate under a loading dial of this size, in whole pixels. */
 const plateFor = (size: number) => Math.round((size * 2) / 3) * 2;
 
-/** A line round the middle of the ring, from the bottom of the O clockwise, 360 long: what lights the dial is drawn along it. */
-const SWEEP = 'M50 89A39 39 0 0 1 50 11A39 39 0 0 1 50 89';
+/**
+ * A line round the middle of the ring, 360 long, from the bottom of the O backwards: first through the dark end
+ * of the dial, last through its white start. The shade over the part of the dial that is not lit is drawn along it.
+ */
+const SHADE = 'M50 89A39 39 0 0 0 50 11A39 39 0 0 0 50 89';
 
 /**
- * The sign that something loads, everywhere in the app: the dial of the logo at work. It is the ring exactly as
- * the logo draws it, lit from its white start round towards its dark end and falling back again, like a gauge
- * that is revved, over a dim copy of itself. Nothing is added to it: no needle, no marks.
+ * The sign that something loads, everywhere in the app: the dial of the logo at work. It is the mark exactly as
+ * the logo draws it, with whatever the logo's dial is made of, lit from its white start round towards its dark
+ * end and falling back again, like a gauge that is revved. Nothing is added to it: no needle, no marks.
  *
- * What is lit is a wide line round the ring that wears the dial's own two paints and is cut to the ring's shape,
- * and all that moves is where the dash of that line ends (".dial__sweep"). The line starts at the bottom, in the
- * middle of the slice that is cut out of the O, so what it lights first is the ring's own start. `resting`
- * holds it there, with only the start lit: a gauge that reads nothing, for the notice that there is no
- * connection.
+ * The dial itself never changes. What is not lit lies under a shade: one wide line in the colour of the plate
+ * that reaches back from the dark end, and all that moves is where the dash of that line ends
+ * (".dial__shade"). The line starts at the bottom, in the middle of the slice that is cut out of the O, so what
+ * it uncovers last is the ring's dark end. It is cut to the ring just inside its hairline, which so stays to be
+ * seen all the way round, like the bezel of a gauge whose scale lights up. `resting` holds the shade with only
+ * the white start uncovered: a gauge that reads nothing, for the notice that there is no connection.
  *
- * It is drawn this way round, and not as the whole dial behind a mask that moves, because a mask that changes
- * has the browser lay the drawing out and paint all of it again for every frame: measured, some 54 layouts a
- * second for a single dial. A dash that changes is one line painted again, and nothing is laid out.
+ * It is drawn this way round, and not as the dial behind a mask that moves, because a mask that changes has the
+ * browser lay the drawing out and paint all of it again for every frame: measured, some 54 layouts a second for
+ * a single dial. A dash that changes is one plain line painted again, and nothing is laid out. And it is the
+ * logo's own mark under the shade, not a copy painted a second way: lit, it is the mark of the logo to the
+ * pixel, and it follows whatever the dial of the logo becomes.
  *
  * The dial starts white and ends almost black, so it stands on a small dark plate of its own, the dark fade of the
  * top bar made round. On a white card its white start would be lost without one, and with one it is the same
@@ -156,24 +159,22 @@ const SWEEP = 'M50 89A39 39 0 0 1 50 11A39 39 0 0 1 50 89';
  * It says nothing to a screen reader by itself. Spinner in ui.tsx is the one that does.
  */
 export function LoadingDial({ size = 18, resting = false, className = '' }: { size?: number; resting?: boolean; className?: string }) {
-  const { name, paints, whole, rim } = usePaints();
+  const { paints, whole } = usePaints();
+  const inside = `ots-${useId().replace(/[^a-zA-Z0-9]/g, '')}-inside`;
   const plate = plateFor(size);
   return (
     <span className={`dial ${resting ? 'dial--resting' : ''} ${className}`} style={{ width: plate, height: plate }} aria-hidden>
       <svg viewBox="0 0 100 100" width={size} height={size} focusable="false">
         {paints}
         <defs>
-          <clipPath id={`${name}-ring`}>
-            <path d={DIAL.ring} />
+          <clipPath id={inside}>
+            <path d={DIAL.rim.d} />
           </clipPath>
         </defs>
-        <g className="dial__dim">{whole}</g>
-        <g className="dial__lit" clipPath={`url(#${name}-ring)`}>
-          <path className="dial__sweep" d={SWEEP} pathLength="360" style={{ stroke: `url(#${name}-dial) ${DIAL.plain}` }} />
-          <path className="dial__sweep" d={SWEEP} pathLength="360" style={{ stroke: `url(#${name}-field) none` }} />
+        {whole}
+        <g clipPath={`url(#${inside})`}>
+          <path className="dial__shade" d={SHADE} pathLength="360" />
         </g>
-        {/* The hairline round the ring is there all the way round, as on the logo: it is what draws the dark end. */}
-        {rim}
       </svg>
     </span>
   );

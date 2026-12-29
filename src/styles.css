@@ -652,19 +652,17 @@ small {
   display: block;
 }
 
-/* The dial that is not lit yet: a dim copy of itself. */
-.dial__dim {
-  opacity: 0.3;
-}
-
-/* The one thing that moves: where the dash of the line that is the lit dial ends. Counted in degrees from the
-   bottom of the ring: at 300 only the white start is lit, at 0 all of it. The line is wider than the ring, which
-   it is cut to. */
-.dial__sweep {
+/* The one thing that moves: where the dash of the shade over the dial ends. The shade is a line in the colour of
+   the plate that reaches back from the dark end of the ring, and its offset is how far the dial is lit, in
+   degrees from the bottom of the ring: at 60 only the white start, at 360 all of it. The line is wider than the
+   ring, which it is cut to. */
+.dial__shade {
   fill: none;
+  stroke: #0a1750;
+  stroke-opacity: 0.72;
   stroke-width: 28;
   stroke-dasharray: 360 360;
-  stroke-dashoffset: 0;
+  stroke-dashoffset: 360;
   animation: dial-sweep 1.5s cubic-bezier(0.5, 0, 0.3, 1) infinite;
 }
 
@@ -672,36 +670,35 @@ small {
 @keyframes dial-sweep {
   0%,
   100% {
-    stroke-dashoffset: 300;
+    stroke-dashoffset: 60;
   }
   62%,
   72% {
-    stroke-dashoffset: 0;
+    stroke-dashoffset: 360;
   }
 }
 
 /* A gauge that reads nothing: only its start is lit, and it stands still. */
-.dial--resting .dial__sweep {
-  stroke-dashoffset: 300;
+.dial--resting .dial__shade {
+  stroke-dashoffset: 60;
   animation: none;
 }
 
-/* For someone who asked for less motion nothing moves: the sweep does not run, which leaves the dial whole. So
-   that a wait still looks like one, the light of the dial slowly dims and comes back. The rule at the foot of
-   this file, which cuts every animation short, would stop that too, so it is said with the same force here. */
+/* For someone who asked for less motion nothing moves: the sweep does not run, and the dial stands whole. So
+   that a wait still looks like one, the shade lies over all of the dial and slowly comes and goes. The rule at
+   the foot of this file, which cuts every animation short, would stop that too, so it is said with the same
+   force here. */
 @media (prefers-reduced-motion: reduce) {
-  .dial__sweep {
-    animation: none;
-  }
-
-  .dial:not(.dial--resting) .dial__lit {
+  .dial:not(.dial--resting) .dial__shade {
+    stroke-dashoffset: 0;
+    opacity: 0;
     animation: dial-breathe 1.8s ease-in-out infinite alternate !important;
   }
 }
 
 @keyframes dial-breathe {
   to {
-    opacity: 0.2;
+    opacity: 0.8;
   }
 }
 

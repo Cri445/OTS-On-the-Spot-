@@ -3721,22 +3721,40 @@ async function watchShifts(page) {
 }
 
 /**
- * Every loading dial on the page. Of each: whether it is drawn from the ring of the logo, the names of what it
- * defines (its paints and the shape it is cut to), the names it asks for, and whether each name it defines is the
- * only one of that name on the page.
+ * The mark of the logo on the page, and every loading dial on it. A mark is told by how it is drawn: the shapes
+ * that lie straight in a drawing before anything that has a class of its own (the letters of the logo, nothing
+ * of a dial), each with its outline and what it is painted with. The names of the paints differ from one drawing
+ * to the next, so only their kind is kept.
+ *
+ * Of each dial: whether its mark is drawn as the logo draws its own, shape for shape and paint for paint, what
+ * else is drawn in it, the names of what it defines (its paints and the shape its shade is cut to), the names it
+ * asks for, and whether each name it defines is the only one of that name on the page.
  */
-const dialsOnPage = (page) =>
-  page.evaluate((ringOfTheLogo) => {
-    // The first screen of all has no logo on it to compare with: there the ring is the one the top bar drew earlier.
-    const ring = document.querySelector('svg.logo > path')?.getAttribute('d') ?? ringOfTheLogo;
-    return [...document.querySelectorAll('.dial')].map((dial) => {
+const marksOnPage = (page) =>
+  page.evaluate((markOfTheLogo) => {
+    const markOf = (svg) => {
+      const shapes = [];
+      for (const shape of svg.querySelectorAll(':scope > path')) {
+        if (shape.getAttribute('class')) break;
+        shapes.push([shape.getAttribute('d'), shape.style.fill.replace(/#ots-[A-Za-z0-9]+-/, '#'), shape.getAttribute('fill'), shape.getAttribute('stroke'), shape.getAttribute('stroke-opacity'), shape.getAttribute('stroke-width')].join(' | '));
+      }
+      return shapes;
+    };
+    // The first screen of all has no logo on it to compare with: there the mark is the one the top bar drew earlier.
+    const logo = document.querySelector('svg.logo');
+    const mark = logo ? markOf(logo) : markOfTheLogo;
+    const dials = [...document.querySelectorAll('.dial')].map((dial) => {
       const svg = dial.querySelector('svg');
       const defined = [...svg.querySelectorAll('[id]')].map((el) => el.id);
       const asked = [...svg.querySelectorAll('*')].flatMap((el) => [el.getAttribute('mask'), el.getAttribute('clip-path'), el.style.fill, el.style.stroke].map((value) => /url\(["']?#([^"')]+)/.exec(value ?? '')?.[1]).filter(Boolean));
       const status = dial.closest('[role=status]');
+      const mine = markOf(svg);
       return {
         where: dial.closest('button, .waiting, .connection')?.className ?? dial.parentElement.className,
-        isTheRing: Boolean(ring) && [...svg.querySelectorAll('g > path')].some((part) => part.getAttribute('d') === ring),
+        isTheMark: Boolean(mark) && mark.length >= 3 && mine.length === mark.length && mine.every((shape, i) => shape === mark[i]),
+        // Whatever else is drawn in it is a definition or the shade: nothing is added to the mark.
+        added: [...svg.children].filter((el) => !['defs', 'path'].includes(el.tagName) && !el.querySelector('.dial__shade')).map((el) => el.tagName),
+        shades: svg.querySelectorAll('.dial__shade').length,
         defined,
         asksForItsOwn: asked.length > 0 && asked.every((name) => defined.includes(name)),
         sharedNames: defined.filter((name) => document.querySelectorAll(`[id="${name}"]`).length !== 1),
@@ -3745,18 +3763,20 @@ const dialsOnPage = (page) =>
         said: status ? (status.getAttribute('aria-label') ?? status.textContent.trim()) : null,
       };
     });
-  }, ringOfTheLogo);
-// The outline of the O in the logo of the top bar, as the first window of these checks found it.
-let ringOfTheLogo = null;
+    return { mark, dials };
+  }, markOfTheLogo);
+// How the logo of the top bar draws its mark, as the first window of these checks found it.
+let markOfTheLogo = null;
 
 /** Hold every dial on the page against what a loading sign has to be. `places` names what should be showing one. */
 async function theseAreDials(page, places) {
-  const dials = await dialsOnPage(page);
+  const { dials } = await marksOnPage(page);
   const otherSigns = await page.locator('svg[class*="lucide-loader"]').count();
   check(otherSigns === 0, `${places}: ${otherSigns} loading sign(s) on the page are the old turning circle, not the dial`);
   check(dials.length > 0, `${places}: no loading dial is on the page`);
   for (const dial of dials) {
-    check(dial.isTheRing, `${places}: the loading sign in "${dial.where}" is not drawn from the ring of the logo`);
+    check(dial.isTheMark, `${places}: the loading sign in "${dial.where}" is not the mark of the logo, shape for shape and paint for paint`);
+    check(dial.added.length === 0 && dial.shades === 1, `${places}: the dial in "${dial.where}" should be the mark under one shade and nothing else; it has ${dial.shades} shade(s) and also: ${dial.added.join(', ') || 'nothing'}`);
     check(dial.asksForItsOwn, `${places}: the dial in "${dial.where}" asks for paints it does not define itself`);
     check(dial.sharedNames.length === 0, `${places}: the dial in "${dial.where}" shares the names ${dial.sharedNames.join(', ')} with something else on the page`);
     check(dial.hidden && dial.said, `${places}: the dial in "${dial.where}" should be hidden from screen readers and stand in a status that says what is happening; hidden: ${dial.hidden}, said: "${dial.said}"`);
@@ -3764,12 +3784,19 @@ async function theseAreDials(page, places) {
   return dials;
 }
 
-/** Where the line that lights the dial stands just now, and what is animated in the dial. */
+/**
+ * How far the dial is lit just now (where the shade over the rest of it ends), what is animated in the dial, and
+ * how long the shortest of those animations takes for one run, in milliseconds.
+ */
 const dialMotion = (dial) =>
-  dial.evaluate((el) => ({
-    lit: getComputedStyle(el.querySelector('.dial__sweep')).strokeDashoffset,
-    animated: [...new Set(el.getAnimations({ subtree: true }).flatMap((animation) => animation.effect.getKeyframes().flatMap((frame) => Object.keys(frame).filter((key) => !['offset', 'computedOffset', 'easing', 'composite'].includes(key)))))],
-  }));
+  dial.evaluate((el) => {
+    const animations = el.getAnimations({ subtree: true });
+    return {
+      lit: getComputedStyle(el.querySelector('.dial__shade')).strokeDashoffset,
+      animated: [...new Set(animations.flatMap((animation) => animation.effect.getKeyframes().flatMap((frame) => Object.keys(frame).filter((key) => !['offset', 'computedOffset', 'easing', 'composite'].includes(key)))))],
+      quickest: Math.min(...animations.map((animation) => Number(animation.effect.getComputedTiming().duration))),
+    };
+  });
 
 async function waitingVisit(browser, size) {
   console.log(`Waiting, static demo at ${baseUrl}, ${size.name} ${size.viewport.width}x${size.viewport.height}`);
@@ -3805,8 +3832,8 @@ async function waitingVisit(browser, size) {
     await pins(page).first().waitFor({ state: 'attached', timeout: 30_000 });
     await page.locator('.topbar__me').waitFor();
     check(await page.evaluate(() => typeof window.otsDemo?.setConnection === 'function' && window.otsDemo.connection() === 'good'), 'the demo cannot pretend that its connection is slow or gone');
-    ringOfTheLogo = await page.locator('.topbar svg.logo > path').first().getAttribute('d');
-    check(ringOfTheLogo, 'the logo of the top bar has no ring to hold the loading sign against');
+    markOfTheLogo = (await marksOnPage(page)).mark;
+    check(markOfTheLogo?.length >= 3, `the logo of the top bar has no mark to hold the loading sign against: ${markOfTheLogo?.length ?? 0} shape(s)`);
   });
 
   await step('waiting: every sign that something loads is the dial of the logo, with paints of its own, said in words to a screen reader', page, async () => {
@@ -3817,13 +3844,17 @@ async function waitingVisit(browser, size) {
       await v.go('/wallet');
       await pageWait(page).locator('.dial').waitFor();
       await theseAreDials(page, 'a page that loads');
-      // It moves: the line that lights it does not stand where it stood.
+      // It moves: the light does not stand where it stood. And one thing only is moved, the end of the shade's dash.
       const seen = new Set();
+      const moved = new Set();
       for (let i = 0; i < 6; i++) {
-        seen.add((await dialMotion(pageWait(page).locator('.dial'))).lit);
+        const motion = await dialMotion(pageWait(page).locator('.dial'));
+        seen.add(motion.lit);
+        for (const property of motion.animated) moved.add(property);
         await page.waitForTimeout(120);
       }
-      check(seen.size > 1, `the dial of a page that loads should be at work, the line that lights it stood at ${[...seen].join(', ')} all the time`);
+      check(seen.size > 1, `the dial of a page that loads should be at work, its light stood at ${[...seen].join(', ')} all the time`);
+      check([...moved].join() === 'strokeDashoffset', `the dial at work should move one thing, where the dash of its shade ends; animated: ${[...moved].join(', ') || 'nothing'}`);
       await page.getByRole('heading', { level: 1, name: 'Wallet' }).waitFor();
 
       // A button at work, and the notice that comes up beside it: two dials at once.
@@ -4129,9 +4160,12 @@ async function waitingVisit(browser, size) {
         await still.waitForTimeout(140);
       }
       const places = [...new Set(seen.map((one) => one.lit))];
-      check(places.length === 1 && places[0] === '0px', `with reduced motion the dial should stand whole and still, the line that lights it stood at ${places.join(', ')}`);
+      check(places.length === 1 && places[0] === '0px', `with reduced motion the dial should stand whole and still under a shade that lies over all of it, the end of the shade stood at ${places.join(', ')}`);
       const animated = [...new Set(seen.flatMap((one) => one.animated))];
       check(animated.every((property) => property === 'opacity'), `with reduced motion nothing of the dial may move, and this is animated: ${animated.join(', ')}`);
+      // What is left is slow: the shade comes and goes in a second and a half or more, not a flicker.
+      const quickest = Math.min(...seen.map((one) => one.quickest));
+      check(quickest >= 1500, `with reduced motion the dial may change its light slowly at most; one change takes ${quickest} ms`);
       await still.getByText('Still loading. The connection is slow.').waitFor();
       await still.getByRole('heading', { level: 1, name: 'My tickets' }).waitFor();
     } finally {
