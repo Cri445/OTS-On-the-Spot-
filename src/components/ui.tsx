@@ -7,7 +7,7 @@ import { LoadingDial } from './Logo';
 import type { ActivitySummary } from '../../shared/types';
 import { connection, wordsFor } from '../lib/connection';
 import { plural } from '../lib/format';
-import { useConnection, useSaysItHere } from '../lib/use-connection';
+import { useConnection, usePressed, useSaysItHere } from '../lib/use-connection';
 
 export const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(' ');
 
@@ -57,14 +57,22 @@ export function Spinner({ label = 'Loading', size = 18 }: { label?: string; size
 export function Waiting({ calm = 'Loading…', size = 56, className }: { calm?: string; size?: number; className?: string }) {
   const state = useConnection();
   useSaysItHere();
+  const [pressed, press] = usePressed();
   const words = wordsFor(state);
   const lost = state.reach === 'none';
   return (
     <div className={cx('waiting', className)} role="status">
-      <LoadingDial size={size} resting={lost && !state.trying} />
+      <LoadingDial size={size} resting={lost && !state.trying && !pressed} />
       <p className="waiting__words">{words ?? <span className="waiting__calm">{calm}</span>}</p>
       {lost && (
-        <button type="button" className="btn btn--onink btn--sm" onClick={() => connection.tryAgain()}>
+        <button
+          type="button"
+          className="btn btn--onink btn--sm"
+          onClick={() => {
+            press();
+            connection.tryAgain();
+          }}
+        >
           Try again
         </button>
       )}

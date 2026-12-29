@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { connection, type ConnectionState } from './connection';
 
 const subscribe = (listener: () => void) => connection.subscribe(listener);
@@ -35,3 +35,20 @@ export function useSaysItHere(active = true): void {
 
 /** Some part of the screen is already saying what the connection is like. */
 export const useSaidOnScreen = (): boolean => useSyncExternalStore(subscribeToPlaces, () => saidOnScreen > 0);
+
+/**
+ * How long the dial is kept at work after "Try again" was pressed, in milliseconds. A try without a connection
+ * fails within a moment, and a press has to be seen to have done something.
+ */
+const PRESS_SHOWN_MS = 900;
+
+/** A press that stays to be seen for a moment: whether one was made just now, and how to make one. */
+export function usePressed(): [boolean, () => void] {
+  const [pressedAt, setPressedAt] = useState(0);
+  useEffect(() => {
+    if (!pressedAt) return;
+    const over = setTimeout(() => setPressedAt(0), PRESS_SHOWN_MS);
+    return () => clearTimeout(over);
+  }, [pressedAt]);
+  return [pressedAt !== 0, () => setPressedAt(Date.now())];
+}

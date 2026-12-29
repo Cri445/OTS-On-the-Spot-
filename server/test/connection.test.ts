@@ -348,5 +348,5 @@ test('connection: the words for each state', () => {
   assert.equal(wordsFor({ reach: 'slow', waitingFor: 'loading', trying: false }), 'Still loading. The connection is slow.');
   assert.equal(wordsFor({ reach: 'slow', waitingFor: 'sending', trying: false }), 'Still sending. The connection is slow.');
   assert.equal(wordsFor({ reach: 'none', waitingFor: null, trying: false }), 'No connection. OTS will try again by itself.');
-  assert.equal(wordsFor({ reach: 'none', waitingFor: null, trying: true }), 'No connection. Trying again…');
+  assert.equal(wordsFor({ reach: 'none', waitingFor: null, trying: true }), 'No connection. OTS will try again by itself.', 'the same while a try is under way: the dial shows that');
 });

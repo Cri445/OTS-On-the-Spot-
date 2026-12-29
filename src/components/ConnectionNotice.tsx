@@ -1,5 +1,5 @@
 import { connection, wordsFor } from '../lib/connection';
-import { useConnection, useSaidOnScreen } from '../lib/use-connection';
+import { useConnection, usePressed, useSaidOnScreen } from '../lib/use-connection';
 import { LoadingDial } from './Logo';
 
 /**
@@ -13,15 +13,24 @@ import { LoadingDial } from './Logo';
 export function ConnectionNotice() {
   const state = useConnection();
   const saidOnScreen = useSaidOnScreen();
+  const [pressed, press] = usePressed();
   const words = wordsFor(state);
   if (!words || saidOnScreen) return null;
   const lost = state.reach === 'none';
   return (
     <div className="connection">
-      <LoadingDial size={18} resting={lost && !state.trying} />
+      {/* Without a connection the dial rests, and is at work only while a try is under way. */}
+      <LoadingDial size={18} resting={lost && !state.trying && !pressed} />
       <span>{words}</span>
       {lost && (
-        <button type="button" className="connection__again" onClick={() => connection.tryAgain()}>
+        <button
+          type="button"
+          className="connection__again"
+          onClick={() => {
+            press();
+            connection.tryAgain();
+          }}
+        >
           Try again
         </button>
       )}

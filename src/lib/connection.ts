@@ -65,9 +65,14 @@ export interface ConnectionState {
   trying: boolean;
 }
 
-/** What there is to say about the connection, in the words the app uses everywhere; nothing while it is good. */
+/**
+ * What there is to say about the connection, in the words the app uses everywhere; nothing while it is good.
+ * Without a connection the words are the same whether a try is under way or not: tries come round by
+ * themselves for as long as it lasts, and words that changed with each would be read out by a screen reader
+ * every time, and would change the size of the notice they stand in. The dial shows the try.
+ */
 export function wordsFor(state: ConnectionState): string | null {
-  if (state.reach === 'none') return state.trying ? 'No connection. Trying again…' : 'No connection. OTS will try again by itself.';
+  if (state.reach === 'none') return 'No connection. OTS will try again by itself.';
   if (state.reach === 'slow') return state.waitingFor === 'sending' ? 'Still sending. The connection is slow.' : 'Still loading. The connection is slow.';
   return null;
 }

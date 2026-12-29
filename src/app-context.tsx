@@ -206,12 +206,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       <AppContext.Provider value={value}>
         {children}
         <div className="toasts" role="status" aria-live="polite">
-          <ConnectionNotice />
           {toasts.map((t) => (
             <div key={t.id} className={`toast toast--${t.kind}`}>
               {t.text}
             </div>
           ))}
+          {/* Last, at the foot of the pile: the messages come and go above it, and it stays where it is. */}
+          <ConnectionNotice />
         </div>
       </AppContext.Provider>
     </>

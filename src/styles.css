@@ -677,10 +677,14 @@ small {
   animation: none;
 }
 
-/* For someone who asked for less motion nothing moves (the rule at the foot of this file stops the sweep, which
-   leaves the dial whole). So that a wait still looks like one, the light of the dial slowly dims and comes back;
-   that rule would stop this too, which is why it is said with the same force here. */
+/* For someone who asked for less motion nothing moves: the sweep does not run, which leaves the dial whole. So
+   that a wait still looks like one, the light of the dial slowly dims and comes back. The rule at the foot of
+   this file, which cuts every animation short, would stop that too, so it is said with the same force here. */
 @media (prefers-reduced-motion: reduce) {
+  .dial__sweep {
+    animation: none;
+  }
+
   .dial:not(.dial--resting) .dial__lit {
     animation: dial-breathe 1.8s ease-in-out infinite alternate !important;
   }
@@ -1689,8 +1693,9 @@ textarea.input {
   background: var(--danger);
 }
 
-/* What the connection is like, when it is slow or gone (ConnectionNotice): a pill with the dial, above the
-   messages. A press goes through it to the page, as through the messages; only "Try again" takes one. */
+/* What the connection is like, when it is slow or gone (ConnectionNotice): a pill with the dial, at the foot of
+   the pile of messages, so that it stays where it is while they come and go above it. A press goes through it
+   to the page, as through the messages; only "Try again" takes one. */
 .connection {
   display: flex;
   align-items: center;
