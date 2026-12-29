@@ -2533,6 +2533,12 @@ textarea.input {
   background: var(--spot);
 }
 
+/* The age limit keeps its dark pill here too: its figures are white, and on the near-white of the other labels
+   they could not be seen at all. */
+.hero .tag--age {
+  background: var(--ink);
+}
+
 .hostline {
   display: flex;
   flex-wrap: wrap;
