@@ -151,6 +151,7 @@ async function openWindow(browser, size, label, { realServer = false, ...more } 
 
 // ---- Things a visitor does ------------------------------------------------
 
+// Every mark of the map: the pin of an activity that stands by itself, or the round mark of some that stand close together.
 const pins = (page) => page.locator('.explore__map .leaflet-marker-icon');
 const toastSaying = (page, text) => page.locator('.toast', { hasText: text });
 const hasFocus = (locator) => locator.evaluate((el) => el === document.activeElement);
@@ -510,6 +511,20 @@ function visitor(page, size, origin, hashRouter) {
 // ---- The globe the map turns into when it is zoomed far out -----------------
 
 const globe = (page) => page.locator('.explore__map .globe:not(.is-leaving)');
+/**
+ * What every round mark with a number has to be, as map-pins.cjs read it: a button the keyboard comes to, with
+ * the number of the activities it stands for, said aloud with that number and with what a press does, and wide
+ * enough to press.
+ */
+function wellMade(group, where) {
+  const what = `${where} the mark with the number ${group.written}`;
+  check(group.count >= 2 && group.ids.length === group.count, `${what} stands for ${group.ids.length} activities`);
+  check(group.role === 'button' && group.tabIndex === 0, `${what} cannot be reached with the keyboard`);
+  const said = group.asList ? `${group.count} activities at this spot. Choose one from a list.` : `${group.count} activities close together. Zoom in to tell them apart.`;
+  check(group.name === said, `${what} should be announced as "${said}", it is announced as "${group.name}"`);
+  check(group.pressable >= 24, `${what} takes a press on ${group.pressable} px only`);
+}
+
 const WORLD_HEADING = /^(\d+) activit(?:y|ies) around the world$/;
 const AREA_HEADING = /^(\d+) activit(?:y|ies) in this area$/;
 const wrapLng = (lng) => ((((lng + 180) % 360) + 360) % 360) - 180;
@@ -1020,10 +1035,13 @@ async function globeSteps(browser, page, v, size) {
     const inView = await headingCount(AREA_HEADING);
     check(inView >= city.ids.length, `the mark stood for ${city.ids.length} activities, the list of the flat map counts ${inView} in view`);
     const seen = await pinsOnMap(page);
-    // Every pin of what was pressed stands clear of the bars and the edge. A neighbour that was not in the mark may be cut by the edge.
-    const mine = city.ids.map((id) => `"${byId.get(id).title}"`);
-    const hidden = seen.hidden.filter((line) => mine.some((title) => line.startsWith(title)));
-    check(seen.pins.length >= city.ids.length && hidden.length === 0, `after the dive the map has ${seen.pins.length} pins for ${city.ids.length} activities; hidden: ${hidden.join('; ')}`);
+    // Everything that was pressed has a mark on the flat map, a pin of its own or a number it shares, and that mark
+    // stands clear of the bars and the edge. A neighbour that was not in the mark may be cut by the edge.
+    const unmarked = city.ids.filter((id) => !seen.ids.includes(id));
+    const hidden = city.ids.filter((id) => seen.hiddenIds.includes(id));
+    check(unmarked.length === 0 && hidden.length === 0, `after the dive ${unmarked.length} of the ${city.ids.length} activities of the mark have no mark on the map, and ${hidden.length} are under one that is hidden: ${seen.hidden.join('; ')}`);
+    // The number beside the map is the sum of the marks in view, on this side of the hand-over as on the other.
+    check(inView === seen.inView, `after the dive the list counts ${inView} activities in view, the marks in view stand for ${seen.inView}`);
 
     // One activity alone on the globe: its title is searched for, and the cities that have one of that name get a mark each.
     const alone = listed.find((activity) => listed.filter((other) => other.title === activity.title && kmBetween(other, activity) < 500).length === 1);
@@ -1365,7 +1383,7 @@ async function globeSteps(browser, page, v, size) {
     await v.jumpTo(city.value);
     check((await ball.count()) === 0, `after the jump to ${city.text} the globe is still up`);
     const seen = await pinsOnMap(page);
-    check(seen.pins.length >= SAMPLES_PER_CITY, `after the jump from the globe to ${city.text} the map has ${seen.pins.length} pins`);
+    check(seen.count >= SAMPLES_PER_CITY, `after the jump from the globe to ${city.text} the marks of the map stand for ${seen.count} activities`);
     check(AREA_HEADING.test(await page.locator('.listhead h1').textContent()), `after the jump to ${city.text} the list is headed "${await page.locator('.listhead h1').textContent()}"`);
 
     // Turned and zoomed a little, then left for an activity from the list: the way back leads to the same globe.
@@ -1995,6 +2013,554 @@ async function lookOf(page) {
   );
 }
 
+// ---- Places that stand close together on the flat map ----------------------
+
+/**
+ * Watch the marks of the flat map from frame to frame. The answer, asked for later, has an entry for every frame
+ * in which they moved: the zoom the map said it had arrived at by then. While the map flies, that is still the
+ * zoom it left, since Leaflet says where it is only once it has landed. So a jump is a move or two, all at the
+ * new zoom, and a flight is many moves at the old one.
+ */
+async function watchFlatMoves(page) {
+  await page.evaluate(() => {
+    const map = document.querySelector('.explore__map');
+    const zoomNow = () => {
+      const found = /scale\(([-+\d.e]+)\)/.exec(map.querySelector('.leaflet-proxy')?.style.transform ?? '');
+      return found ? Math.round((Math.log2(Number(found[1])) + 1) * 100) / 100 : null;
+    };
+    const look = () => [...map.querySelectorAll('.leaflet-marker-icon')].map((el) => el.style.transform).join(' ');
+    const watch = (window.flatMoves = { moves: [], last: look() });
+    const frame = () => {
+      if (window.flatMoves !== watch) return;
+      const now = look();
+      if (now !== watch.last) watch.moves.push(zoomNow());
+      watch.last = now;
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+  return () =>
+    page.evaluate(() => {
+      const { moves } = window.flatMoves;
+      window.flatMoves = null;
+      return moves;
+    });
+}
+
+/**
+ * The marks of the flat map that share a number: what they have to be at every zoom, what a press of one does, by
+ * mouse, finger and keyboard, and what becomes of places no zoom can part. `page` is the window of the visit,
+ * with whatever the checks before these left in its world; some of these open a window, and a world, of their own.
+ */
+async function groupSteps(browser, page, v, size, stamp) {
+  const canvas = (p) => p.locator('.explore__map .map-canvas');
+  const headingCount = async (p) => Number(AREA_HEADING.exec((await p.locator('.listhead h1').textContent()).trim())?.[1]);
+  /** The map itself, not the list: on a phone the two share the screen. */
+  const showMap = async (p) => {
+    if (v.phone && (await p.locator('.explore').getAttribute('data-view')) === 'list') await p.locator('.viewtoggle').click();
+  };
+  /** A window of its own on a world of its own, with the map over the home city. */
+  const freshWorld = async (label, more = {}) => {
+    const opened = await openWindow(browser, size, `${size.name}, ${label}`, more);
+    const pv = visitor(opened.page, size, baseUrl, true);
+    await opened.page.goto(`${baseUrl}?nointro`);
+    await pins(opened.page).first().waitFor({ state: 'attached', timeout: 30_000 });
+    await pv.openMap();
+    await showMap(opened.page);
+    return { ...opened, pv };
+  };
+  /** Zoom the flat map with the keyboard, a step at a time, until it is at a zoom and the list beside it has caught up. */
+  const zoomTo = async (p, pv, zoom) => {
+    await canvas(p).focus();
+    let flat = await flatNow(p);
+    for (let presses = 0; Math.abs(flat.zoom - zoom) > 0.01; presses++) {
+      check(presses < 25, `the keyboard never brought the map to zoom ${zoom}, it is at ${flat.zoom}`);
+      await p.keyboard.press(flat.zoom > zoom ? '-' : '=');
+      await p.waitForTimeout(350);
+      flat = await flatNow(p);
+    }
+    await pv.landed();
+    // A mark under the pointer is drawn larger: keep the pointer off the map.
+    await p.mouse.move(1, 1);
+    return flat;
+  };
+  /** Zoom in with the keyboard until the map goes no closer. */
+  const zoomAllTheWayIn = async (p, pv) => {
+    await canvas(p).focus();
+    let flat = await flatNow(p);
+    for (let presses = 0; presses < 20; presses++) {
+      await p.keyboard.press('=');
+      await p.waitForTimeout(350);
+      const now = await flatNow(p);
+      if (now.zoom === flat.zoom) break;
+      flat = now;
+    }
+    await pv.landed();
+    await p.mouse.move(1, 1);
+    return flat;
+  };
+  /** The furthest zoom the flat map shows before it hands over to the globe. */
+  const furthest = async (p) => {
+    const flat = await flatNow(p);
+    return flatFromFor(flat.box.width, flat.box.height);
+  };
+  /** The marks with a number that a press flies in to, the one that stands for the most first: those that are in view and clear of the bars. */
+  const numbersIn = (seen) => {
+    const hidden = new Set(seen.hiddenIds);
+    return seen.groups.filter((group) => !group.asList && group.own && !group.ids.some((id) => hidden.has(id))).sort((a, b) => b.count - a.count);
+  };
+  /**
+   * What has to hold of the marks at any zoom, in any world: no two lie on each other, a press on the middle of
+   * a round one is its own, every activity has exactly one mark, every number is well made, and the list beside
+   * the map names what the marks in view stand for, no more and no less.
+   */
+  const marksAgree = async (p, where) => {
+    const seen = await pinsOnMap(p);
+    const at = `${where} (zoom ${seen.zoom})`;
+    check(seen.stacked.length === 0, `${at} marks lie on each other: ${seen.stacked.slice(0, 4).join('; ')}${seen.stacked.length > 4 ? ` and ${seen.stacked.length - 4} more pairs` : ''}`);
+    check(seen.taken.length === 0, `${at} a press on the middle of a dot or a number goes to something else: ${seen.taken.join('; ')}`);
+    check(new Set(seen.ids).size === seen.ids.length, `${at} ${seen.ids.length - new Set(seen.ids).size} activities have more than one mark`);
+    for (const group of seen.groups) wellMade(group, at);
+    const cards = await p.locator('.explore__list .cards > li').evaluateAll((items) => items.map((item) => Number(item.id.replace('card-', ''))));
+    const listed = await headingCount(p);
+    const [marked, inList] = [new Set(seen.idsInView), new Set(cards)];
+    const unlisted = [...marked].filter((id) => !inList.has(id));
+    const unmarked = [...inList].filter((id) => !marked.has(id));
+    check(listed === seen.inView && unlisted.length === 0 && unmarked.length === 0, `${at} the list says ${listed} and has ${cards.length} cards, the marks in view stand for ${seen.inView}; ${unlisted.length} of those are not in the list, and ${unmarked.length} of the list have no mark in view`);
+    return seen;
+  };
+  /** Every activity the server lists that the map shows the place of has a mark: none falls out between the pins and the numbers. */
+  const nothingLost = async (p, seen, where) => {
+    const flat = await flatNow(p);
+    const listed = (await p.evaluate(() => window.otsDemo.ask('/activities'))).activities;
+    const onMap = listed.filter((activity) => {
+      const at = seenOnFlat(flat, activity);
+      return Math.abs(at.x) < flat.box.width / 2 && Math.abs(at.y) < flat.box.height / 2;
+    });
+    const marked = new Set(seen.ids);
+    const lost = onMap.filter((activity) => !marked.has(activity.id));
+    check(onMap.length > 0 && lost.length === 0, `${where} (zoom ${seen.zoom}) ${lost.length} of the ${onMap.length} activities whose place the map shows have no mark: ${lost.slice(0, 3).map((activity) => `"${activity.title}"`).join(', ')}`);
+  };
+  /** Wait until the map has stopped after a press, and for the list beside it. */
+  const settled = async (p, pv) => {
+    await p.waitForTimeout(250);
+    await pv.landed();
+    await p.mouse.move(1, 1);
+  };
+
+  await step('groups: at five zooms from a city to a continent, in three worlds, no two marks lie on each other and every activity in view is counted once, by the map as by the list', page, async () => {
+    for (let world = 1; world <= 3; world++) {
+      const { context, page: p, pv } = await freshWorld(`world ${world} for the groups`);
+      try {
+        const from = (await flatNow(p)).zoom;
+        const to = await furthest(p);
+        check(from - to >= 6, `expected the home city from close up and a continent far out, the map is at zoom ${from} and goes out to ${to}`);
+        let numbers = 0;
+        // From the zoom of the city out to the furthest the flat map goes, in four even strides.
+        for (const zoom of [0, 1, 2, 3, 4].map((stride) => Math.round(from - (stride * (from - to)) / 4))) {
+          await zoomTo(p, pv, zoom);
+          const where = `in world ${world}`;
+          const seen = await marksAgree(p, where);
+          await nothingLost(p, seen, where);
+          numbers += seen.groups.length;
+          // From a continent away a city is no heap of dots: what stands in it shares a number.
+          if (zoom === to) check(seen.groups.some((group) => group.count >= SAMPLES_PER_CITY / 2), `${where} from zoom ${zoom} no number stands for most of a city: the marks are ${seen.groups.map((group) => group.written).join(', ') || 'all single'}`);
+        }
+        check(numbers > 0, `in world ${world} no two activities ever shared a mark`);
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
+  await step('groups: a number that is pressed flies in and falls apart with nothing lost, and pressing again and again ends in single pins or in a list', page, async () => {
+    await v.openMap();
+    await showMap(page);
+    const errors = problems.length;
+    await zoomTo(page, v, (await furthest(page)) + 1);
+    let seen = await marksAgree(page, 'before the first press');
+    const first = numbersIn(seen)[0];
+    check(first && first.count >= SAMPLES_PER_CITY / 2, `expected a number for most of a city from this far out, the numbers in view are ${numbersIn(seen).map((group) => group.written).join(', ') || 'none'}`);
+    let pressed = first;
+    let last = first;
+    for (let presses = 1; pressed; presses++) {
+      check(presses <= 12, `after ${presses - 1} presses the places of the first number still share marks that zoom in: ${numbersIn(seen).map((group) => group.written).join(', ')}`);
+      const before = seen;
+      last = pressed;
+      await page.mouse.click(pressed.x, pressed.y);
+      await settled(page, v);
+      seen = await marksAgree(page, `after press ${presses}, on the ${pressed.written}`);
+      check(seen.zoom >= before.zoom + 1, `press ${presses} on the ${pressed.written} should bring the map closer, it went from zoom ${before.zoom} to ${seen.zoom}`);
+      // What the number stood for is still all there, in view and clear of the bars, under more marks than one.
+      const parts = [...seen.pins, ...seen.groups].filter((mark) => mark.ids.some((id) => pressed.ids.includes(id)));
+      const held = parts.flatMap((mark) => mark.ids).filter((id) => pressed.ids.includes(id));
+      check(held.length === pressed.count, `the ${pressed.written} was pressed, and ${held.length} of its activities have a mark afterwards`);
+      check(parts.length >= 2, `the ${pressed.written} was pressed and is still one mark, a ${parts[0]?.written ?? 'pin'}, at zoom ${seen.zoom}`);
+      const gone = pressed.ids.filter((id) => !seen.idsInView.includes(id) || seen.hiddenIds.includes(id));
+      check(gone.length === 0, `after the press on the ${pressed.written}, ${gone.length} of its activities are out of view or under a bar: ${seen.hidden.join('; ')}`);
+      // The next press is on the largest of the numbers it fell apart into.
+      pressed = numbersIn(seen).find((group) => group.ids.some((id) => last.ids.includes(id)));
+    }
+    // Where it ends, each place of the last number that was pressed has a pin or a dot of its own, or is under a number that offers a list.
+    const single = new Set(seen.pins.map((pin) => pin.id));
+    const asList = new Set(seen.groups.filter((group) => group.asList).flatMap((group) => group.ids));
+    const neither = last.ids.filter((id) => !single.has(id) && !asList.has(id));
+    check(neither.length === 0, `pressing again and again should end in single pins or in a list; ${neither.length} activities of the last number, a ${last.written}, are under a number that does neither`);
+    check(problems.length === errors, `pressing the numbers left errors behind: ${problems.slice(errors).join(' | ')}`);
+  });
+
+  await step('groups: places at one address share a number at every zoom, and a press offers them as a list; choosing from it is pressing that pin', page, async () => {
+    const marked = `door ${stamp}`;
+    const titles = ['First', 'Second', 'Third'].map((nth) => `${nth} ${marked}`);
+    // Three activities at the very same point. Others may stand there already; the search leaves these three.
+    for (const [i, title] of titles.entries()) await v.hostAt('check tokyo', { title, price: String(500 + 100 * i), currency: 'JPY' });
+    const search = page.getByLabel('Search activities');
+    try {
+      await v.go('/');
+      await search.fill(marked);
+      // Wherever the map is, the three are found; "Take me there" is offered where they are out of view.
+      await page.waitForFunction((want) => /^3 activit/.test(document.querySelector('.listhead h1')?.textContent ?? '') || [...document.querySelectorAll('.explore__list .empty button')].some((button) => button.textContent.includes(want)), 'Take me there');
+      if (await page.locator('.explore__list .empty').count()) {
+        // On a phone the list, and the button in it, are behind the map.
+        if (v.phone && (await page.locator('.explore').getAttribute('data-view')) === 'map') await page.locator('.viewtoggle').click();
+        await page.locator('.explore__list .empty').getByRole('button', { name: 'Take me there' }).click();
+        // The map has landed there before anything else is asked of it.
+        await page.locator('.explore__list .acard').first().waitFor({ state: 'attached' });
+        await v.mapAtRest();
+      }
+      await showMap(page);
+      await v.landed();
+      await noToasts(page);
+      const errors = problems.length;
+      const group = page.locator('.explore__map .leaflet-marker-icon.pin-group');
+      const dialog = page.getByRole('dialog', { name: '3 activities at this spot' });
+      const theOne = async (where) => {
+        const seen = await marksAgree(page, where);
+        check(seen.pins.length === 0 && seen.groups.length === 1 && seen.groups[0].count === 3 && seen.groups[0].asList, `${where} three activities at one address should be one mark with a 3 that offers a list; the map has ${seen.pins.length} pins and the numbers ${seen.groups.map((mark) => `${mark.written}${mark.asList ? ' (list)' : ''}`).join(', ') || 'none'}`);
+        check(seen.hidden.length === 0, `${where}: ${seen.hidden.join('; ')}`);
+        return seen.groups[0];
+      };
+      let mark = await theOne('where the search led');
+      // From as close as the map goes they are no further apart.
+      const closest = await zoomAllTheWayIn(page, v);
+      check(closest.zoom >= 18, `the map should go in to its streets, it stops at zoom ${closest.zoom}`);
+      mark = await theOne(`from the closest zoom, ${closest.zoom},`);
+
+      // A press opens the list: the three, each with its price, as the cards beside the map have them.
+      await page.mouse.click(mark.x, mark.y);
+      await dialog.waitFor();
+      const items = dialog.locator('.pin-list__item');
+      const offered = await items.evaluateAll((all) => all.map((item) => ({ title: item.querySelector('strong').textContent, price: item.querySelector('.pin-list__price').textContent, when: item.querySelector('.pin-list__what span').textContent })));
+      const cards = await page.locator('.explore__list .acard').evaluateAll((all) => all.map((card) => ({ title: card.querySelector('h3').textContent.trim(), price: card.querySelector('.price').textContent.trim() })));
+      check(offered.length === 3 && titles.every((title) => offered.some((item) => item.title === title)), `the list should offer ${titles.join(', ')}; it offers ${offered.map((item) => item.title).join(', ')}`);
+      for (const item of offered) {
+        const card = cards.find((one) => one.title === item.title);
+        check(card && card.price === item.price && /^¥\d/.test(item.price), `"${item.title}" costs ${item.price} in the list of its group and ${card?.price} on its card`);
+        check(item.when.length > 5, `"${item.title}" should say when it is, the list of its group says "${item.when}"`);
+      }
+      check((await group.getAttribute('aria-expanded')) === 'true', 'the mark does not say that its list is open');
+      await fitsScreen(page, 'the page with the list of a group open');
+      // It comes in over a fifth of a second: where it stands is asked once it is there.
+      await page.waitForTimeout(300);
+      const panel = await dialog.boundingBox();
+      const frame = await page.locator('.explore__map').boundingBox();
+      if (v.phone) {
+        // A sheet from the bottom, as wide as the screen, with every line whole.
+        await insideScreen(page, dialog, 'the sheet with the list of a group');
+        check(panel.y + panel.height <= size.viewport.height + 1 && panel.y > size.viewport.height / 4, `the list of a group should be a sheet at the bottom of the screen, it reaches from ${Math.round(panel.y)} to ${Math.round(panel.y + panel.height)} of ${size.viewport.height} px`);
+      } else {
+        // A card on the map, beside its mark and not on it.
+        check(panel.x >= frame.x && panel.x + panel.width <= frame.x + frame.width && panel.y >= frame.y && panel.y + panel.height <= frame.y + frame.height, `the list of a group runs off the map: ${Math.round(panel.x)},${Math.round(panel.y)} ${Math.round(panel.width)}x${Math.round(panel.height)}`);
+        check(panel.y + panel.height <= mark.y - mark.radius || panel.y >= mark.y + mark.radius, 'the list of a group lies on its own mark');
+        check(Math.abs(panel.x + panel.width / 2 - mark.x) < panel.width / 2, 'the list of a group does not stand over or under its mark');
+      }
+      for (const item of await items.all()) {
+        const line = await item.boundingBox();
+        check(line.height >= 44 && line.x >= panel.x && line.x + line.width <= panel.x + panel.width + 1, `a line of the list is ${Math.round(line.height)} px high and reaches from ${Math.round(line.x)} to ${Math.round(line.x + line.width)}; a finger needs 44, inside the list`);
+      }
+      // It is a dialog: the keyboard is in it and stays in it, Escape puts it away and the keyboard is back on the mark.
+      check(await dialog.evaluate((el) => el.contains(document.activeElement)), 'the keyboard is not in the list that was opened');
+      await keepsTheKeyboard(page, dialog, group, 'the list of a group');
+      check((await group.getAttribute('aria-expanded')) === 'false', 'the mark still says its list is open after Escape');
+
+      // A second press on the mark puts the list away, and so does a press beside it.
+      await page.mouse.click(mark.x, mark.y);
+      await dialog.waitFor();
+      if (v.phone) await pressBeside(page, 'the list of a group');
+      else await page.mouse.click(mark.x, mark.y);
+      await dialog.waitFor({ state: 'detached' });
+      if (!v.phone) {
+        await page.mouse.click(mark.x, mark.y);
+        await dialog.waitFor();
+        const ground = await freePoint(page, { x: frame.x + frame.width / 2, y: frame.y + frame.height / 2 }, [{ x: 0, y: frame.height / 3 }, { x: -frame.width / 3, y: frame.height / 4 }, { x: frame.width / 3, y: frame.height / 4 }], FLAT_GROUND);
+        await page.mouse.click(frame.x + frame.width / 2 + ground.x, frame.y + frame.height / 2 + ground.y);
+        await dialog.waitFor({ state: 'detached' });
+      }
+
+      // The keyboard: Enter on the mark opens it, the space bar too, and neither moves the page or the map.
+      await page.keyboard.press('Shift');
+      await group.focus();
+      const still = await flatNow(page);
+      for (const key of ['Enter', 'Space']) {
+        await page.keyboard.press(key);
+        await dialog.waitFor();
+        check(await dialog.evaluate((el) => el.contains(document.activeElement)), `${key} opened the list and left the keyboard outside it`);
+        if (key === 'Enter') {
+          await page.keyboard.press('Escape');
+          await dialog.waitFor({ state: 'detached' });
+          check(await hasFocus(group), 'after Escape the keyboard should be back on the mark');
+        }
+      }
+      const now = await flatNow(page);
+      check(now.zoom === still.zoom && kmBetween(now, still) < 0.001 && (await page.evaluate(() => window.scrollY)) === 0, 'opening the list with the keyboard moved the map or the page');
+      // The second of them, chosen with the keyboard: it is selected, as if its pin had been pressed, and the keyboard is on that pin.
+      const second = dialog.locator('.pin-list__item', { hasText: titles[1] });
+      for (let tabs = 0; tabs < 6 && !(await hasFocus(second)); tabs++) await page.keyboard.press('Tab');
+      check(await hasFocus(second), `Tab never came to "${titles[1]}" in the list`);
+      await page.keyboard.press('Enter');
+      await dialog.waitFor({ state: 'detached' });
+      await page.locator('.preview .acard', { hasText: titles[1] }).waitFor();
+      const chosen = await marksAgree(page, `with "${titles[1]}" chosen from the list`);
+      const pin = chosen.pins.find((one) => one.selected);
+      check(pin?.title === titles[1] && !pin.dot && pin.name === `${titles[1]}, ¥600`, `"${titles[1]}" was chosen and should have a selected pin with its price, announced as such; the selected pin is ${pin ? `"${pin.name}"` : 'none'}`);
+      check(chosen.groups.length === 1 && chosen.groups[0].count === 2 && chosen.pins.length === 1, `with one of three chosen, the other two should share a 2; the map has the numbers ${chosen.groups.map((one) => one.written).join(', ') || 'none'} and ${chosen.pins.length} pins`);
+      check(await hasFocus(page.locator(`.explore__map .pin-anchor[data-id="${pin.id}"]`)), `after choosing "${titles[1]}" the keyboard should be on its pin, it is on ${await page.evaluate(() => document.activeElement?.className || document.activeElement?.tagName)}`);
+      // Its price stands clear of the number it came from, once it has moved up there: neither covers the other.
+      await page.waitForTimeout(300);
+      const label = await page.locator(`.explore__map .pin-anchor[data-id="${pin.id}"] .pin`).boundingBox();
+      const rest = chosen.groups[0];
+      check(label.y + label.height <= rest.y - rest.radius, `the price of the chosen pin reaches down to ${Math.round(label.y + label.height)} px and covers the number under it, whose rim is at ${Math.round(rest.y - rest.radius)}`);
+      // Put back, the three share their mark again.
+      await page.getByRole('button', { name: 'Close preview' }).click();
+      await page.waitForFunction(() => document.querySelector('.explore__map .pin-group b')?.textContent === '3');
+      await theOne('after the preview was closed');
+      check(problems.length === errors, `the list of a group left errors behind: ${problems.slice(errors).join(' | ')}`);
+    } finally {
+      await page.keyboard.press('Escape');
+      await v.go('/');
+      await search.fill('');
+      await v.openMap();
+    }
+  });
+
+  await step('groups: the keyboard comes to a number as it comes to a pin, Enter and the space bar fly in, and the keyboard stays with what was pressed', page, async () => {
+    await v.openMap();
+    await showMap(page);
+    const far = (await furthest(page)) + 2;
+    await zoomTo(page, v, far);
+    let seen = await marksAgree(page, 'before the keyboard');
+    const first = numbersIn(seen)[0];
+    check(first, 'expected a number in view from this far out');
+    const markOf = (group) => page.locator(`.explore__map .pin-group[data-ids="${group.ids.join(' ')}"]`);
+    // Tab from the map comes to its marks, the numbers among them.
+    await canvas(page).focus();
+    const onNumber = () => page.evaluate(() => document.activeElement?.classList.contains('pin-group') ?? false);
+    for (let tabs = 0; tabs < seen.pins.length + seen.groups.length + 8 && !(await onNumber()); tabs++) await page.keyboard.press('Tab');
+    check(await onNumber(), 'Tab from the map never came to a mark with a number');
+    await markOf(first).focus();
+    const ring = await markOf(first).locator('.pin-group__disc').evaluate((el) => getComputedStyle(el).outlineStyle);
+    check(ring === 'solid', `a number the keyboard is on should have a ring around it, its outline is "${ring}"`);
+    for (const key of ['Enter', 'Space']) {
+      // Each key from the same place: the number the keyboard is on, far out.
+      await zoomTo(page, v, far);
+      const before = await marksAgree(page, `before ${key}`);
+      const pressed = numbersIn(before)[0];
+      check(pressed, 'expected a number in view from this far out');
+      await page.keyboard.press('Shift');
+      await markOf(pressed).focus();
+      await page.keyboard.press(key);
+      await settled(page, v);
+      seen = await marksAgree(page, `after ${key} on the ${pressed.written}`);
+      check(seen.zoom >= before.zoom + 1 && (await page.evaluate(() => window.scrollY)) === 0, `${key} on the ${pressed.written} should bring the map closer and leave the page where it is, the map went from zoom ${before.zoom} to ${seen.zoom}`);
+      // The keyboard is on the mark that stands for the first of what was pressed, not on nothing.
+      const on = await page.evaluate(() => {
+        const mark = document.activeElement;
+        return mark?.closest('.explore__map') ? (mark.dataset.ids ?? mark.dataset.id ?? '').split(' ').filter(Boolean).map(Number) : null;
+      });
+      check(on && on.includes(pressed.ids[0]), `after ${key} on the ${pressed.written} the keyboard should be on the mark of its first activity, it is on ${on ? `a mark for ${on.length}` : await page.evaluate(() => document.activeElement?.tagName)}`);
+      const parts = [...seen.pins, ...seen.groups].filter((mark) => mark.ids.some((id) => pressed.ids.includes(id)));
+      check(parts.length >= 2 && pressed.ids.every((id) => seen.idsInView.includes(id)), `${key} on the ${pressed.written} should part it with all of it in view, it is ${parts.length} marks`);
+    }
+  });
+
+  await step('groups: a card of the list lights up the number its activity stands under, and a selected activity keeps a pin of its own however far out the map goes', page, async () => {
+    await v.openMap();
+    await showMap(page);
+    const far = (await furthest(page)) + 3;
+    await zoomTo(page, v, far);
+    let seen = await marksAgree(page, 'before a card is pointed at');
+    const group = numbersIn(seen)[0];
+    check(group, 'expected a number in view from this far out');
+    const lit = async () => (await pinsOnMap(page)).groups.filter((one) => one.lit).map((one) => one.ids.join(' '));
+    check((await lit()).length === 0, 'a number is lit although no card is pointed at');
+    // The keyboard on a card does what the pointer over it does. On a phone the list is behind the map, and its cards can be reached all the same.
+    if (v.phone) await page.locator('.viewtoggle').click();
+    const card = page.locator(`#card-${group.ids[0]} .acard`);
+    if (v.phone) await card.focus();
+    else await card.hover();
+    await page.waitForTimeout(150);
+    const now = await lit();
+    check(now.length === 1 && now[0] === group.ids.join(' '), `with the card of one of its activities pointed at, the ${group.written} should be lit and nothing else; lit are ${now.length} numbers`);
+    if (v.phone) {
+      await card.blur();
+      await page.locator('.viewtoggle').click();
+    } else await page.mouse.move(1, 1);
+    await page.waitForTimeout(150);
+    check((await lit()).length === 0, 'the number stayed lit after the pointer had left the card');
+
+    // One activity is selected from close up. Further out its neighbours gather; it does not go under their number.
+    await zoomTo(page, v, far + 5);
+    seen = await pinsOnMap(page);
+    const pin = seen.pins.find((one) => !seen.hiddenIds.includes(one.id) && (one.dot ? one.own : true));
+    check(pin, 'expected a pin in view from close up');
+    await page.locator(`.explore__map .pin-anchor[data-id="${pin.id}"]`).focus();
+    await page.keyboard.press('Enter');
+    await page.locator('.preview .acard', { hasText: pin.title }).waitFor();
+    for (const zoom of [far + 2, far]) {
+      await zoomTo(page, v, zoom);
+      const out = await marksAgree(page, `with "${pin.title}" selected`);
+      const own = out.pins.find((one) => one.id === pin.id);
+      check(own?.selected && !own.dot, `"${pin.title}" is selected and should keep its pin with its price at zoom ${zoom}; ${own ? 'it stands as a dot or is not marked as selected' : 'it has no pin of its own'}`);
+      check(!out.groups.some((one) => one.ids.includes(pin.id)), `"${pin.title}" is selected and stands under a number at zoom ${zoom}`);
+    }
+    check(seen.count >= SAMPLES_PER_CITY && (await pinsOnMap(page)).groups.length > 0, 'from this far out the neighbours of the selected pin should share numbers');
+    await page.getByRole('button', { name: 'Close preview' }).click();
+  });
+
+  await step('groups: with a filter or a search on, the numbers count what is left, and a ring has the colours of what is under it', page, async () => {
+    await v.openMap();
+    await showMap(page);
+    await zoomTo(page, v, (await furthest(page)) + 2);
+    const all = await marksAgree(page, 'without a filter');
+    const search = page.getByLabel('Search activities');
+    const calmOnly = page.locator('.chiprow').getByRole('button', { name: 'Calm', exact: true });
+    try {
+      // One vibe only: fewer activities, and every ring in the colour of that vibe from end to end.
+      await calmOnly.click();
+      await page.waitForFunction((before) => Number(/^(\d+) activit/.exec(document.querySelector('.listhead h1')?.textContent ?? '')?.[1]) < before, all.inView);
+      await v.landed();
+      const calm = await marksAgree(page, 'with only calm activities');
+      check(calm.inView > 0 && calm.inView < all.inView && calm.groups.length > 0, `"Calm" should leave some of the ${all.inView} activities in view under numbers, it leaves ${calm.inView} under ${calm.groups.length} numbers`);
+      const rings = await page.locator('.explore__map .pin-group__disc').evaluateAll((discs) => discs.map((disc) => disc.style.getPropertyValue('--ring')));
+      check(rings.every((ring) => /^conic-gradient\(var\(--calm\) 0\.0deg 360\.0deg\)$/.test(ring)), `with only calm activities every ring should be calm all the way round: ${rings.find((ring) => !/^conic-gradient\(var\(--calm\) 0\.0deg 360\.0deg\)$/.test(ring))}`);
+      await calmOnly.click();
+      await page.waitForFunction((before) => Number(/^(\d+) activit/.exec(document.querySelector('.listhead h1')?.textContent ?? '')?.[1]) > before, calm.inView);
+      await v.landed();
+      // Unfiltered, a ring is shared out between the vibes by how many of each stand under it.
+      const listed = (await page.evaluate(() => window.otsDemo.ask('/activities'))).activities;
+      const vibeOf = new Map(listed.map((activity) => [activity.id, activity.vibe]));
+      const mixed = (await marksAgree(page, 'with the filter off again')).groups.find((group) => new Set(group.ids.map((id) => vibeOf.get(id))).size > 1);
+      check(mixed, 'expected a number with more than one vibe under it');
+      const ring = await page.locator(`.explore__map .pin-group[data-ids="${mixed.ids.join(' ')}"] .pin-group__disc`).evaluate((disc) => disc.style.getPropertyValue('--ring'));
+      for (const vibe of ['calm', 'lively', 'active']) {
+        const share = mixed.ids.filter((id) => vibeOf.get(id) === vibe).length / mixed.count;
+        const drawn = new RegExp(`var\\(--${vibe}\\) ([\\d.]+)deg ([\\d.]+)deg`).exec(ring);
+        const turned = drawn ? (Number(drawn[2]) - Number(drawn[1])) / 360 : 0;
+        check(Math.abs(turned - share) < 0.002, `${Math.round(share * 100)} % of the ${mixed.written} are ${vibe}, and ${Math.round(turned * 100)} % of its ring: ${ring}`);
+      }
+      // A search for one title: what is found is counted, alone or under a number, and nothing else is on the map.
+      const sought = listed.find((activity) => mixed.ids.includes(activity.id)).title;
+      await search.fill(sought);
+      const found = (await page.evaluate((q) => window.otsDemo.ask(`/activities?q=${encodeURIComponent(q)}`), sought)).activities.map((activity) => activity.id);
+      await page.waitForFunction((before) => Number(/^(\d+) activit/.exec(document.querySelector('.listhead h1')?.textContent ?? '')?.[1]) < before, all.inView);
+      await v.landed();
+      const hits = await marksAgree(page, `with a search for "${sought}"`);
+      check(hits.inView >= 1 && hits.ids.every((id) => found.includes(id)), `a search for "${sought}" finds ${found.length} activities in the world; the map marks ${hits.count}, some of them not among those`);
+    } finally {
+      await search.fill('');
+      await page.keyboard.press('Escape');
+      if ((await calmOnly.getAttribute('aria-pressed')) === 'true') await calmOnly.click();
+    }
+  });
+
+  await step('groups: leaving the page while the map flies in to a number that was pressed leaves no error behind', page, async () => {
+    await v.openMap();
+    await showMap(page);
+    const far = (await furthest(page)) + 1;
+    const before = problems.length;
+    // The flight takes half a second and more. The visitor is gone before it is over, sooner or later.
+    for (const wait of [0, 60, 150, 320]) {
+      await zoomTo(page, v, far);
+      const number = numbersIn(await pinsOnMap(page))[0];
+      check(number, 'expected a number in view from this far out');
+      await page.mouse.click(number.x, number.y);
+      await page.waitForTimeout(wait);
+      await v.go('/wallet');
+      await page.getByRole('heading', { level: 1, name: 'Wallet' }).waitFor();
+      await page.waitForTimeout(700);
+      await v.go('/');
+      await pins(page).first().waitFor({ state: 'attached' });
+      await showMap(page);
+      await v.mapAtRest();
+    }
+    check(problems.length === before, `leaving the map during the flight in to a number: ${problems.slice(before).join(' | ')}`);
+  });
+
+  await step('groups: for a visitor who asked for less motion a pressed number jumps to its places, and for everyone else the map flies there', page, async () => {
+    const press = async (p, pv) => {
+      await zoomTo(p, pv, (await furthest(p)) + 1);
+      const before = await marksAgree(p, 'before the press');
+      const number = numbersIn(before)[0];
+      check(number, 'expected a number in view from this far out');
+      const moves = await watchFlatMoves(p);
+      await p.mouse.click(number.x, number.y);
+      await p.waitForTimeout(1500);
+      const seen = await moves();
+      await settled(p, pv);
+      const after = await marksAgree(p, 'after the press');
+      check(after.zoom >= before.zoom + 1 && number.ids.every((id) => after.idsInView.includes(id)), `the press on the ${number.written} should bring all of it closer, the map went from zoom ${before.zoom} to ${after.zoom}`);
+      // How often the marks moved before the map had arrived, and how often in all.
+      // And for how long the style sheet lets a mark change its size when it is pointed at, in milliseconds.
+      const styled = await p.evaluate(() => Math.max(0, ...[...document.querySelectorAll('.explore__map .pin-group__disc, .explore__map .pin')].flatMap((el) => getComputedStyle(el).transitionDuration.split(',').map((time) => parseFloat(time) * (time.trim().endsWith('ms') ? 1 : 1000)))));
+      return { onTheWay: seen.filter((zoom) => zoom !== after.zoom).length, moves: seen.length, styled };
+    };
+    const calm = await freshWorld('reduced motion for the groups', { reducedMotion: 'reduce' });
+    try {
+      const still = await press(calm.page, calm.pv);
+      check(still.onTheWay === 0 && still.moves >= 1 && still.moves <= 4, `with less motion asked for, the map should be at the places of a pressed number in one go: its marks moved ${still.moves} times, ${still.onTheWay} of them on the way`);
+      check(still.styled <= 1, `with less motion asked for, a mark of the map changes its size over ${still.styled} ms when it is pointed at`);
+    } finally {
+      await calm.context.close();
+    }
+    await v.openMap();
+    await showMap(page);
+    const lively = await press(page, v);
+    check(lively.onTheWay >= 8, `without that wish the map should fly in to a pressed number; its marks moved ${lively.onTheWay} times on the way`);
+  });
+
+  if (v.phone) {
+    await step('groups: a finger gets more room: under it marks stand further apart, a number takes a tap on 40 pixels, and a tap flies in', page, async () => {
+      const touch = await freshWorld('touch for the groups', { hasTouch: true });
+      try {
+        const [p, pv] = [touch.page, touch.pv];
+        check(await p.evaluate(() => matchMedia('(pointer: coarse)').matches), 'this window should have a touch screen for a pointer');
+        await zoomTo(p, pv, (await furthest(p)) + 1);
+        let seen = await marksAgree(p, 'under a finger');
+        const closeUp = async (where) => {
+          const round = [...seen.pins.filter((pin) => pin.dot), ...seen.groups];
+          // Two round marks keep 14 pixels between their rims under a finger, less what putting each on a whole pixel takes.
+          const tight = round.filter((mark) => mark.next < 14 - 1.5);
+          check(tight.length === 0, `${where} ${tight.length} round marks stand closer than a finger can tell apart: ${tight.slice(0, 3).map((mark) => `${mark.what} with the next ${mark.next.toFixed(1)} px away`).join('; ')}`);
+          for (const mark of round) check(mark.pressable >= (mark.kind === 'group' ? 40 : 32), `${where} ${mark.what} takes a tap on ${mark.pressable} px only`);
+        };
+        await closeUp('from far out');
+        const number = numbersIn(seen)[0];
+        check(number, 'expected a number in view from this far out');
+        await p.touchscreen.tap(number.x, number.y);
+        await settled(p, pv);
+        const before = seen;
+        seen = await marksAgree(p, 'after the tap');
+        const parts = [...seen.pins, ...seen.groups].filter((mark) => mark.ids.some((id) => number.ids.includes(id)));
+        check(seen.zoom >= before.zoom + 1 && parts.length >= 2 && number.ids.every((id) => seen.idsInView.includes(id)), `a tap on the ${number.written} should fly in and part it; the map went from zoom ${before.zoom} to ${seen.zoom} and it is ${parts.length} marks`);
+        await closeUp('after the tap');
+        await fitsScreen(p, 'the map with its numbers');
+      } finally {
+        await touch.context.close();
+      }
+    });
+  }
+}
+
 // ---- The static demo, once per screen size ---------------------------------
 
 async function demoVisit(browser, size) {
@@ -2614,7 +3180,7 @@ async function demoVisit(browser, size) {
     }
   });
 
-  await step('map: a jump to each demo city shows all of its pins, clear of the bars, the buttons and the edge', page, async () => {
+  await step('map: a jump to each demo city shows all of its activities, as pins or under a number, clear of the bars, the buttons and the edge', page, async () => {
     await v.openMap();
     if (v.phone && (await page.locator('.explore').getAttribute('data-view')) === 'list') await page.locator('.viewtoggle').click();
     // The last entry of the picker is the whole world, which is no city: the globe has checks of its own further down.
@@ -2629,8 +3195,9 @@ async function demoVisit(browser, size) {
           await v.jumpTo(city.id);
           const seen = await pinsOnMap(page);
           const listed = Number(/(\d+) activit/.exec(await page.locator('.listhead h1').textContent())?.[1]);
-          check(seen.pins.length >= SAMPLES_PER_CITY, `after the jump to ${city.name} ${on} the map has ${seen.pins.length} pins`);
-          check(listed === seen.pins.length, `after the jump to ${city.name} ${on} (zoom ${seen.zoom}) ${listed} of its ${seen.pins.length} activities are in view`);
+          // Every activity is under exactly one mark: a pin or a dot of its own, or a number it shares with its neighbours.
+          check(seen.count >= SAMPLES_PER_CITY && new Set(seen.ids).size === seen.count, `after the jump to ${city.name} ${on} the marks of the map stand for ${seen.count} activities, ${new Set(seen.ids).size} different ones`);
+          check(listed === seen.count && seen.inView === seen.count, `after the jump to ${city.name} ${on} (zoom ${seen.zoom}) the list counts ${listed} in view and the marks in view stand for ${seen.inView}, of ${seen.count} activities`);
           check(seen.hidden.length === 0, `after the jump to ${city.name} ${on} (zoom ${seen.zoom}): ${seen.hidden.join('; ')}`);
         }
       }
@@ -2639,7 +3206,7 @@ async function demoVisit(browser, size) {
     }
   });
 
-  await step('map: no price lies under another pin, and every activity keeps a pin or a dot that can be pressed and is announced alike', page, async () => {
+  await step('map: no mark lies on another, and every activity keeps a pin, a dot or a place under a number that can be pressed and is announced', page, async () => {
     await v.openMap();
     if (v.phone && (await page.locator('.explore').getAttribute('data-view')) === 'list') await page.locator('.viewtoggle').click();
     // Every city on offer. "The whole world" is on the same list but is no city: it shows the globe, which has its own checks.
@@ -2651,16 +3218,17 @@ async function demoVisit(browser, size) {
       // A pin under the pointer is drawn larger and in full: keep the pointer off the map.
       await page.mouse.move(1, 1);
       const seen = await pinsOnMap(page);
-      check(seen.pins.length >= SAMPLES_PER_CITY, `after the jump to ${city.name} the map has ${seen.pins.length} pins`);
-      check(seen.stacked.length === 0, `in ${city.name} (zoom ${seen.zoom}) pins lie on each other: ${seen.stacked.join('; ')}`);
+      check(seen.count >= SAMPLES_PER_CITY && new Set(seen.ids).size === seen.count, `after the jump to ${city.name} the marks of the map stand for ${seen.count} activities, ${new Set(seen.ids).size} different ones`);
+      check(seen.stacked.length === 0, `in ${city.name} (zoom ${seen.zoom}) marks lie on each other: ${seen.stacked.join('; ')}`);
       check(seen.hidden.length === 0, `in ${city.name} (zoom ${seen.zoom}): ${seen.hidden.join('; ')}`);
-      check(seen.taken.length === 0, `in ${city.name} (zoom ${seen.zoom}) a press on the middle of a dot goes to something else: ${seen.taken.join('; ')}`);
+      check(seen.taken.length === 0, `in ${city.name} (zoom ${seen.zoom}) a press on the middle of a dot or a number goes to something else: ${seen.taken.join('; ')}`);
       for (const pin of seen.pins) {
         check(pin.role === 'button' && pin.tabIndex === 0, `the pin of "${pin.title}" cannot be reached with the keyboard`);
         check(pin.name && pin.name.startsWith(`${pin.title}, `) && pin.name.length > pin.title.length + 2, `the pin of "${pin.title}" should be announced by its title and its price, dot or not; it is announced as "${pin.name}"`);
-        // A dot takes a press on 24 pixels across at least. Only where the next dot stands closer than that would reach does it keep to its own 18.
-        if (pin.dot) check(pin.pressable >= (pin.next < 14 ? 18 : 24), `the dot of "${pin.title}" takes a press on ${pin.pressable} px only, with the next dot ${Math.round(pin.next)} px away`);
+        // A dot takes a press on 24 pixels across at least. No dot has to make do with less: places that would leave it less share a number instead.
+        if (pin.dot) check(pin.pressable >= 24, `the dot of "${pin.title}" takes a press on ${pin.pressable} px only, with the next mark ${Math.round(pin.next)} px away`);
       }
+      for (const group of seen.groups) wellMade(group, `in ${city.name}`);
       dots += seen.pins.filter((pin) => pin.dot).length;
     }
     // Some of these cities are too dense for all of their prices on any screen. Without a single dot this check has seen nothing of them.
@@ -2676,10 +3244,14 @@ async function demoVisit(browser, size) {
     const before = await pinsOnMap(page);
     const dot = before.pins.find((pin) => pin.dot && pin.own);
     check(dot, 'expected a pin that stands as a dot in Berlin');
-    const anchor = page.locator(`.explore__map .leaflet-marker-icon[title=${JSON.stringify(dot.title)}]`);
+    const anchor = page.locator(`.explore__map .leaflet-marker-icon.pin-anchor[data-id="${dot.id}"]`);
     const isDot = () => anchor.evaluate((el) => el.classList.contains('is-mini'));
     const priceShows = () => anchor.locator('.pin').evaluate((el) => getComputedStyle(el).visibility === 'visible');
-    const dotsNow = async () => (await pinsOnMap(page)).pins.filter((pin) => pin.dot).map((pin) => pin.title).sort().join(' | ');
+    // Who stands as a dot and who shares a number, by what they are and not by where on the screen they stand.
+    const dotsNow = async () => {
+      const seen = await pinsOnMap(page);
+      return [...seen.pins.filter((pin) => pin.dot).map((pin) => pin.title).sort(), ...seen.groups.map((group) => `(${[...group.ids].sort((a, b) => a - b).join(' ')})`).sort()].join(' | ');
+    };
     check(!(await priceShows()), `the price of "${dot.title}" shows although it stands as a dot`);
 
     await page.mouse.move(dot.x, dot.y);
@@ -2697,7 +3269,8 @@ async function demoVisit(browser, size) {
     await page.locator('.preview .acard', { hasText: dot.title }).waitFor();
     check(!(await isDot()) && (await priceShows()), 'the selected pin still stands as a dot');
     const around = await pinsOnMap(page);
-    check(around.stacked.length === 0, `with "${dot.title}" selected, other pins lie on each other: ${around.stacked.join('; ')}`);
+    check(around.stacked.length === 0, `with "${dot.title}" selected, other marks lie on each other: ${around.stacked.join('; ')}`);
+    check(around.pins.some((pin) => pin.selected && pin.id === dot.id), `"${dot.title}" was selected and has no pin of its own`);
     await page.getByRole('button', { name: 'Close preview' }).click();
     await page.waitForFunction((el) => el.classList.contains('is-mini'), await anchor.elementHandle());
 
@@ -2716,13 +3289,13 @@ async function demoVisit(browser, size) {
     await page.mouse.down();
     for (let moved = 8; moved <= 40; moved += 8) {
       await page.mouse.move(from.x + moved, from.y - moved / 2);
-      check((await dotsNow()) === settled, 'pins turned into dots or back while the map was being moved');
+      check((await dotsNow()) === settled, 'pins turned into dots or back, or the groups changed, while the map was being moved');
     }
     await page.waitForTimeout(200);
     await page.mouse.up();
     await page.mouse.move(1, 1);
     await v.mapAtRest();
-    check((await dotsNow()) === settled, 'pins turned into dots or back after the map was moved a little');
+    check((await dotsNow()) === settled, 'pins turned into dots or back, or the groups changed, after the map was moved a little');
 
     // One step closer there is twice the room between the pins.
     await page.locator('.explore__map .map-canvas').focus();
@@ -2733,15 +3306,19 @@ async function demoVisit(browser, size) {
     }, before.zoom + 1);
     await v.mapAtRest();
     const closer = await pinsOnMap(page);
-    const wasDot = new Set(before.pins.filter((pin) => pin.dot).map((pin) => pin.title));
-    const grown = closer.pins.filter((pin) => wasDot.has(pin.title) && !pin.dot);
-    const dotsLeft = closer.pins.filter((pin) => pin.dot).length;
-    check(grown.length > 0, `one zoom step closer (zoom ${closer.zoom}) none of the ${wasDot.size} dots has its price back`);
-    check(dotsLeft < wasDot.size, `one zoom step closer (zoom ${closer.zoom}) ${dotsLeft} pins stand as dots, where ${wasDot.size} did from further away`);
-    check(closer.stacked.length === 0, `one zoom step closer (zoom ${closer.zoom}) pins lie on each other: ${closer.stacked.join('; ')}`);
+    // An activity shows its price when it has a pin of its own that is no dot. The others stand as dots or under
+    // a number; closer up some of the numbers fall apart into dots, so the dots alone are not what to count.
+    const priced = (seen) => new Set(seen.pins.filter((pin) => !pin.dot).map((pin) => pin.id));
+    const still = before.ids.filter((id) => closer.ids.includes(id));
+    const wasWithout = still.filter((id) => !priced(before).has(id));
+    const grown = wasWithout.filter((id) => priced(closer).has(id));
+    const nowWithout = still.filter((id) => !priced(closer).has(id));
+    check(grown.length > 0, `one zoom step closer (zoom ${closer.zoom}) none of the ${wasWithout.length} activities without a price on show has its price back`);
+    check(nowWithout.length < wasWithout.length, `one zoom step closer (zoom ${closer.zoom}) ${nowWithout.length} activities stand without their price, where ${wasWithout.length} did from further away`);
+    check(closer.stacked.length === 0, `one zoom step closer (zoom ${closer.zoom}) marks lie on each other: ${closer.stacked.join('; ')}`);
   });
 
-  await step('map: on every kind of pin the price and the icon stand out from what is behind them', page, async () => {
+  await step('map: on every kind of pin the price and the icon stand out from what is behind them, and so does the number of a group', page, async () => {
     await v.openMap();
     const weak = await page.evaluate(() => {
       const colours = (text) => [...text.matchAll(/rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/g)].filter((found) => found[4] === undefined || Number(found[4]) > 0).map((found) => found.slice(1, 4).map(Number));
@@ -2750,7 +3327,8 @@ async function demoVisit(browser, size) {
       // The least contrast of one colour against a surface, which may be a fade from one colour to another.
       const least = (colour, surface) => Math.min(...surface.map((behind) => between(colour, behind)));
       const surfaceOf = (style) => (style.backgroundImage !== 'none' ? colours(style.backgroundImage) : colours(style.backgroundColor));
-      const anchor = document.querySelector('.explore__map .leaflet-marker-icon');
+      // A pin of an activity that stands by itself: a round mark with a number has no price to look at.
+      const anchor = document.querySelector('.explore__map .leaflet-marker-icon.pin-anchor');
       const label = anchor.querySelector('.pin');
       const mini = anchor.querySelector('.pin-mini');
       const kept = [anchor.className, label.className, mini?.className];
@@ -2783,14 +3361,35 @@ async function demoVisit(browser, size) {
         [anchor.className, label.className] = kept;
         if (mini) mini.className = kept[2];
       }
+      // The round mark of a group, drawn here as the map draws it: its number on its disc, and each colour its ring can have beside that disc.
+      const group = document.createElement('div');
+      group.className = 'pin-group';
+      group.innerHTML = '<span class="pin-group__disc" style="--ring: conic-gradient(var(--calm) 0deg 120deg, var(--lively) 120deg 240deg, var(--active) 240deg 360deg)"><b>12</b></span>';
+      anchor.parentElement.append(group);
+      try {
+        for (const kind of ['', 'has-featured']) {
+          group.className = `pin-group ${kind}`;
+          const number = getComputedStyle(group.querySelector('b'));
+          const what = `a group${kind ? ' with something featured in it' : ''}`;
+          const written = least(colours(number.color)[0], surfaceOf(number));
+          if (written < 4.5) found.push(`the number of ${what} has ${written.toFixed(1)}:1`);
+          // The browser names each colour of the ring where its share begins and where it ends.
+          const ring = [...new Map(colours(getComputedStyle(group.querySelector('.pin-group__disc')).backgroundImage).map((colour) => [colour.join(' '), colour])).values()];
+          if (ring.length !== 3) found.push(`the ring of ${what} should have the three colours of the vibes, it has ${ring.length}`);
+          // The ring is told from the disc inside it and from the white line around it.
+          for (const colour of ring) if (Math.max(least(colour, surfaceOf(number)), between(colour, [255, 255, 255])) < 3) found.push(`a colour of the ring of ${what} has less than 3:1 beside its disc and beside the white around it`);
+        }
+      } finally {
+        group.remove();
+      }
       return found;
     });
-    check(weak.length === 0, `too little contrast (a price needs 4.5:1, an icon or a dot 3:1): ${weak.join('; ')}`);
+    check(weak.length === 0, `too little contrast (a price or a number needs 4.5:1, an icon, a dot or a ring 3:1): ${weak.join('; ')}`);
   });
 
   if (!v.phone) {
     // On the wide screen only: there a city still fits on the map after it has lost a third of its width.
-    await step('map: a jump in the same breath as a change of the size of the map still shows every pin', page, async () => {
+    await step('map: a jump in the same breath as a change of the size of the map still shows every activity', page, async () => {
       await v.openMap();
       try {
         await page.evaluate(() => {
@@ -2805,7 +3404,7 @@ async function demoVisit(browser, size) {
         });
         await v.landed();
         const seen = await pinsOnMap(page);
-        check(seen.pins.length >= SAMPLES_PER_CITY, `after the jump to Berlin the smaller map has ${seen.pins.length} pins`);
+        check(seen.count >= SAMPLES_PER_CITY && seen.inView === seen.count, `after the jump to Berlin the marks of the smaller map stand for ${seen.count} activities, ${seen.inView} of them in view`);
         check(seen.hidden.length === 0, `after a jump to Berlin on a map that had just become smaller (zoom ${seen.zoom}): ${seen.hidden.join('; ')}`);
       } finally {
         await page.evaluate(() => {
@@ -2835,14 +3434,15 @@ async function demoVisit(browser, size) {
 
   await step('map: only what is near is loaded, and "Take me there" still finds the rest', page, async () => {
     await v.openMap();
-    const near = await pins(page).count();
+    // What is loaded, counted by what the marks stand for: several activities may share one.
+    const near = (await pinsOnMap(page)).count;
     // The visitor's "own location" is the middle of the ocean here.
     await page.getByRole('button', { name: 'Go to my location' }).click();
     const empty = page.locator('.explore__list .empty', { hasText: 'Nothing in this part of the map' });
     await empty.waitFor({ state: 'attached' });
     const elsewhere = Number(/(\d+) activit/.exec(await empty.textContent())?.[1]);
     check(elsewhere >= 20, `far from everything the list should count what is elsewhere, it says ${elsewhere}`);
-    check(near >= 5 && near < elsewhere, `the map opened with ${near} pins while there are ${elsewhere} activities in the world: it should load the ones around it only`);
+    check(near >= 5 && near < elsewhere, `the map opened with marks for ${near} activities while there are ${elsewhere} in the world: it should load the ones around it only`);
     // With activities all over the world, "elsewhere" is a long way off in every direction: the list says how far the nearest are.
     const line = (await empty.locator('p').first().textContent()).trim();
     check(/^\d+ activities elsewhere, the nearest [\d,]+ km from here\.$/.test(line), `the list should say how far the nearest activities are, it says "${line}"`);
@@ -2854,9 +3454,12 @@ async function demoVisit(browser, size) {
     await v.mapAtRest();
     const cards = await page.locator('.explore__list .acard').count();
     const seen = await pinsOnMap(page);
-    check(seen.zoom >= 10, `"Take me there" should end close to the nearest activities, it ended on zoom ${seen.zoom} with ${seen.pins.length} pins`);
+    check(seen.zoom >= 10, `"Take me there" should end close to the nearest activities, it ended on zoom ${seen.zoom} with marks for ${seen.count} activities`);
+    check(seen.inView === cards, `after "Take me there" the list has ${cards} activities and the marks in view stand for ${seen.inView}`);
     check(cards >= 1 && cards <= 21 && cards < elsewhere, `"Take me there" should show the activities of one place, the list has ${cards} of ${elsewhere}`);
   });
+
+  await groupSteps(browser, page, v, size, stamp);
 
   await globeSteps(browser, page, v, size);
 
@@ -2971,8 +3574,10 @@ async function demoVisit(browser, size) {
     await sheet.getByRole('button', { name: /^Show / }).click();
     await sheet.waitFor({ state: 'detached' });
     const shown = Number(/(\d+) activit/.exec(await page.locator('.listhead h1').textContent())?.[1]);
-    const loaded = await pins(page).count();
+    const marks = await pinsOnMap(page);
+    const loaded = marks.count;
     check(promised === shown && shown > 0, `the sheet said "Show ${promised}" and the list then showed ${shown}`);
+    check(marks.inView === shown, `the list shows ${shown} activities and the marks in view stand for ${marks.inView}`);
     check(loaded > shown, `this check needs activities just outside the view to tell the two numbers apart, but ${loaded} are loaded and ${shown} are in view`);
     // On a phone "Clear filters" is in the list, behind the map.
     if (v.phone) await page.locator('.viewtoggle').click();
